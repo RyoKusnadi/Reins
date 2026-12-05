@@ -36,7 +36,7 @@ When a change is done, check that its tests would notice a bug:
 
     .agents/skills/reviewer/break-it <test command>
 
-It flips operators on the changed lines (`==`/`!=`, `<`/`<=`, `&&`/`||`, `and`/`or`, `-eq`/`-ne`, `True`/`False`, `exit 0`/`exit 1`) one at a time, in a throwaway copy, and runs the tests each time. Every flip the tests miss is listed: add a test that catches it.
+It flips operators on the changed lines (`==`/`!=`, `<`/`<=`, `&&`/`||`, `and`/`or`, `-eq`/`-ne`, `True`/`False`, `exit 0`/`exit 1`) one at a time, in a throwaway copy, and runs the tests each time. Test files (`checks/`, `tests/`, `test_*`, `*_test.*`, `*.test.*`, `*.spec.*`) aren't flipped. Every flip the tests miss is listed: add a test that catches it.
 
 ## Known limits
 

@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""break-it <test command...>: flip operators on the changed lines, one at a time, and run the tests.
+
+Works on a throwaway copy of HEAD. Changed lines are those added since main (or REINS_BASE).
+Exit 0 if the tests catch every flip, 1 if any slips through, 2 if it can't start.
+"""
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+SANDBOX = Path(__file__).resolve().parent / "sandbox"
+LIMIT = os.environ.get("REINS_BREAK_SECONDS", "300")
+BOTH_WAYS = [("==", "!="), ("&&", "||"), ("exit 0", "exit 1")]
+SHELL = BOTH_WAYS + [("-eq", "-ne"), ("-lt", "-le"), ("-gt", "-ge")]
+OTHER = BOTH_WAYS + [("<", "<="), (">", ">="), ("and", "or"), ("True", "False")]
+PATTERNS = {
+    "==": r"(?<![=!])==(?!=)", "!=": r"!=(?!=)", "&&": r"&&", "||": r"\|\|",
+    "<": r"(?<![<>=-])<(?![<=])", "<=": r"(?<![<>])<=", ">": r"(?<![<>=-])>(?![>=])", ">=": r"(?<![<>=])>=",
+}
+
+
+TEST_FILES = re.compile(r"(^|/)(tests?|spec|checks)/|(^|/)test_[^/]*$|_test\.\w+$|\.(test|spec)\.\w+$")
+
+
+def git(*args):
+    return subprocess.run(["git", *args], capture_output=True, text=True, check=True).stdout
+
+
+def changed_lines(base, head):
+    lines, path = {}, None
+    for line in git("diff", "-U0", "--diff-filter=AM", base, head).splitlines():
+        if line.startswith("+++ "):
+            path = line[6:] if line.startswith("+++ b/") else None
+        hunk = re.match(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", line)
+        if hunk and path and not TEST_FILES.search(path):
+            start, count = int(hunk.group(1)), int(hunk.group(2) or 1)
+            lines.setdefault(path, []).extend(range(start, start + count))
+    return lines
+
+
+def flips_for(text, shell):
+    stripped = text.strip()
+    if not stripped or stripped.startswith(("#", "//", "/*", "*")):
+        return
+    for old, new in SHELL if shell else OTHER:
+        for a, b in ((old, new), (new, old)):
+            pattern = PATTERNS.get(a, r"(?<![\w-])" + re.escape(a) + r"(?!\w)")
+            for match in re.finditer(pattern, text):
+                yield a, b, text[:match.start()] + b + text[match.end():]
+
+
+def run_tests(copy, command):
+    env = dict(os.environ, REINS_PROOF_SECONDS=LIMIT, PYTHONDONTWRITEBYTECODE="1")
+    result = subprocess.run([str(SANDBOX), "proof", copy, command], capture_output=True, text=True, env=env)
+    return result.returncode
+
+
+def main():
+    if len(sys.argv) < 2:
+        print("usage: break-it <test command...>")
+        sys.exit(2)
+    command = shlex.join(sys.argv[1:])
+    try:
+        os.chdir(git("rev-parse", "--show-toplevel").strip())
+        base = os.environ.get("REINS_BASE") or git("merge-base", "HEAD", "main").strip()
+        head = git("rev-parse", "HEAD").strip()
+        lines = changed_lines(base, head)
+    except subprocess.CalledProcessError as error:
+        print(f"break-it: git failed: {error.stderr.strip()}")
+        sys.exit(2)
+
+    with tempfile.TemporaryDirectory() as copy:
+        archive = subprocess.run(["git", "archive", head], capture_output=True, check=True)
+        subprocess.run(["tar", "-x", "-C", copy], input=archive.stdout, check=True)
+        if run_tests(copy, command) != 0:
+            print(f"break-it: the tests fail before any flip: {command}")
+            sys.exit(2)
+        tried, missed = 0, []
+        for path, numbers in sorted(lines.items()):
+            file = Path(copy, path)
+            try:
+                original = file.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            text_lines = original.split("\n")
+            shell = path.endswith((".sh", ".bash")) or text_lines[0].startswith("#!") and "sh" in text_lines[0]
+            for number in numbers:
+                for old, new, flipped in flips_for(text_lines[number - 1], shell):
+                    tried += 1
+                    file.write_text("\n".join(text_lines[:number - 1] + [flipped] + text_lines[number:]), encoding="utf-8")
+                    if run_tests(copy, command) == 0:
+                        missed.append(f"missed: {path}:{number}: '{old}' -> '{new}'   {flipped.strip()}")
+                    file.write_text(original, encoding="utf-8")
+    if not tried:
+        print("nothing to flip on the changed lines")
+        sys.exit(0)
+    for line in missed:
+        print(line)
+    print(f"caught {tried - len(missed)} of {tried} flips")
+    if missed:
+        print("add tests that catch the missed flips")
+        sys.exit(1)
+
+
+main()
