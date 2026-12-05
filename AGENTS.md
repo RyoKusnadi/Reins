@@ -51,13 +51,13 @@ Every job goes around the same loop:
 
 ## Tripwires
 
-Tripwires run before every action, whatever the AI wants. They block:
+Tripwires check every action before it runs. They block:
 
 - writing in the main copy (except the notes folders) or outside the workshop
 - deleting anything outside your own job copy
 - reading secrets: `.env` files, keys, `.ssh`, `.aws` and similar
 - printing the environment, `sudo`, pushing to main, force pushes
-- changing `tripwires/` or the hook settings
+- changing `tripwires/` or the files that switch them on
 
 When one blocks you, read its message and do the work the right way.
 Never work around a tripwire. If you think it is wrong, say so and stop.
@@ -76,7 +76,7 @@ Stop only for these three:
 These always need a human's yes:
 
 - database changes
-- new add-ons (dependencies)
+- new add-ons (code from outside)
 - logins, passwords, permissions
 - breaking changes
 - deleting data
@@ -85,7 +85,7 @@ These always need a human's yes:
 
 ## How to work
 
-- Plain command-line tools first. Use MCP only when a command can't do the job.
+- Plain command-line tools first. Use MCP (an add-on that connects the AI to an app) only when a command can't do the job.
 - Keep output short. Send long output to a file, and read only what failed.
 - Small steps. Check each one before starting the next.
 - Names explain the code. Write few comments.

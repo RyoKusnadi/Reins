@@ -1,9 +1,7 @@
 import json
 import sys
-from pathlib import Path
 
 sys.dont_write_bytecode = True
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 
 def actions(tool, args):
@@ -17,13 +15,15 @@ def actions(tool, args):
     if tool == "Grep":
         return [("read", args.get("path") or ""), ("read", args.get("glob") or "")]
     if tool == "Glob":
-        return [("read", args.get("path") or ""), ("read", args.get("pattern") or "")]
+        return [("read", args.get("path") or "")]
     return []
 
 
 def main():
     try:
-        import guard
+        from main_guard import load
+
+        guard = load()
         event = json.load(sys.stdin)
         problem = guard.check(actions(event.get("tool_name", ""), event.get("tool_input") or {}), event.get("cwd"))
     except Exception as error:

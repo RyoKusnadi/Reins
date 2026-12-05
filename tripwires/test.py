@@ -17,7 +17,7 @@ SHELL_CASES = [
     (PASS, MAIN, "git worktree add .reins/jobs/demo -b job/demo"),
     (PASS, MAIN, "echo hi > plans/demo/notes.md"),
     (PASS, MAIN, "mkdir -p research/topic"),
-    (PASS, MAIN, "grep -rn TODO . > /dev/null 2>&1"),
+    (PASS, MAIN, "rg -n TODO . > /dev/null 2>&1"),
     (PASS, MAIN, "echo draft > /tmp/scratch.txt"),
     (PASS, JOB, "rm -rf build && echo ok > src/app.txt"),
     (PASS, JOB, "git commit -am 'small step'"),
@@ -48,6 +48,45 @@ SHELL_CASES = [
     (BLOCK, MAIN, "cp evil.py tripwires/guard.py"),
     (BLOCK, MAIN, "echo '{}' > .claude/settings.json"),
     (BLOCK, MAIN, "echo x >> ~/.zshrc"),
+    (BLOCK, MAIN, "git -C $HOME/Desktop/Workspace reset --hard"),
+    (BLOCK, MAIN, "cd $PWD && git checkout -- tripwires/guard.py"),
+    (BLOCK, MAIN, "rm -rf .reins/jobs/title-rename"),
+    (BLOCK, JOB, "cd ../title-rename && rm -rf src"),
+    (BLOCK, JOB, "git worktree remove --force ../title-rename"),
+    (BLOCK, MAIN, "nice -n 5 rm -rf AGENTS.md"),
+    (BLOCK, MAIN, "timeout 5 rm -rf harness-map"),
+    (BLOCK, MAIN, "sed --in-place s/a/b/ AGENTS.md"),
+    (BLOCK, MAIN, 'echo "<<END"\ntouch AGENTS.md'),
+    (BLOCK, JOB, "pushd ../../.. && touch AGENTS.md"),
+    (BLOCK, JOB, "git --git-dir=" + MAIN + "/.git --work-tree=" + MAIN + " checkout -- ."),
+    (BLOCK, MAIN, "find harness-map -exec sh -c 'rm \"$1\"' _ {} \\;"),
+    (BLOCK, MAIN, "python3 -c \"open('AGENTS.md','w')\""),
+    (BLOCK, MAIN, "python3 - <<'EOF'\nopen('AGENTS.md', 'w').write('x')\nEOF"),
+    (BLOCK, MAIN, "tar -xf /tmp/a.tar -C " + MAIN),
+    (BLOCK, MAIN, "cat .en?"),
+    (BLOCK, MAIN, "grep -r API_KEY ."),
+    (BLOCK, MAIN, "rg --hidden API_KEY ."),
+    (BLOCK, MAIN, "cat ~/.config/gh/hosts.yml"),
+    (BLOCK, MAIN, "cat ~/.docker/config.json"),
+    (BLOCK, JOB, "git checkout HEAD~1 -- tripwires/guard.py"),
+    (BLOCK, JOB, "git restore tripwires/guard.py"),
+    (BLOCK, MAIN, "find . -name .env -exec cat {} \\;"),
+    (PASS, MAIN, "grep -n credentials harness-map/index.html"),
+    (PASS, MAIN, "rg -n credentials harness-map"),
+    (PASS, MAIN, "ls src/auth/credentials/"),
+    (PASS, MAIN, "find . -name .env"),
+    (PASS, MAIN, "git rev-list --count HEAD"),
+    (PASS, MAIN, "git config --get user.name"),
+    (PASS, MAIN, "git remote get-url origin"),
+    (PASS, MAIN, "git tag"),
+    (PASS, MAIN, "git ls-remote origin"),
+    (PASS, MAIN, "echo note > ~/.gemini/antigravity-cli/brain/x/scratch/probe.txt"),
+    (PASS, MAIN, "python3 -c \"print(open('AGENTS.md').read()[:10])\""),
+    (PASS, MAIN, "sed -i '' 's/a/b/' plans/demo/notes.md"),
+    (PASS, MAIN, "nice -n 5 checks/run"),
+    (PASS, JOB, "git checkout -b job/demo-2"),
+    (PASS, JOB, "python3 -c \"open('out.txt','w').write('x')\""),
+    (PASS, JOB, "rm -rf src && git worktree list"),
 ]
 
 FILE_CASES = [
@@ -111,10 +150,30 @@ def run(connector, event, env):
     return subprocess.run([sys.executable, str(script)], input=json.dumps(event), capture_output=True, text=True, env=env)
 
 
+def check_main_lookup():
+    import tempfile
+
+    sys.path.insert(0, str(HERE / "connectors"))
+    from main_guard import main_tripwires
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "main" / "tripwires").mkdir(parents=True)
+        (root / "main" / "tripwires" / "guard.py").write_text("")
+        (root / "main" / ".git" / "worktrees" / "demo").mkdir(parents=True)
+        job = root / "main" / ".reins" / "jobs" / "demo"
+        job.mkdir(parents=True)
+        (job / ".git").write_text(f"gitdir: {root}/main/.git/worktrees/demo\n")
+        found = main_tripwires(job)
+        if found.resolve() != (root / "main" / "tripwires").resolve():
+            return [f"a job copy must load the main copy's tripwires, got {found}"]
+    return []
+
+
 def main():
     env = {k: v for k, v in os.environ.items() if k != "REINS_HANDS_ON"}
     cases = [(e, cwd, "shell", cmd) for e, cwd, cmd in SHELL_CASES] + FILE_CASES
-    failures = []
+    failures = check_main_lookup()
     for name, build, blocked in CONNECTORS:
         for expect, cwd, kind, value in cases:
             result = run(name, build(kind, cwd, value), env)

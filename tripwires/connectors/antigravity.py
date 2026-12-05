@@ -1,9 +1,7 @@
 import json
 import sys
-from pathlib import Path
 
 sys.dont_write_bytecode = True
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 
 def actions(tool, args):
@@ -19,7 +17,9 @@ def actions(tool, args):
 
 def main():
     try:
-        import guard
+        from main_guard import load
+
+        guard = load()
         event = json.load(sys.stdin)
         call = event.get("toolCall") or {}
         args = call.get("args") or {}

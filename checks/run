@@ -4,12 +4,15 @@ log=checks/last.log
 : > "$log"
 failed=0
 total=0
+limit=${REINS_CHECK_SECONDS:-300}
 for check in checks/*.sh; do
   [ -e "$check" ] || continue
   name=$(basename "$check" .sh)
   total=$((total + 1))
-  output=$(bash "$check" 2>&1)
+  output=$(perl -e 'alarm shift; exec @ARGV' "$limit" bash "$check" 2>&1)
   status=$?
+  [ $status -eq 142 ] && output="$output
+took longer than $limit seconds"
   { echo "== $name (exit $status)"; echo "$output"; echo; } >> "$log"
   if [ $status -ne 0 ]; then
     failed=$((failed + 1))

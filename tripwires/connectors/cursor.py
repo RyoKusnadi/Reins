@@ -1,9 +1,7 @@
 import json
 import sys
-from pathlib import Path
 
 sys.dont_write_bytecode = True
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 
 def path_of(args):
@@ -39,7 +37,9 @@ def cwd_of(event):
 
 def main():
     try:
-        import guard
+        from main_guard import load
+
+        guard = load()
         event = json.load(sys.stdin)
         problem = guard.check(actions(event), cwd_of(event))
     except Exception as error:
