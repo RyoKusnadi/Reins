@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+import re
+import sys
+
+PARTS = ["Ask", "Done", "Rules that always hold", "TLA+ check", "Steps", "Risk", "Areas it touches", "Needs your yes"]
+RISK_LEVELS = ("Low", "Medium", "High")
+
+
+def sections(text):
+    found, name = {}, None
+    for line in text.splitlines():
+        heading = re.match(r"^## (.+?)\s*$", line)
+        if heading:
+            name = heading.group(1)
+            found[name] = []
+        elif name is not None:
+            found[name].append(line)
+    return {name: "\n".join(lines).strip() for name, lines in found.items()}
+
+
+def problems(text):
+    found = sections(text)
+    for part in PARTS:
+        if part not in found:
+            yield f"missing part: ## {part}"
+        elif not found[part]:
+            yield f"empty part: ## {part}"
+    ask = found.get("Ask", "")
+    if len([line for line in ask.splitlines() if line.strip()]) > 1:
+        yield "the ask must be one sentence on one line"
+    done = found.get("Done", "")
+    rows = [line for line in done.splitlines() if line.startswith("|") and not set(line) <= set("|- ")]
+    if done and len(rows) < 2:
+        yield "Done needs a table with at least one row: done when, how it's checked"
+    risk = found.get("Risk", "")
+    if risk and not risk.startswith(RISK_LEVELS):
+        yield "Risk must start with Low, Medium or High"
+
+
+def main():
+    if len(sys.argv) != 2:
+        print("usage: check-plan plans/<job>/plan.md")
+        sys.exit(2)
+    try:
+        with open(sys.argv[1], encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError as error:
+        print(f"can't read the plan: {error}")
+        sys.exit(2)
+    found = list(problems(text))
+    for line in found:
+        print(line)
+    if found:
+        print(f"{len(found)} problem(s) in {sys.argv[1]}")
+        sys.exit(1)
+    print(f"plan ok: {sys.argv[1]}")
+
+
+main()

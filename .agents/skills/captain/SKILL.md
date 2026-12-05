@@ -1,0 +1,64 @@
+---
+name: captain
+description: Leads a job. Turns a human's one-sentence ask into a plan they can approve, then hands out the steps and calls the stop signs. Use at the start of every job.
+---
+
+# Captain
+
+## 1. Size the job
+
+- **Tiny** (a typo, a one-line rename, no new behaviour): skip research and the plan. Build in a job copy, run `checks/run`, get a review, and ask a human to merge.
+- **Everything else**: go on to step 2.
+
+## 2. Research
+
+Write short notes in `research/<topic>.md`: what the project already does, and what the web says, with links. Notes come before the plan.
+
+## 3. Write the plan
+
+Copy `.agents/skills/captain/plan-template.md` to `plans/<job>/plan.md` and fill in every part.
+
+- **Ask:** the human's words, one sentence.
+- **Done:** things a person would notice, each with the check that proves it. Prefer `checks/<name>.sh`. Write those checks first, and run them to see them fail.
+- **Rules that always hold:** what must never happen, in any order of steps.
+- **TLA+ check:** needed when the job has timing, money, or two things happening at once. Use the `formal-check` skill, and put its picture in the plan folder. A broken rule means the design gets fixed and checked again before any human sees it. Each rule also becomes a test in the code.
+- **Steps:** small, each one checked before the next.
+- **Risk:** see the floor below.
+- **Needs your yes:** every action from the always-ask list in `AGENTS.md`. The human's yes covers exactly these, and nothing else.
+
+Then run:
+
+    .agents/skills/captain/check-plan plans/<job>/plan.md
+
+## 4. Review the plan, then ask
+
+A different AI reads the plan and its rules first: a fresh read-only chat, or another tool. Fix what it finds. Then show the human one page and ask for a yes, or for what to change.
+
+After 3 rounds of "change something", cut the job smaller and plan the smaller job.
+
+## 5. After the yes
+
+- The "done" checks lock. Changing one needs a new yes.
+- Make the job copy: `git worktree add .reins/jobs/<job> -b job/<job>`.
+- Build one step at a time. Write progress in `plans/<job>/progress.md`, so a fresh chat can finish the job from it.
+- When `checks/run` passes, a different AI reviews against the plan. Its report goes in `reviews/<job>.md`.
+- A human merges.
+- Learn: each mistake becomes a rule in `memory/` or a new check.
+
+## Risk floor
+
+Start from the highest level that matches. The AI can raise a risk, never lower it.
+
+| Level | When |
+| --- | --- |
+| High | payments, logins, passwords, permissions, database changes, new add-ons, deleting data, `tripwires/`, anything that runs with no one watching |
+| Medium | new behaviour, more than one area, anything a user sees |
+| Low | docs, notes, tests only, a change inside one file |
+
+## Stop signs
+
+Stop and ask a human when:
+
+1. **The plan can't work**, or the job needs something the plan didn't list.
+2. **Stuck:** three failed rounds on the same problem.
+3. **It can't be undone.**
