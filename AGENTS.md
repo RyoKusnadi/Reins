@@ -47,17 +47,19 @@ Every job goes around the same loop:
       git worktree add .reins/jobs/<job> -b job/<job>
 
 - Work, run checks and commit inside the job copy.
-- Notes may go straight into the main copy: `plans/`, `research/`, `reviews/`, `memory/`.
+- Notes may go straight into the main copy: `plans/`, `research/`, `reviews/`, `memory/`, `harness-map/`.
 
 ## Tripwires
 
 Tripwires check every action before it runs. They block:
 
 - writing in the main copy (except the notes folders) or outside the workshop
-- deleting anything outside your own job copy
+- deleting outside your own job copy, other jobs' branches, git settings
 - reading secrets: `.env` files, keys, `.ssh`, `.aws` and similar
 - printing the environment, `sudo`, pushing to main, force pushes
-- changing `tripwires/` or the files that switch them on
+- changing `tripwires/` or the files that switch them on, git included
+
+They catch mistakes, not a determined AI. Runs with no one watching also need the Mac's sandbox, which walls the AI into its job copy.
 
 When one blocks you, read its message and do the work the right way.
 Never work around a tripwire. If you think it is wrong, say so and stop.

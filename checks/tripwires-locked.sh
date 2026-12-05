@@ -7,7 +7,7 @@ main=$(dirname "$shared")
 for path in tripwires .claude/settings.json .agents/hooks.json .codex .cursor/hooks.json .github/hooks .opencode/plugins; do
   [ -e "$main/$path" ] || [ -e "$path" ] || continue
   if ! diff -rq -x __pycache__ "$main/$path" "$path" > /dev/null 2>&1; then
-    echo "this job copy changed $path. Only a human changes tripwires; undo it."
+    echo "$path here differs from the main copy. Undo your change, or merge main if a human changed it there."
     exit 1
   fi
 done

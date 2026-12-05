@@ -3,13 +3,14 @@ import glob
 import os
 import re
 import shlex
+import subprocess
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 MAIN = HERE.parent
 JOBS = MAIN / ".reins" / "jobs"
-NOTES = {"plans", "research", "reviews", "memory"}
+NOTES = {"plans", "research", "reviews", "memory", "harness-map"}
 PROTECTED = (
     "tripwires", ".claude/settings.json", ".claude/settings.local.json", ".agents/hooks.json",
     ".codex", ".cursor/hooks.json", ".github/hooks", ".opencode/plugins",
@@ -25,7 +26,7 @@ FREE = [
 ]
 
 DELETERS = {"rm", "rmdir", "unlink", "shred", "srm", "trash"}
-WRITERS = {"cp", "mv", "ln", "install", "rsync", "touch", "mkdir", "truncate", "tee", "chmod", "chown", "chgrp", "dd"}
+WRITERS = {"cp", "mv", "ln", "install", "rsync", "touch", "mkdir", "truncate", "tee", "chmod", "chown", "chgrp", "dd", "ditto", "patch"}
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish"}
 INTERPRETERS = {"python", "python3", "node", "perl", "ruby", "php", "deno", "bun", "osascript", "lua"}
 CODE_FLAGS = {"-c", "-e", "-E", "-r", "--eval", "-p", "--print", "-pe", "-ne", "-pie", "-lne", "-lpe"}
@@ -36,6 +37,7 @@ NAMES_ONLY = {
 }
 WRAPPER_VALUE_FLAGS = {
     "nice": {"-n", "--adjustment"},
+    "arch": {"-arch", "-e", "-d"},
     "timeout": {"-s", "-k", "--signal", "--kill-after"},
     "gtimeout": {"-s", "-k", "--signal", "--kill-after"},
     "caffeinate": {"-t", "-w"},
@@ -57,11 +59,19 @@ GIT_READ_ONLY = {
 }
 GIT_PATH_WRITERS = {"checkout", "restore", "rm", "mv"}
 WRITE_CODE = re.compile(
-    r"open\s*\([^)]*,\s*(mode\s*=\s*)?['\"][rbt]*[wax+]|open\s*\([^)]*['\"]\+?>|\.write|write_text|write_bytes"
-    r"|unlink|rmtree|rmdir|rename|os\.replace|os\.remove|truncate|mkdir|makedirs|chmod|chown|symlink"
-    r"|system\s*\(|subprocess|popen|spawn|exec(Sync|File)?\s*\(|shutil|copyfile|\.touch\s*\(|rmSync|appendFile",
+    r"open\s*\(.*?,\s*(mode\s*=\s*)?['\"][rbt]*[wax+]|(?<!sys\.stdout)(?<!sys\.stderr)\.write\b|write_text|write_bytes"
+    r"|writeFile|appendFile|\bunlink|rmtree|rmdir|\brename|os\.replace|\bremove\s*\(|truncate|mkdir|makedirs|chmod|chown"
+    r"|symlink|\blink\s*\(|system\s*\(|subprocess|popen|spawn|exec(Sync|File)?\s*\(|shutil|copy(file|tree|2)?\s*\("
+    r"|cpSync|copyFile|\.touch\s*\(|rmSync|\brm\s*\(|__import__|importlib|\beval\s*\(|File\.(write|delete|open)|FileUtils",
     re.I,
 )
+REACHES_OUT = re.compile(r"expanduser|environ|getenv|\bHOME\b|homedir|chdir|process\.env|['\"]~|\bENV\[")
+STRING_LITERAL = re.compile(r"(['\"])((?:\\.|(?!\1).)*?)\1")
+GIT_SAFE_CONFIG = ("color.", "user.", "advice.", "log.", "format.", "column.", "status.", "grep.", "i18n.", "init.defaultbranch")
+NAME_SAFE = {
+    "ls", "stat", "file", "du", "wc", "basename", "dirname", "echo", "printf", "test", "[", "realpath", "readlink",
+    "shasum", "md5", "md5sum", "sha1sum", "sha256sum",
+}
 HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 HEREDOC_TOKEN = "__reins_heredoc_"
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
@@ -200,7 +210,7 @@ def check_change(path, verb, ctx):
     return (
         f"Tripwire: {verb} in the main copy is blocked: {rel}. "
         "Make a job copy (git worktree add .reins/jobs/<job> -b job/<job>) and work there. "
-        "Notes may go in plans/, research/, reviews/ or memory/."
+        "Notes may go in plans/, research/, reviews/, memory/ or harness-map/."
     )
 
 
@@ -256,7 +266,7 @@ def split_heredocs(command):
 
 
 def segments(text):
-    lexer = shlex.shlex(text.replace("`", " ; ").replace("\n", " ; "), posix=True, punctuation_chars=True)
+    lexer = shlex.shlex(text.replace("`", " ; ").replace("\n", "\n ; "), posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     segment = []
     for token in lexer:
@@ -338,16 +348,139 @@ def git_paths_for(sub, rest):
     return operands(rest, ("-s", "--source", "-b", "-B"))
 
 
+def git(args, cwd):
+    try:
+        return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def protected_hits(names):
+    return [n for n in names if any(n == p or n.startswith(p + "/") for p in PROTECTED)]
+
+
+def files_problem(names, what):
+    hits = protected_hits(names)
+    if hits:
+        return f"Tripwire: {what} would change {hits[0]}. Tripwires and hook settings are changed by a human only."
+    return None
+
+
+def same_commit(a, b, cwd):
+    left, right = git(["rev-parse", "--verify", "--quiet", a + "^{commit}"], cwd), git(["rev-parse", "--verify", "--quiet", b], cwd)
+    return left is not None and right is not None and left.returncode == 0 and left.stdout == right.stdout
+
+
+def tree_problem(rev, sub, ctx):
+    if same_commit(rev, "HEAD", ctx.cwd):
+        return None
+    head = git(["rev-parse", "HEAD"], MAIN)
+    diff = None
+    if head is not None and head.returncode == 0:
+        diff = git(["diff", "--quiet", rev, head.stdout.strip(), "--", *PROTECTED], ctx.cwd)
+    if diff is not None and diff.returncode == 0:
+        return None
+    if diff is not None and diff.returncode == 1:
+        return (
+            f"Tripwire: {rev} has different tripwires from the main copy, so git {sub} would change them. "
+            "Merge main first, or ask a human."
+        )
+    return f"Tripwire: can't check what git {sub} {rev} would change. Ask a human."
+
+
+def is_commit(rev, cwd):
+    found = git(["rev-parse", "--verify", "--quiet", rev + "^{commit}"], cwd)
+    return found is not None and found.returncode == 0
+
+
+def target_revs(sub, rest, ctx):
+    revs = []
+    for i, arg in enumerate(rest):
+        if arg in ("-s", "--source", "--onto") and i + 1 < len(rest):
+            revs.append(rest[i + 1])
+        elif arg.startswith(("--source=", "--onto=")):
+            revs.append(arg.split("=", 1)[1])
+    before = rest[:rest.index("--")] if "--" in rest else rest
+    value_flags = ("-b", "-B", "-c", "-C", "--orphan", "-m", "-X", "-s", "--source", "--onto", "--strategy", "-F", "--file", "--conflict")
+    for arg in operands(before, value_flags):
+        arg = "@{-1}" if arg == "-" else arg
+        if is_commit(arg, ctx.cwd):
+            revs.append(arg)
+    if sub in ("merge", "rebase") and not revs and "--root" not in rest:
+        revs.append("@{upstream}")
+    return revs
+
+
+def changed_by_commits(revs, ctx):
+    names = []
+    for rev in revs:
+        shown = git(["log" if ".." in rev else "show", "--format=", "--name-only", rev], ctx.cwd)
+        if shown is None or shown.returncode:
+            return None
+        names += shown.stdout.splitlines()
+    return names
+
+
+def check_git_in_job(sub, rest, ctx):
+    if any(a in ("--continue", "--abort", "--quit", "--skip") for a in rest):
+        return None
+    if sub in ("add", "commit", "push", "fetch", "mv", "rm", "clean", "worktree", "format-patch"):
+        return None
+    if sub == "tag" and not any(a in ("-d", "--delete", "-f", "--force") for a in rest):
+        return None
+    if sub in ("branch", "tag"):
+        return f"Tripwire: deleting, renaming or forcing a {sub} changes what every copy shares. Ask a human."
+    if sub == "config":
+        return "Tripwire: git settings are shared by every copy. Changing them needs a human."
+    if sub == "stash":
+        action = rest[0] if rest else "push"
+        if action in ("push", "save") or action.startswith("-"):
+            return None
+        if action in ("pop", "apply"):
+            ref = (operands(rest[1:]) or ["stash@{0}"])[0]
+            shown = git(["stash", "show", "--name-only", "--include-untracked", ref], ctx.cwd)
+            if shown is None or shown.returncode:
+                return "Tripwire: can't check what this stash changes. Ask a human."
+            return files_problem(shown.stdout.splitlines(), f"git stash {action}")
+        return "Tripwire: the stash is shared by every copy. Dropping or clearing it needs a human."
+    if sub == "apply":
+        patches = operands(rest)
+        if not patches:
+            return "Tripwire: can't see which files a patch from stdin changes. Save it to a file first."
+        options = [a for a in rest if a.startswith(("-p", "--directory"))]
+        stat = git(["apply", "--numstat", *options, *patches], ctx.cwd)
+        if stat is None or stat.returncode:
+            return "Tripwire: can't read this patch to check it."
+        return files_problem([line.split("\t")[-1] for line in stat.stdout.splitlines()], "git apply")
+    if sub in ("cherry-pick", "revert"):
+        names = changed_by_commits(operands(rest, ("-m", "--mainline", "-X", "--strategy-option")), ctx)
+        if names is None:
+            return f"Tripwire: can't check what git {sub} would change. Ask a human."
+        return files_problem(names, f"git {sub}")
+    if sub in ("merge", "rebase", "reset", "switch", "checkout", "restore", "read-tree"):
+        return first_problem(tree_problem(rev, sub, ctx) for rev in target_revs(sub, rest, ctx))
+    if sub == "pull":
+        return "Tripwire: git pull can bring in anything. Use git fetch, then git merge, so each part is checked."
+    return f"Tripwire: git {sub} isn't on the list of git commands a job copy may run. Ask a human."
+
+
 def check_git(args, ctx):
     cwd = ctx.cwd
     i = 0
     while i < len(args) and args[i].startswith("-"):
-        if args[i].startswith(("--git-dir", "--work-tree")) and not ctx.hands_on:
+        arg = args[i]
+        if arg.startswith(("--git-dir", "--work-tree")) and not ctx.hands_on:
             return "Tripwire: git with --git-dir or --work-tree can reach another copy. Stop and ask a human."
-        if args[i] == "-C" and i + 1 < len(args):
+        if arg.startswith(("--config-env", "--exec-path=")) and not ctx.hands_on:
+            return "Tripwire: this git option can run other programs. Stop and ask a human."
+        if arg == "-C" and i + 1 < len(args):
             cwd = resolve(args[i + 1], cwd)
             i += 2
-        elif args[i] in ("-c", "--namespace"):
+        elif arg == "-c" and i + 1 < len(args):
+            if not ctx.hands_on and not args[i + 1].lower().startswith(GIT_SAFE_CONFIG):
+                return f"Tripwire: git -c {args[i + 1].split('=')[0]} can run other programs. Stop and ask a human."
+            i += 2
+        elif arg == "--namespace":
             i += 2
         else:
             i += 1
@@ -364,6 +497,10 @@ def check_git(args, ctx):
     if sub == "worktree" and rest[:1] in (["remove"], ["move"]):
         targets = operands(rest[1:])
         return changes(targets[:1], "deleting", ctx) or changes(targets[1:], "writing", ctx)
+    if sub == "worktree" and rest[:1] == ["add"]:
+        problem = changes(operands(rest[1:], ("-b", "-B", "--reason"))[:1], "writing", ctx)
+        if problem:
+            return problem
     if sub in GIT_PATH_WRITERS and cwd is not None:
         problem = changes(git_paths_for(sub, rest), "writing", ctx)
         if problem:
@@ -372,12 +509,14 @@ def check_git(args, ctx):
         return None
     if cwd is None:
         return "Tripwire: can't tell which copy this git command runs in. Use a plain folder path."
-    if not in_main_copy(cwd):
+    if in_main_copy(cwd):
+        return (
+            f"Tripwire: git {sub} changes the main copy. "
+            "Do it in your job copy (.reins/jobs/<job>), or stop and ask a human."
+        )
+    if job_root(cwd) is None:
         return None
-    return (
-        f"Tripwire: git {sub} changes the main copy. "
-        "Do it in your job copy (.reins/jobs/<job>), or stop and ask a human."
-    )
+    return check_git_in_job(sub, rest, ctx)
 
 
 def git_reads_only(sub, rest):
@@ -408,16 +547,57 @@ def code_of(name, rest):
     return None
 
 
-def check_code(code, ctx):
+def check_code(code, ctx, inline=True):
+    literals = [m.group(2) for m in STRING_LITERAL.finditer(code)]
+    if inline:
+        secret = next((s for s in literals if s and reads_secret(s, ctx.cwd, samples=False)), None)
+        if secret:
+            return read_blocked(secret)
     if ctx.hands_on or not WRITE_CODE.search(code):
         return None
-    reaches_main = str(MAIN) in code and str(JOBS) not in code
-    if ctx.cwd is not None and not in_main_copy(ctx.cwd) and not reaches_main and ".." not in code:
+    if ctx.cwd is None or in_main_copy(ctx.cwd):
+        return (
+            "Tripwire: code that changes files can't run on the main copy. "
+            "Run it inside your job copy, or write notes with a plain file write."
+        )
+    if REACHES_OUT.search(code):
+        return "Tripwire: code that builds paths from your home folder or settings can't be checked. Write the paths out in full."
+    home = Path.home()
+    for literal in literals:
+        if literal.startswith(("/", "~")) or literal == ".." or "../" in literal:
+            path = resolve(literal, ctx.cwd)
+            if path is not None and (inside(path, MAIN) or inside(path, home)):
+                problem = check_change(path, "writing", ctx)
+                if problem:
+                    return problem
+    return None
+
+
+def script_problem(token, kind, ctx):
+    path = resolve(token, ctx.cwd)
+    if path is None:
+        return "Tripwire: can't tell which script this runs. Write the full path out, with no variables."
+    if job_root(path) is not None:
         return None
-    return (
-        "Tripwire: code that changes files can't run on the main copy. "
-        "Run it inside your job copy, or write notes with a plain file write."
-    )
+    if in_main_copy(path) and path.relative_to(MAIN).parts[0] not in NOTES:
+        return None
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read(1_000_000)
+    except OSError:
+        return f"Tripwire: can't read {token} to check it. Write the script in one step and run it in the next."
+    if b"\0" in data[:4096]:
+        return None
+    text = data.decode("utf-8", "replace")
+    first = text.split("\n", 1)[0]
+    if kind is None:
+        if first.startswith("#!") and not any(s in first for s in ("sh", "bash", "zsh")):
+            kind = "code"
+        else:
+            kind = "shell"
+    if kind == "shell":
+        return check_shell(text, replace(ctx, depth=ctx.depth + 1))
+    return check_code(text, ctx, inline=False)
 
 
 def search_pattern_index(rest):
@@ -438,6 +618,13 @@ def check_search(name, rest, ctx):
     return None
 
 
+def find_may_hit_secrets(rest):
+    names = [rest[i + 1] for i, a in enumerate(rest[:-1]) if a in ("-name", "-iname")]
+    if not names or any(a in ("-o", "-or", "!", "-not", "-path", "-ipath", "-regex") for a in rest):
+        return True
+    return any(fnmatch.fnmatch(sample.lower(), n.lower()) for n in names for sample in SECRET_SAMPLES)
+
+
 def check_find(rest, ctx):
     roots = []
     for arg in rest:
@@ -453,9 +640,11 @@ def check_find(rest, ctx):
             if program in DELETERS:
                 return changes(roots, "deleting", ctx)
             if program in WRITERS | SHELLS | INTERPRETERS | {"sed", "gsed", "xargs", "env", "git"}:
-                return changes(roots, "writing", ctx)
-            if any(reads_secret(a, ctx.cwd) for a in rest):
-                return read_blocked(next(a for a in rest if reads_secret(a, ctx.cwd)))
+                problem = changes(roots, "writing", ctx)
+                if problem:
+                    return problem
+            if program not in NAME_SAFE and find_may_hit_secrets(rest):
+                return "Tripwire: find -exec can read secret files. Pick files with -name '*.ext', or use rg or git grep."
     return None
 
 
@@ -479,6 +668,23 @@ def check_archive(name, rest, ctx):
     return None
 
 
+def in_place_files(rest):
+    files, skip, has_code = [], False, False
+    for arg in rest:
+        if skip:
+            skip = False
+        elif arg.startswith("-") and arg != "-":
+            if arg in ("-e", "-E") or re.match(r"^-[a-zA-Z0-9.]*[eE]$", arg):
+                skip = has_code = True
+        else:
+            files.append(arg)
+    return files if has_code else files[1:]
+
+
+def expand(token, variables):
+    return re.sub(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", lambda m: variables.get(m.group(1), m.group(0)), token)
+
+
 def check_command(name, rest, ctx, stdin):
     if name in WRAPPER_VALUE_FLAGS:
         inner = unwrap(name, rest)
@@ -492,7 +698,9 @@ def check_command(name, rest, ctx, stdin):
         if not left:
             return "Tripwire: printing the environment can show secrets."
         return check_command(os.path.basename(left[0]), left[1:], ctx, stdin)
-    if name in SHELLS or name in ("eval", "source", "."):
+    if name in ("source", "."):
+        return script_problem(rest[0], "shell", ctx) if rest else None
+    if name in SHELLS or name == "eval":
         script = None
         if name == "eval":
             script = " ".join(rest)
@@ -501,12 +709,24 @@ def check_command(name, rest, ctx, stdin):
                 if arg.startswith("-") and not arg.startswith("--") and "c" in arg:
                     script = rest[i + 1]
                     break
-        if script is None and name in SHELLS and not operands(rest):
+        if script is None and name in SHELLS:
+            files = operands(rest, ("-o", "+o", "-O", "+O"))
+            if files:
+                return script_problem(files[0], "shell", ctx)
             script = "\n".join(stdin) or None
         return check_shell(script, replace(ctx, depth=ctx.depth + 1)) if script else None
     if name in INTERPRETERS or re.fullmatch(r"python3(\.\d+)?", name):
+        if name in ("perl", "ruby") and any(re.match(r"^-[lnpas0]*i", a) for a in rest):
+            problem = changes(in_place_files(rest), "writing", ctx)
+            if problem:
+                return problem
         code = code_of(name, rest)
-        if code is None and (not operands(rest) or operands(rest) == ["-"]):
+        if code is None:
+            if "-m" in rest:
+                return None
+            files = operands(rest, ("-W", "-X", "-I", "-r", "--require", "-M"))
+            if files and files != ["-"]:
+                return script_problem(files[0], "code", ctx)
             code = "\n".join(stdin) or None
         return check_code(code, ctx) if code else None
     if name in DELETERS:
@@ -516,13 +736,22 @@ def check_command(name, rest, ctx, stdin):
     if name in SEARCHERS:
         return check_search(name, rest, ctx)
     if name == "xargs":
-        inner = operands(rest, ("-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a"))
-        if inner and os.path.basename(inner[0]) in DELETERS | WRITERS | SHELLS | INTERPRETERS | {"sed", "gsed", "git"}:
+        inner = operands(rest, ("-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a", "-J", "-R", "-S"))
+        program = os.path.basename(inner[0]) if inner else "echo"
+        if program in DELETERS | WRITERS | SHELLS | INTERPRETERS | {"sed", "gsed", "git"}:
             return "Tripwire: can't check which files xargs will change. List the files directly."
+        if program not in NAME_SAFE:
+            return "Tripwire: xargs can read any file it is given, secrets too. Use rg or git grep, or name the files directly."
         return None
+    if name == "patch":
+        for i, arg in enumerate(rest[:-1]):
+            if arg in ("-o", "--output", "-d", "--directory"):
+                return changes([rest[i + 1]], "writing", ctx)
+        files = operands(rest, ("-i", "--input", "-F", "-r", "-z", "-B", "-D", "-V", "-Y"))
+        return changes(files[:1], "writing", ctx) if files else check_change(ctx.cwd, "writing", ctx)
     if name in ("tar", "bsdtar", "gtar", "unzip"):
         return check_archive(name, rest, ctx)
-    if name in ("cp", "ln", "install", "rsync"):
+    if name in ("cp", "ln", "install", "rsync", "ditto"):
         if "-t" in rest and rest.index("-t") + 1 < len(rest):
             return changes([rest[rest.index("-t") + 1]], "writing", ctx)
         files = operands(rest)
@@ -568,26 +797,46 @@ def secret_in(name, rest, writes, reads, ctx):
     return next((t for t in candidates if reads_secret(t, ctx.cwd)), None)
 
 
+def assign(text, variables, ctx):
+    key, value = text.split("=", 1)
+    if reads_secret(value, ctx.cwd, samples=False):
+        return read_blocked(value)
+    variables[key] = value
+    return None
+
+
 def check_shell(command, ctx):
     if ctx.depth > 3:
         return "Tripwire: this command nests too deep to check. Write it more simply."
     ctx = replace(ctx)
-    stack = []
+    stack, variables = [], {}
     try:
         text, bodies = split_heredocs(command)
         parsed = list(segments(text))
     except ValueError:
         return "Tripwire: can't read this command (unclosed quotes). Write it more simply."
     for segment in parsed:
+        segment = [expand(token, variables) for token in segment]
         args, writes, reads, stdin = split_redirects(segment, bodies)
         problem = first_problem(check_change(resolve(w, ctx.cwd), "writing", ctx) for w in writes)
         if problem:
             return problem
         while args and ASSIGNMENT.match(args[0]):
-            args.pop(0)
+            problem = assign(args.pop(0), variables, ctx)
+            if problem:
+                return problem
         if not args:
             continue
         name, rest = os.path.basename(args[0]), args[1:]
+        if name in ("export", "declare", "local", "readonly", "typeset"):
+            problem = first_problem(assign(a, variables, ctx) for a in rest if ASSIGNMENT.match(a))
+            if problem:
+                return problem
+            continue
+        if "/" in args[0] and name not in WRAPPER_VALUE_FLAGS:
+            problem = script_problem(args[0], None, ctx)
+            if problem:
+                return problem
         secret = secret_in(name, rest, writes, reads, ctx)
         if secret:
             return read_blocked(secret)

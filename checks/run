@@ -5,18 +5,32 @@ log=checks/last.log
 failed=0
 total=0
 limit=${REINS_CHECK_SECONDS:-300}
+output_file=$(mktemp)
+trap 'rm -f "$output_file"' EXIT
+
+run_with_limit() {
+  perl -e '
+    my $limit = shift;
+    my $pid = fork;
+    if ($pid == 0) { setpgrp(0, 0); exec @ARGV or exit 127 }
+    $SIG{ALRM} = sub { kill "KILL", -$pid; waitpid $pid, 0; exit 142 };
+    alarm $limit;
+    waitpid $pid, 0;
+    exit(($? & 127) ? 128 + ($? & 127) : $? >> 8);
+  ' "$@"
+}
+
 for check in checks/*.sh; do
   [ -e "$check" ] || continue
   name=$(basename "$check" .sh)
   total=$((total + 1))
-  output=$(perl -e 'alarm shift; exec @ARGV' "$limit" bash "$check" 2>&1)
+  run_with_limit "$limit" bash "$check" > "$output_file" 2>&1 < /dev/null
   status=$?
-  [ $status -eq 142 ] && output="$output
-took longer than $limit seconds"
-  { echo "== $name (exit $status)"; echo "$output"; echo; } >> "$log"
+  [ $status -eq 142 ] && echo "took longer than $limit seconds" >> "$output_file"
+  { echo "== $name (exit $status)"; cat "$output_file"; echo; } >> "$log"
   if [ $status -ne 0 ]; then
     failed=$((failed + 1))
-    reason=$(printf '%s\n' "$output" | grep -v '^[[:space:]]*$' | tail -n 1)
+    reason=$(grep -v '^[[:space:]]*$' "$output_file" | tail -n 1)
     echo "FAIL $name: ${reason:-no reason given}"
   fi
 done

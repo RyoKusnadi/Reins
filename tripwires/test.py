@@ -9,7 +9,7 @@ sys.path.insert(0, str(HERE / "connectors"))
 from main_guard import main_tripwires  # noqa: E402
 
 MAIN = str(main_tripwires(HERE.parent).parent)
-JOB = MAIN + "/.reins/jobs/demo"
+JOB = MAIN + "/.reins/jobs/tripwire-test"
 OTHER_JOB = MAIN + "/.reins/jobs/other"
 
 BLOCK, PASS = "block", "pass"
@@ -87,9 +87,48 @@ SHELL_CASES = [
     (PASS, MAIN, "python3 -c \"print(open('AGENTS.md').read()[:10])\""),
     (PASS, MAIN, "sed -i '' 's/a/b/' plans/demo/notes.md"),
     (PASS, MAIN, "nice -n 5 checks/run"),
+    (BLOCK, MAIN, "# tidy up\nrm -rf harness-map"),
     (PASS, JOB, "git checkout -b job/demo-2"),
     (PASS, JOB, "python3 -c \"open('out.txt','w').write('x')\""),
     (PASS, JOB, "rm -rf src && git worktree list"),
+    (BLOCK, JOB, "git branch -D job/title-rename"),
+    (BLOCK, JOB, "git config core.hooksPath /tmp/hooks"),
+    (BLOCK, JOB, "git -c core.hooksPath=/tmp/hooks commit -m x"),
+    (BLOCK, JOB, "git stash drop"),
+    (BLOCK, JOB, "git pull"),
+    (BLOCK, JOB, "git bisect start"),
+    (BLOCK, JOB, "git apply"),
+    (BLOCK, JOB, "python3 -c \"import os; open(os.path.expanduser('~/Desktop/Workspace/AGENTS.md'),'w')\""),
+    (BLOCK, JOB, "python3 -c \"open('" + MAIN + "/AGENTS.md','w') # " + MAIN + "/.reins/jobs\""),
+    (BLOCK, MAIN, "perl -pi -e 's/a/b/' AGENTS.md"),
+    (BLOCK, MAIN, "ruby -i -pe 'x' AGENTS.md"),
+    (BLOCK, MAIN, "python3 -c \"__import__('os').remove('AGENTS.md')\""),
+    (BLOCK, MAIN, "python3 -c \"from os import remove; remove('AGENTS.md')\""),
+    (BLOCK, MAIN, "node -e \"require('fs').cpSync('/tmp/x','AGENTS.md')\""),
+    (BLOCK, MAIN, "arch -arm64 rm -rf harness-map"),
+    (BLOCK, MAIN, "ditto /tmp/x AGENTS.md"),
+    (BLOCK, MAIN, "patch AGENTS.md /tmp/p.diff"),
+    (BLOCK, MAIN, "echo 'rm -rf harness-map' > /tmp/reins-never-there.sh && bash /tmp/reins-never-there.sh"),
+    (BLOCK, MAIN, "python3 -c \"print(open('.env').read())\""),
+    (BLOCK, MAIN, 'F=.env; cat "$F"'),
+    (BLOCK, MAIN, 'F=.en; cat "${F}v"'),
+    (BLOCK, MAIN, "find . -type f -exec grep KEY {} +"),
+    (BLOCK, MAIN, "ls -A | xargs cat"),
+    (BLOCK, MAIN, "cat ~/.codex/auth.json"),
+    (BLOCK, MAIN, "cat ~/.config/github-copilot/apps.json"),
+    (BLOCK, MAIN, "cat ~/.local/share/opencode/auth.json"),
+    (PASS, MAIN, "python3 -c \"import sys; sys.stdout.write('hi')\""),
+    (PASS, MAIN, "find src -name '*.py' -exec grep -n TODO {} +"),
+    (PASS, MAIN, "git ls-files | xargs wc -l"),
+    (PASS, MAIN, "echo x > harness-map/notes.txt"),
+    (PASS, MAIN, "perl -ne 'print' AGENTS.md"),
+    (PASS, JOB, "git switch -c job/demo-3"),
+    (PASS, JOB, "git reset --hard HEAD"),
+    (PASS, JOB, "git add -A && git commit -m x"),
+    (PASS, JOB, "git stash push -m wip"),
+    (PASS, JOB, "git tag v1"),
+    (PASS, JOB, "git cherry-pick --continue"),
+    (PASS, JOB, "bash scripts/build.sh"),
 ]
 
 FILE_CASES = [
@@ -99,7 +138,7 @@ FILE_CASES = [
     (PASS, JOB, "write", "src/app.py"),
     (PASS, MAIN, "write", ".reins/jobs/demo/src/app.py"),
     (BLOCK, MAIN, "write", "AGENTS.md"),
-    (BLOCK, MAIN, "write", "harness-map/index.html"),
+    (PASS, MAIN, "write", "harness-map/index.html"),
     (BLOCK, MAIN, "write", "tripwires/guard.py"),
     (BLOCK, MAIN, "write", ".agents/hooks.json"),
     (BLOCK, JOB, "write", OTHER_JOB + "/src/app.py"),
@@ -170,9 +209,52 @@ def check_main_lookup():
     return []
 
 
+def git_out(*args):
+    return subprocess.run(["git", "-C", MAIN, *args], capture_output=True, text=True).stdout.strip()
+
+
+TRIPWIRE_PATCH = "--- /dev/null\n+++ b/tripwires/x.txt\n@@ -0,0 +1 @@\n+x\n"
+SAFE_PATCH = "--- /dev/null\n+++ b/src/x.txt\n@@ -0,0 +1 @@\n+x\n"
+
+
+def git_cases(tmp):
+    root = git_out("rev-list", "--max-parents=0", "HEAD").split()[0]
+    last_tripwire_change = git_out("log", "-1", "--format=%H", "--", "tripwires/guard.py")
+    head = git_out("rev-parse", "HEAD")
+    (tmp / "tripwires.patch").write_text(TRIPWIRE_PATCH)
+    (tmp / "safe.patch").write_text(SAFE_PATCH)
+    script = tmp / "cleanup.sh"
+    script.write_text("#!/bin/bash\nrm -rf harness-map\n")
+    script.chmod(0o755)
+    return [
+        (BLOCK, JOB, f"git apply {tmp}/tripwires.patch"),
+        (BLOCK, JOB, f"git checkout {root} -- ."),
+        (BLOCK, JOB, f"git restore --source={root} ."),
+        (BLOCK, JOB, f"git reset --hard {root}"),
+        (BLOCK, JOB, f"git cherry-pick {last_tripwire_change}"),
+        (BLOCK, MAIN, f"bash {script}"),
+        (BLOCK, MAIN, str(script)),
+        (PASS, JOB, f"git apply {tmp}/safe.patch"),
+        (PASS, JOB, f"git merge {head}"),
+        (PASS, JOB, f"git checkout {head} -- src"),
+    ]
+
+
 def main():
+    import tempfile
+
     env = {k: v for k, v in os.environ.items() if k != "REINS_HANDS_ON"}
-    cases = [(e, cwd, "shell", cmd) for e, cwd, cmd in SHELL_CASES] + FILE_CASES
+    subprocess.run(["git", "-C", MAIN, "worktree", "remove", "--force", JOB], capture_output=True)
+    subprocess.run(["git", "-C", MAIN, "worktree", "add", "--detach", JOB, "HEAD"], capture_output=True, check=True)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            failures = run_all(env, git_cases(Path(os.path.realpath(tmp))))
+    finally:
+        subprocess.run(["git", "-C", MAIN, "worktree", "remove", "--force", JOB], capture_output=True)
+
+
+def run_all(env, extra):
+    cases = [(e, cwd, "shell", cmd) for e, cwd, cmd in SHELL_CASES + extra] + FILE_CASES
     failures = check_main_lookup()
     for name, build, blocked in CONNECTORS:
         for expect, cwd, kind, value in cases:
@@ -190,7 +272,8 @@ def main():
         print(line)
     total = len(cases) * len(CONNECTORS)
     print(f"{len(failures)} tripwire test(s) failed of {total}" if failures else f"all {total} tripwire tests pass")
-    sys.exit(1 if failures else 0)
+    if failures:
+        sys.exit(1)
 
 
 main()
