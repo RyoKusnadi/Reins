@@ -8,6 +8,7 @@ Read these files:
 - The change, as a git diff: @DIFF@
 @HANDOFF@
 Your working folder is the project after the change. Read any file in it.
+You can only read files and search. Don't run commands, tests or scripts: any attempt ends your review with no report. Our script runs your proofs for you.
 
 Check the change against the plan, from your angle only. Skip style nits.
 
