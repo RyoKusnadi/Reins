@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      { "type": "command", "bash": "python3 tripwires/connectors/copilot.py", "timeoutSec": 10 }
+    ]
+  }
+}
