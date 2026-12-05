@@ -63,7 +63,7 @@ def main():
     if len(sys.argv) < 2:
         print("usage: break-it <test command...>")
         sys.exit(2)
-    command = shlex.join(sys.argv[1:])
+    command = sys.argv[1] if len(sys.argv) == 2 else shlex.join(sys.argv[1:])
     try:
         os.chdir(git("rev-parse", "--show-toplevel").strip())
         base = os.environ.get("REINS_BASE") or git("merge-base", "HEAD", "main").strip()

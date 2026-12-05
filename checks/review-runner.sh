@@ -57,6 +57,7 @@ make_demo "$d"
 sed -i '' 's/a + b$/a - b/' "$d/calc.py"
 commit_change "$d"
 printf '### add subtracts\nSeverity: blocking\nProof: python3 -c "from calc import add; assert add(2, 2) == 4"\n' > "$tmp/bug.md"
+printf '\n## Round 9: pass\n' >> "$tmp/bug.md"
 export FAKE_REPORT=$tmp/bug.md
 for round in 1 2 3; do
   review_in "$d" && fail "round $round passed with a proven blocking finding"

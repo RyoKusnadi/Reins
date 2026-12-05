@@ -15,16 +15,18 @@ root=$(git rev-parse --show-toplevel) || exit 2
 cd "$root" || exit 2
 mkdir -p "$main/reviews"
 report=$main/reviews/$job.md
+tally=$main/reviews/$job.rounds
 work=$(mktemp -d)
 work=$(cd "$work" && pwd -P)
 trap 'rm -rf "$work"' EXIT
 
-fails_since_pass=$(awk '/^## Round [0-9]+: pass/{n=0} /^## Round [0-9]+: fail/{n++} END{print n+0}' "$report" 2>/dev/null || echo 0)
+# The tally holds one word per round, written only here: reviewer text in the report can't change it.
+fails_since_pass=$(awk '$0 == "pass" {n = 0} $0 == "fail" {n++} END {print n + 0}' "$tally" 2>/dev/null || echo 0)
 if [ "$fails_since_pass" -ge 3 ]; then
   echo "stop: three review rounds without a pass. Stop and ask a human (AGENTS.md, stop sign 2)."
   exit 1
 fi
-round=$(( $(grep -c '^## Round ' "$report" 2>/dev/null || true) + 1 ))
+round=$(( $(cat "$tally" 2>/dev/null | grep -c .) + 1 ))
 
 # record <pass|fail> <file with the details>
 record() {
@@ -32,6 +34,7 @@ record() {
     printf '\n## Round %s: %s\n\n' "$round" "$1"
     cat "$2"
   } >> "$report"
+  echo "$1" >> "$tally"
   echo "review: $1, round $round. Report: $report"
 }
 

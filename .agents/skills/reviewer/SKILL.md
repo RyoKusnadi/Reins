@@ -34,7 +34,7 @@ Flag → fix → check again:
 
 When a change is done, check that its tests would notice a bug:
 
-    .agents/skills/reviewer/break-it <test command>
+    .agents/skills/reviewer/break-it <test command>     # one quoted string, or the words of it
 
 It flips operators on the changed lines (`==`/`!=`, `<`/`<=`, `&&`/`||`, `and`/`or`, `-eq`/`-ne`, `True`/`False`, `exit 0`/`exit 1`) one at a time, in a throwaway copy, and runs the tests each time. Test files (`checks/`, `tests/`, `test_*`, `*_test.*`, `*.test.*`, `*.spec.*`) aren't flipped. Every flip the tests miss is listed: add a test that catches it.
 
@@ -49,3 +49,5 @@ Run both after changing the prompt or the angles. Results go to `reviews/reviewe
 
 - A bug in brand-new code can't fail "before the change", because the code isn't there. Its finding stays a note: read notes on new code with care.
 - Proofs see a plain copy: no git history, no network.
+- "Comments only" reads lines, not the language: a `#` or `//` line inside a multi-line string counts as a comment. It only matters at Low or Medium risk.
+- Time limits: `REINS_PROOF_SECONDS` (60) per proof, `REINS_BREAK_SECONDS` (300) per flip, `REINS_REVIEW_SECONDS` (900) per reviewer run.

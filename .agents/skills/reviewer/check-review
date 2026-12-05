@@ -16,7 +16,7 @@ SANDBOX = Path(__file__).resolve().parent / "sandbox"
 def findings(text):
     blocks = re.split(r"^### ", text, flags=re.M)[1:]
     for block in blocks:
-        title = block.splitlines()[0].strip()
+        title = (block.splitlines() or [""])[0].strip() or "(no title)"
         severity = re.search(r"^\W*Severity\W*\s*(\w+)", block, re.M | re.I)
         proof = re.search(r"^\W*Proof\W*?:\**\s*(.+)$", block, re.M | re.I)
         command = proof.group(1).strip().strip("`").strip() if proof else ""

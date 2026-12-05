@@ -16,7 +16,7 @@ demo_with_tests "$d" 'assert can_vote(18, True)
 assert not can_vote(17, True)
 assert not can_vote(30, False)'
 before=$(snapshot "$d")
-(cd "$d" && "$skill/break-it" python3 test_age.py) > "$tmp/out.txt" 2>&1 \
+(cd "$d" && "$skill/break-it" "python3 test_age.py") > "$tmp/out.txt" 2>&1 \
   || fail "break-it failed although good tests catch every flip: $(tail -n 1 "$tmp/out.txt")"
 grep -q 'caught' "$tmp/out.txt" || fail "break-it didn't say how many flips were caught"
 [ "$(snapshot "$d")" = "$before" ] || fail "break-it changed the demo files"
