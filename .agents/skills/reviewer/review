@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# review <plan.md>: one review round of this branch's committed change, against its plan.
+# Report: reviews/<job>.md in the main copy. Exit 0 pass, 1 fail or stop sign, 2 can't start.
+here=$(cd "$(dirname "$0")" && pwd -P)
+[ $# -eq 1 ] || { echo "usage: review <plans/job/plan.md>"; exit 2; }
+[ -f "$1" ] || { echo "review: no plan at $1"; exit 2; }
+plan=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
+plan_dir=$(dirname "$plan")
+job=$(basename "$plan_dir")
+root=$(git rev-parse --show-toplevel) || exit 2
+cd "$root" || exit 2
+main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+mkdir -p "$main/reviews"
+report=$main/reviews/$job.md
+work=$(mktemp -d)
+work=$(cd "$work" && pwd -P)
+trap 'rm -rf "$work"' EXIT
+
+fails_since_pass=$(awk '/^## Round [0-9]+: pass/{n=0} /^## Round [0-9]+: fail/{n++} END{print n+0}' "$report" 2>/dev/null || echo 0)
+if [ "$fails_since_pass" -ge 3 ]; then
+  echo "stop: three review rounds without a pass. Stop and ask a human (AGENTS.md, stop sign 2)."
+  exit 1
+fi
+round=$(( $(grep -c '^## Round ' "$report" 2>/dev/null || true) + 1 ))
+
+# record <pass|fail> <file with the details>
+record() {
+  { [ -s "$report" ] || printf '# Review: %s\n' "$job"
+    printf '\n## Round %s: %s\n\n' "$round" "$1"
+    cat "$2"
+  } >> "$report"
+  echo "review: $1, round $round. Report: $report"
+}
+
+[ -z "$(git status --porcelain)" ] || { echo "review: commit your work first; the review looks only at commits"; exit 2; }
+base=${REINS_BASE:-$(git merge-base HEAD main 2>/dev/null)}
+head=$(git rev-parse HEAD)
+[ -n "$base" ] || { echo "review: no base to compare with: set REINS_BASE"; exit 2; }
+[ "$(git rev-parse "$base")" != "$head" ] || { echo "review: nothing to review, HEAD is the base"; exit 2; }
+
+if ! "$here/free-checks" "$root" "$base" "$head" > "$work/free.txt" 2>&1; then
+  tail -n 1 "$work/free.txt"
+  { echo "Free checks failed, so no AI review."; echo; cat "$work/free.txt"; } > "$work/round.md"
+  record fail "$work/round.md"
+  exit 1
+fi
+
+git diff "$base" "$head" > "$work/change.diff"
+"$here/review-size" "$plan" "$work/change.diff" > "$work/size.txt" || { cat "$work/size.txt"; exit 2; }
+size=$(head -n 1 "$work/size.txt")
+if [[ $size == skip:* ]]; then
+  cat "$work/size.txt" > "$work/round.md"
+  record pass "$work/round.md"
+  exit 0
+fi
+
+if command -v agy > /dev/null; then
+  reviewer=agy
+elif command -v claude > /dev/null; then
+  reviewer=claude
+else
+  echo "review: neither agy nor claude is installed"
+  exit 2
+fi
+read_only='{"permissions":{"allow":["read_file","list_dir","grep_search","find_by_name"]}}'
+handoff=""
+for note in handoff.md progress.md; do
+  [ -f "$plan_dir/$note" ] && handoff="$handoff- Notes from the builder: $plan_dir/$note"$'\n'
+done
+
+before=$(git rev-parse HEAD; git status --porcelain --ignored=no)
+{ echo "Risk: $size"; sed -n 2p "$work/size.txt"; echo "Reviewer: $reviewer"; echo; } > "$work/round.md"
+: > "$work/all.md"
+for angle in ${size#*: }; do
+  prompt=$(cat "$here/prompt.md")
+  prompt=${prompt//@ANGLE@/$angle}
+  prompt=${prompt//@ANGLE_TEXT@/$(cat "$here/angles/$angle.md")}
+  prompt=${prompt//@PLAN@/$plan}
+  prompt=${prompt//@DIFF@/$work/change.diff}
+  prompt=${prompt//@HANDOFF@/$handoff}
+  case $reviewer in
+    agy) "$here/sandbox" reviewer "$main" agy --mode plan --settings "$read_only" \
+           --add-dir "$work" --add-dir "$plan_dir" --print-timeout 600s -p "$prompt" ;;
+    claude) "$here/sandbox" reviewer "$main" claude -p --permission-mode plan \
+              --add-dir "$work" --add-dir "$plan_dir" -- "$prompt" ;;
+  esac > "$work/$angle.md" 2> "$work/$angle.err"
+  status=$?
+  if [ $status -ne 0 ] || ! grep -q '[^[:space:]]' "$work/$angle.md"; then
+    { echo "The $angle reviewer gave no report (exit $status)."; tail -n 5 "$work/$angle.err"; } >> "$work/round.md"
+    record fail "$work/round.md"
+    exit 1
+  fi
+  { echo "# Angle: $angle"; echo; cat "$work/$angle.md"; echo; } >> "$work/all.md"
+done
+
+if [ "$before" != "$(git rev-parse HEAD; git status --porcelain --ignored=no)" ]; then
+  echo "review: the reviewer changed the project" | tee -a "$work/round.md"
+  record fail "$work/round.md"
+  exit 1
+fi
+
+"$here/check-review" "$work/all.md" "$root" "$base" "$head" > "$work/verdict.txt"
+status=$?
+cat "$work/verdict.txt"
+{ cat "$work/verdict.txt"; echo; cat "$work/all.md"; } >> "$work/round.md"
+case $status in
+  0) record pass "$work/round.md" ;;
+  1) record fail "$work/round.md"; exit 1 ;;
+  *) record fail "$work/round.md"; exit 1 ;;
+esac

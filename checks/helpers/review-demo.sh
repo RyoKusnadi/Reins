@@ -48,7 +48,7 @@ prompt="\${*: -1}"
 angle=\$(printf '%s\n' "\$prompt" | sed -n 's/^Angle: //p' | head -n 1)
 echo "$tool \$angle" >> "\$FAKE_LOG"
 [ -n "\$FAKE_ACTION" ] && eval "\$FAKE_ACTION"
-[ -n "\$FAKE_REPORT" ] && cat "\$FAKE_REPORT"
+if [ -n "\$FAKE_REPORT" ]; then cat "\$FAKE_REPORT"; else echo "No findings."; fi
 exit 0
 EOF
     chmod +x "$fakebin/$tool"
@@ -57,6 +57,6 @@ EOF
   chmod +x "$fakebin/gitleaks"
 }
 
-calls() { [ -f "$FAKE_LOG" ] && grep -c . "$FAKE_LOG" || echo 0; }
+calls() { cat "$FAKE_LOG" 2> /dev/null | grep -c .; }
 
 fail() { echo "$1"; exit 1; }
