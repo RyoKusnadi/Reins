@@ -22,4 +22,6 @@ plans/*
 !plans/.gitkeep
 reviews/*
 !reviews/.gitkeep
+research/*
+!research/.gitkeep
 harness-map/
