@@ -12,9 +12,16 @@ status=$?
 grep -q "NoTwoOwners" "$out/buggy.txt" || { echo "the buggy job board failed, but not on NoTwoOwners: $(tail -n 1 "$out/buggy.txt")"; exit 1; }
 grep -q 'class="red"' "$out/buggy/picture.svg" 2>/dev/null || { echo "the buggy job board picture has no red path"; exit 1; }
 
+"$skill/run" "$board/BoardSteal.tla" "$out/steal" > "$out/steal.txt" 2>&1
+status=$?
+[ $status -eq 1 ] || { echo "the job board that overwrites owners didn't fail on a rule: $(tail -n 1 "$out/steal.txt")"; exit 1; }
+grep -q "OwnerStays" "$out/steal.txt" || { echo "the job board that overwrites owners failed, but not on OwnerStays: $(tail -n 1 "$out/steal.txt")"; exit 1; }
+grep -q 'class="red"' "$out/steal/picture.svg" 2>/dev/null || { echo "the job board that overwrites owners has no red path"; exit 1; }
+
 "$skill/run" "$board/BoardFixed.tla" "$out/fixed" > "$out/fixed.txt" 2>&1 || { echo "the fixed job board fails: $(tail -n 1 "$out/fixed.txt")"; exit 1; }
 [ -s "$out/fixed/picture.svg" ] || { echo "the fixed job board has no picture"; exit 1; }
 if grep -q 'class="red"' "$out/fixed/picture.svg"; then
   echo "the fixed job board picture has a red path"
   exit 1
 fi
+grep -q "OwnerStays" "$out/fixed/picture.svg" || { echo "the fixed job board picture doesn't list OwnerStays"; exit 1; }

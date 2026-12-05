@@ -11,7 +11,7 @@ The captain asks for one when a job has timing, money, or two things happening a
 
 ## How
 
-1. **Rules:** write what must never happen as invariants, e.g. `NoTwoOwners`.
+1. **Rules:** write what must never be true as invariants (`INVARIANTS`, e.g. `NoTwoOwners`), and what a step must never do as action properties (`PROPERTY`, e.g. `OwnerStays == [][...]_vars`). Give each rule a broken copy of the model that breaks it.
 2. **Tiny model:** write `plans/<job>/Model.tla` and `Model.cfg`. Keep it small: two actors and two things are enough to find most bugs. Model the design, not the code.
 3. **Every order:**
 

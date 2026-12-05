@@ -78,10 +78,10 @@ def parse_states(output):
     return states
 
 
-def invariants(config_text):
+def rules(config_text):
     names, collecting = [], False
     for word in config_text.split():
-        if word in ("INVARIANT", "INVARIANTS"):
+        if word in ("INVARIANT", "INVARIANTS", "PROPERTY", "PROPERTIES"):
             collecting = True
         elif word.isupper():
             collecting = False
@@ -162,7 +162,7 @@ def main():
         result = run_checker(model, Path(tmp))
     output = result.stdout + result.stderr
     (out / "tlc.txt").write_text(output)
-    violated = re.search(r"Invariant (\S+) is violated", output)
+    violated = re.search(r"(?:Invariant|Action property) (\S+) is violated", output)
     if violated:
         states = parse_states(output)
         (out / "picture.svg").write_text(svg(*draw_trace(states, violated.group(1))))
@@ -174,7 +174,7 @@ def main():
         print(f"setup: the checker stopped: {errors[0] if errors else 'no output'}. Full output: {out / 'tlc.txt'}")
         sys.exit(2)
     distinct = re.search(r"(\d+) distinct states found", output)
-    names = invariants(model.with_suffix(".cfg").read_text())
+    names = rules(model.with_suffix(".cfg").read_text())
     (out / "picture.svg").write_text(svg(*draw_pass(names, distinct.group(1) if distinct else "all")))
     print(f"pass: {distinct.group(1) if distinct else 'all'} states, every rule holds. Picture: {out / 'picture.svg'}")
 
