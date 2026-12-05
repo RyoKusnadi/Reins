@@ -17,3 +17,9 @@ id_ed25519
 .npmrc
 credentials.json
 secrets.*
+
+plans/*
+!plans/.gitkeep
+reviews/*
+!reviews/.gitkeep
+harness-map/
