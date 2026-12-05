@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from html import escape
+from pathlib import Path
+
+SKILL = Path(__file__).resolve().parent
+JAVA_PLACES = ["/opt/homebrew/opt/openjdk@25/bin/java", "/usr/local/opt/openjdk@25/bin/java"]
+JAR_PLACE = Path.home() / ".reins" / "tools" / "tla2tools.jar"
+PINNED_SHA = SKILL / "tla2tools.sha256"
+
+BG, BOX, EDGE, TEXT, SOFT, RED, GREEN = "#1a0f1f", "#24162b", "#3d2a45", "#ffffff", "#d6c9dc", "#ff8fa3", "#8fd9a8"
+ARROW = "#8f7aa8"
+
+
+def setup_error(message):
+    print(f"setup: {message}")
+    sys.exit(2)
+
+
+def find_java():
+    candidates = [os.environ.get("REINS_JAVA", "")] + JAVA_PLACES + [shutil.which("java") or ""]
+    for java in filter(None, candidates):
+        if not os.access(java, os.X_OK):
+            continue
+        probe = subprocess.run([java, "-version"], capture_output=True)
+        if probe.returncode == 0:
+            return java
+    setup_error("Java not found. A human installs it: brew install openjdk@25")
+
+
+def find_jar():
+    jar = Path(os.environ.get("REINS_TLA_JAR") or JAR_PLACE)
+    if not jar.is_file():
+        setup_error(f"{jar} not found. A human downloads tla2tools.jar there (see SKILL.md).")
+    pinned = PINNED_SHA.read_text().split()[0] if PINNED_SHA.is_file() else ""
+    actual = hashlib.sha256(jar.read_bytes()).hexdigest()
+    if pinned and actual != pinned:
+        setup_error(f"{jar} is not the pinned build: sha256 {actual}, expected {pinned}")
+    return jar
+
+
+def run_checker(model, work):
+    for spec in model.parent.glob("*.tla"):
+        shutil.copy(spec, work / spec.name)
+    config = model.with_suffix(".cfg")
+    if not config.is_file():
+        setup_error(f"{config} not found. Each model needs a .cfg next to it.")
+    shutil.copy(config, work / config.name)
+    command = [
+        find_java(), "-XX:+UseParallelGC", "-cp", str(find_jar()), "tlc2.TLC",
+        "-config", config.name, "-metadir", str(work / "states"), "-workers", "1", model.name,
+    ]
+    return subprocess.run(command, cwd=work, capture_output=True, text=True)
+
+
+def parse_states(output):
+    states, current = [], None
+    for line in output.splitlines():
+        header = re.match(r"^State (\d+): <(.*)>\s*$", line)
+        if header:
+            label = header.group(2)
+            label = "start" if label.startswith("Initial predicate") else label.split(" line ")[0]
+            current = {"step": label, "vars": []}
+            states.append(current)
+        elif current is not None:
+            if not line.strip() or line.startswith(("Error", "Back to state", "State ")):
+                current = None
+            elif re.match(r"^(/\\ )?[A-Za-z_]\w* = ", line):
+                current["vars"].append(line[3:] if line.startswith("/\\ ") else line)
+            elif current["vars"]:
+                current["vars"][-1] += " " + line.strip()
+    return states
+
+
+def invariants(config_text):
+    names, collecting = [], False
+    for word in config_text.split():
+        if word in ("INVARIANT", "INVARIANTS"):
+            collecting = True
+        elif word.isupper():
+            collecting = False
+        elif collecting:
+            names.append(word)
+    return names
+
+
+def text(x, y, value, size=14, fill=TEXT, weight="400", anchor="start", family="Inter,sans-serif"):
+    return (
+        f'<text x="{x}" y="{y}" font-family="{family}" font-size="{size}" font-weight="{weight}" '
+        f'fill="{fill}" text-anchor="{anchor}">{escape(value)}</text>'
+    )
+
+
+def draw_trace(states, broken):
+    width, box_w, left, line_h, gap = 560, 520, 20, 20, 56
+    parts, y = [], 20
+    for i, state in enumerate(states):
+        last = i == len(states) - 1
+        if i:
+            parts.append(
+                f'<path class="red" d="M{width // 2} {y}v{gap - 10}" stroke="{RED}" stroke-width="2.5" '
+                f'stroke-dasharray="7 6" marker-end="url(#red)"/>'
+            )
+            parts.append(text(width // 2 + 14, y + gap // 2 + 5, state["step"], fill=RED, weight="600"))
+            y += gap
+        height = 34 + line_h * len(state["vars"])
+        stroke = RED if last else EDGE
+        fill = RED + "22" if last else BOX
+        css = ' class="red"' if last else ""
+        parts.append(f'<rect{css} x="{left}" y="{y}" width="{box_w}" height="{height}" rx="12" fill="{fill}" stroke="{stroke}" stroke-width="2"/>')
+        title = f"State {i + 1}" + (f": breaks {broken}" if last else "")
+        parts.append(text(left + 16, y + 22, title, fill=RED if last else SOFT, weight="600"))
+        for k, var in enumerate(state["vars"]):
+            parts.append(text(left + 16, y + 44 + k * line_h, var, size=13, family="ui-monospace,Menlo,monospace"))
+        y += height
+    return width, y + 20, parts
+
+
+def draw_pass(names, distinct):
+    width, parts = 560, []
+    parts.append(f'<rect x="20" y="20" width="520" height="{70 + 24 * len(names)}" rx="12" fill="{BOX}" stroke="{GREEN}" stroke-width="2"/>')
+    parts.append(text(36, 50, f"Every order checked: {distinct} states", size=16, weight="600"))
+    for k, name in enumerate(names):
+        parts.append(text(36, 80 + 24 * k, f"✓ {name} holds", fill=GREEN))
+    return width, 110 + 24 * len(names), parts
+
+
+def svg(width, height, parts):
+    marker = (
+        f'<defs><marker id="red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" '
+        f'orient="auto"><path d="M0 0L10 5L0 10z" fill="{RED}"/></marker></defs>'
+    )
+    body = "\n".join(parts)
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}">\n'
+        f'<rect width="100%" height="100%" fill="{BG}"/>\n{marker}\n{body}\n</svg>\n'
+    )
+
+
+def story(states, broken):
+    lines = [f"# {broken} breaks", ""]
+    for i, state in enumerate(states, 1):
+        lines.append(f"{i}. **{state['step']}**: " + "; ".join(state["vars"]))
+    return "\n".join(lines) + "\n"
+
+
+def main():
+    if len(sys.argv) != 3:
+        print("usage: run <Model.tla> <out-folder>")
+        sys.exit(2)
+    model, out = Path(sys.argv[1]).resolve(), Path(sys.argv[2])
+    if not model.is_file():
+        setup_error(f"{model} not found")
+    out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        result = run_checker(model, Path(tmp))
+    output = result.stdout + result.stderr
+    (out / "tlc.txt").write_text(output)
+    violated = re.search(r"Invariant (\S+) is violated", output)
+    if violated:
+        states = parse_states(output)
+        (out / "picture.svg").write_text(svg(*draw_trace(states, violated.group(1))))
+        (out / "story.md").write_text(story(states, violated.group(1)))
+        print(f"FAIL {violated.group(1)} breaks after {len(states) - 1} steps. Story: {out / 'story.md'}, picture: {out / 'picture.svg'}")
+        sys.exit(1)
+    if result.returncode != 0:
+        errors = [line for line in output.splitlines() if line.startswith("Error")] or output.strip().splitlines()[-1:]
+        print(f"setup: the checker stopped: {errors[0] if errors else 'no output'}. Full output: {out / 'tlc.txt'}")
+        sys.exit(2)
+    distinct = re.search(r"(\d+) distinct states found", output)
+    names = invariants(model.with_suffix(".cfg").read_text())
+    (out / "picture.svg").write_text(svg(*draw_pass(names, distinct.group(1) if distinct else "all")))
+    print(f"pass: {distinct.group(1) if distinct else 'all'} states, every rule holds. Picture: {out / 'picture.svg'}")
+
+
+main()
