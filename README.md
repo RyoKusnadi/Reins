@@ -12,6 +12,13 @@ On a Mac, with [Homebrew](https://brew.sh):
 | Python 3.9 or later | tripwires, checks, skills | `brew install python` |
 | Java 25 | runs the TLA+ checker | `brew install openjdk@25` |
 | TLA+ checker (`tla2tools.jar`) | the `formal-check` skill | see below |
+| gitleaks 8 | the secret scan before any AI review | `brew install gitleaks` |
+| Claude Code (`claude`) | builds; reviews when Antigravity isn't there | `curl -fsSL https://claude.ai/install.sh \| bash` |
+| Antigravity CLI (`agy`) 1.5 or later | reviews what Claude Code builds | Antigravity's installer; `agy --version` must work |
+
+Perl and `sandbox-exec` come with macOS. The Reviewer and every proof run inside `sandbox-exec`.
+
+With `agy` on the path, Antigravity reviews. Without it, a fresh read-only `claude` chat does.
 
 Java 25 is keg-only, so it doesn't replace any other Java on the Mac. Reins finds it at `/opt/homebrew/opt/openjdk@25/bin/java`.
 
