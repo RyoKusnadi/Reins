@@ -5,7 +5,10 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-MAIN = str(HERE.parent)
+sys.path.insert(0, str(HERE / "connectors"))
+from main_guard import main_tripwires  # noqa: E402
+
+MAIN = str(main_tripwires(HERE.parent).parent)
 JOB = MAIN + "/.reins/jobs/demo"
 OTHER_JOB = MAIN + "/.reins/jobs/other"
 
@@ -152,9 +155,6 @@ def run(connector, event, env):
 
 def check_main_lookup():
     import tempfile
-
-    sys.path.insert(0, str(HERE / "connectors"))
-    from main_guard import main_tripwires
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
