@@ -8,3 +8,12 @@ if out=$(bash checks/agents-links.sh "$tmp/AGENTS.md" 2>&1); then
   exit 1
 fi
 echo "$out" | grep -q 'notes-old/' || { echo "agents-links failed, but didn't name notes-old/: $(echo "$out" | tail -n 1)"; exit 1; }
+if bash checks/agents-links.sh "$tmp/no-such-file.md" > /dev/null 2>&1; then
+  echo "agents-links passed when the rulebook it was given doesn't exist"
+  exit 1
+fi
+planted=$(python3 -c 'import os, sys; print(os.path.relpath(sys.argv[1], "checks"))' "$tmp/AGENTS.md")
+if (cd checks && bash agents-links.sh "$planted" > /dev/null 2>&1); then
+  echo "agents-links passed a relative rulebook path given from another folder"
+  exit 1
+fi

@@ -1,6 +1,8 @@
 root=$(git rev-parse --show-toplevel) || exit 1
 main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
 rulebook=${1:-$root/AGENTS.md}
+[ -f "$rulebook" ] && [ -r "$rulebook" ] || { echo "can't read the rulebook: $rulebook"; exit 1; }
+rulebook=$(cd "$(dirname "$rulebook")" && pwd)/$(basename "$rulebook")
 cd "$root" || exit 1
 
 missing=()

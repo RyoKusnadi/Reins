@@ -29,11 +29,11 @@ def problems(text):
     if len([line for line in ask.splitlines() if line.strip()]) > 1:
         yield "the ask must be one sentence on one line"
     done = found.get("Done", "")
-    rows = [line for line in done.splitlines() if line.startswith("|") and not set(line) <= set("|- ")]
+    rows = [line for line in done.splitlines() if line.startswith("|") and not set(line) <= set("|-: ")]
     if done and len(rows) < 2:
         yield "Done needs a table with at least one row: done when, how it's checked"
     risk = found.get("Risk", "")
-    if risk and not risk.startswith(RISK_LEVELS):
+    if risk and not re.match(rf"({'|'.join(RISK_LEVELS)})\b", risk):
         yield "Risk must start with Low, Medium or High"
 
 
