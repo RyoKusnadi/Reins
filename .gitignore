@@ -24,4 +24,6 @@ reviews/*
 !reviews/.gitkeep
 research/*
 !research/.gitkeep
+memory/*
+!memory/.gitkeep
 harness-map/
