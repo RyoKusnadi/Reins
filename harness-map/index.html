@@ -1,0 +1,764 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Reins</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="One AI work loop that combines what Anthropic, OpenAI, Google, pstack and OpenBot learned, with long-term Researcher and Reviewer teammates, room for any AI tool, and one human step: approving a plan checked with TLA+.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@300;600&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE everyday: a friendly explainer for someone who has never coded
+   IDEA a kitchen order loop on autopilot: you only step in once, to approve the plan (with its TLA+ check)
+   PICTURE a big ring of 8 stations, one rose "you" stop, the rest automatic; any AI plugs into the middle
+   COLOUR night desk: plum-black ground, white ink, rose accent, dusk support
+   TYPE Inter Tight 300 for big words + Inter for reading
+   LAYOUT laptop: ring left, title and equation right; phone: title, ring, then sections stacked */
+:root{color-scheme:dark;--bg:#1a0f1f;--panel:#24162b;--line:#3d2a45;--ink:#fff;--soft:#d6c9dc;--rose:#ff8fa3;--dusk:#8f7aa8;--dusk2:#5e4b75}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:17px/1.55 Inter,system-ui,sans-serif;overflow-x:clip;margin:0}
+.band{padding-block:clamp(32px,5vw,72px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2{font-family:"Inter Tight",Inter,sans-serif;font-weight:300;line-height:1.05;letter-spacing:-.02em;margin:0}
+h1{font-size:clamp(38px,5.4vw,64px)}
+h2{font-size:clamp(30px,3.6vw,44px);margin-bottom:24px}
+h3{font-size:19px;margin:0 0 4px;font-weight:600}
+p{margin:0 0 12px}
+.lead{font-size:clamp(18px,1.6vw,21px);color:var(--soft);max-width:34em}
+.sub{color:var(--soft);max-width:46em;margin-bottom:28px}
+code{font:600 14px/1.3 ui-monospace,Menlo,monospace;color:var(--rose);background:#ff8fa31a;padding:2px 6px;border-radius:5px;overflow-wrap:anywhere}
+a{color:var(--rose)}
+.hero{display:grid;gap:clamp(20px,4vw,56px);align-items:center;grid-template-areas:"t" "r"}
+.hero .text{grid-area:t}
+.ring{grid-area:r;width:100%;max-width:720px;margin:0 auto}
+.ring svg{display:block;width:100%;height:auto;overflow:visible}
+@media(min-width:900px){.hero{grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);grid-template-areas:"r t"}}
+.eq{display:flex;flex-wrap:wrap;align-items:flex-start;gap:10px 14px;margin:28px 0 8px;font-family:"Inter Tight",sans-serif}
+.eq .op{font-size:40px;font-weight:300;color:var(--dusk);line-height:56px}
+.eq .t{display:flex;flex-direction:column}
+.eq b{font-size:clamp(30px,3vw,40px);font-weight:600;line-height:56px}
+.eq small{font:14px/1.3 Inter,sans-serif;color:var(--soft);max-width:9em}
+.eq .acc b{color:var(--rose)}
+.note{font-size:15px;color:var(--soft);border-left:3px solid var(--rose);padding-left:12px;margin-top:20px;max-width:34em}
+.grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr))}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px}
+.card.hot{border-color:var(--rose);background:#ff8fa30f}
+.step{display:grid;grid-template-columns:52px minmax(0,1fr);gap:14px;align-items:start}
+.ic{width:52px;height:52px;border-radius:50%;background:var(--dusk2);display:grid;place-items:center;position:relative;flex:none}
+.ic svg{width:30px;height:30px}
+.ic i{position:absolute;top:-4px;right:-6px;background:var(--rose);color:var(--bg);font:600 13px/22px Inter;width:22px;height:22px;border-radius:50%;text-align:center;font-style:normal}
+.step p,.card p{font-size:15px;color:var(--soft);margin:0 0 8px}
+.meta{font-size:14px;color:var(--ink);margin:0 0 4px}
+.meta b{color:var(--rose);font-weight:600}
+.lanes{display:grid;gap:14px}
+.lane{display:grid;grid-template-columns:minmax(0,170px) minmax(0,1fr);gap:16px;align-items:center;padding:18px;border-radius:14px;border:1px solid var(--line)}
+.lane.good{border-color:var(--rose);background:#ff8fa30d}
+.lane h3{font-size:17px}
+.flow{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.chip{display:inline-flex;align-items:center;gap:8px;background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:7px 14px 7px 8px;font-size:15px;white-space:nowrap}
+.chip svg{width:24px;height:24px;flex:none}
+.chip.bad{border-style:dashed;color:var(--soft)}
+.chip.ok{border-color:var(--rose)}
+.chip.plain{padding:7px 14px}
+.arr{color:var(--dusk);font-size:20px}
+@media(max-width:600px){.lane{grid-template-columns:1fr}}
+.camps{grid-template-columns:repeat(auto-fit,minmax(min(100%,206px),1fr))}
+.camp h3{font-size:21px}
+.who{font-size:14px;color:var(--soft);margin-bottom:10px}
+.camp ul{margin:0 0 12px;padding-left:18px;font-size:15px;color:var(--soft)}
+.camp li{margin-bottom:4px}
+.camp blockquote{margin:0;padding-top:12px;border-top:1px solid var(--line);font-family:"Inter Tight",sans-serif;font-size:19px;line-height:1.25}
+.camp cite{display:block;font:14px Inter,sans-serif;color:var(--soft);margin-top:6px;font-style:normal}
+.scroll{overflow-x:auto}
+.agree{width:100%;border-collapse:collapse;font-size:15px}
+.agree th{font-weight:600;text-align:center;padding:10px 6px;border-bottom:1px solid var(--line);font-size:14px}
+.agree th:first-child{text-align:left}
+.agree td{padding:12px 6px;border-bottom:1px solid var(--line);text-align:center}
+.agree td:first-child{text-align:left;color:var(--ink)}
+.agree td:first-child small{display:block;color:var(--soft);font-size:14px}
+.dot{display:inline-block;width:18px;height:18px;border-radius:50%;background:var(--rose);vertical-align:middle}
+.dot.half{background:linear-gradient(90deg,var(--rose) 50%,transparent 50%);border:2px solid var(--rose)}
+.foot{font-size:14px;color:var(--soft);margin-top:12px}
+@media(max-width:600px){.agree{font-size:14px}.agree th{font-size:13px;padding:8px 2px}.agree td{padding:10px 2px}.dot{width:14px;height:14px}}
+.team{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr))}
+.role{display:flex;flex-direction:column;gap:6px}
+.role .ic{width:60px;height:60px;margin-bottom:6px}
+.role .ic svg{width:34px;height:34px}
+.perm{display:flex;flex-wrap:wrap;gap:6px;margin-top:auto;padding-top:8px}
+.perm span{font-size:13px;border-radius:999px;padding:2px 10px;border:1px solid var(--dusk);color:var(--soft)}
+.perm span.y{border-color:var(--rose);color:var(--ink)}
+.perm span.n{text-decoration:line-through;opacity:.7}
+.later{font-size:13px;font-weight:600;color:var(--bg);background:var(--dusk);border-radius:999px;padding:1px 9px;margin-left:6px;vertical-align:middle}
+.loopbox{margin-top:18px;display:grid;gap:16px;grid-template-columns:1fr}
+@media(min-width:900px){.loopbox{grid-template-columns:minmax(0,1.2fr) minmax(0,1fr)}}
+.loopbox svg{width:100%;height:auto;display:block}
+.facts{list-style:none;margin:0;padding:0;display:grid;gap:10px}
+.facts li{display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px;align-items:baseline;font-size:15px;color:var(--soft)}
+.facts b{font-family:"Inter Tight",sans-serif;font-size:30px;font-weight:300;color:var(--rose);white-space:nowrap}
+.plug{display:grid;gap:16px;grid-template-columns:1fr;align-items:center}
+@media(min-width:900px){.plug{grid-template-columns:minmax(0,.8fr) 70px minmax(0,1.4fr)}}
+.tools{display:flex;flex-wrap:wrap;gap:8px}
+.tools .chip{font-weight:600}
+.wire{color:var(--rose);font-size:15px;text-align:center}
+.wire svg{width:70px;height:40px;display:block;margin:0 auto}
+@media(max-width:899px){.wire svg{transform:rotate(90deg)}}
+.std{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr))}
+.std div{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:12px}
+.std b{display:block}
+.std span{font-size:14px;color:var(--soft)}
+.sockets{margin-top:18px;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.rules{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr))}
+.rule{display:grid;grid-template-columns:72px minmax(0,1fr);gap:16px;align-items:center}
+.rule svg{width:72px;height:60px}
+.rule q{font-family:"Inter Tight",sans-serif;font-size:21px;line-height:1.2;display:block;margin-bottom:6px;quotes:none}
+.rule p{margin:0}
+.tree{display:grid;gap:22px;grid-template-columns:1fr}
+@media(min-width:900px){.tree{grid-template-columns:minmax(0,1.1fr) minmax(0,1fr)}}
+.files{list-style:none;margin:0;padding:0}
+.files li{display:grid;grid-template-columns:minmax(0,210px) minmax(0,1fr);gap:12px;padding:9px 0;border-bottom:1px solid var(--line);align-items:baseline}
+.files li.in{padding-left:28px}
+.files li.in .n::before{content:"└ ";color:var(--dusk)}
+.files .n{font:600 15px ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
+.files .n.d{color:var(--rose)}
+.files .w{font-size:15px;color:var(--soft)}
+@media(max-width:600px){.files li{grid-template-columns:1fr;gap:2px}}
+.gate{width:100%;height:auto}
+.words{display:grid;gap:0 28px;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr))}
+.words div{padding:12px 0;border-bottom:1px solid var(--line);font-size:15px;color:var(--soft)}
+.words b{display:block;color:var(--ink);font-size:17px}
+.mem{display:grid;grid-template-columns:40fr 20fr 40fr;border-radius:14px;overflow:hidden;border:1px solid var(--line);margin:8px 0 14px}
+.mem div{padding:14px 16px;font-weight:600}
+.mem small{display:block;font-weight:400;font-size:14px;color:var(--soft)}
+.mem .z1{background:#7b5ea733}.mem .z2{background:#ffb86b33}.mem .z3{background:#ff8fa333}
+.fills{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:28px}
+.ctx .grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr))}
+.ctx .card h3{display:flex;align-items:center;gap:12px}
+.ctx .card h3 svg{flex:none;width:40px;height:40px;padding:8px;border-radius:50%;background:var(--dusk2)}
+.ctx .card ul{margin:12px 0 0;padding-left:18px;color:var(--soft);font-size:15px}
+.ctx .card li{margin:6px 0}
+.phases{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));margin-bottom:36px}
+.phase{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px 18px}
+.phase>b{display:block;font-size:14px;letter-spacing:.06em;text-transform:uppercase;color:var(--dusk);margin-bottom:10px}
+.phase ol{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.phase li{display:flex;align-items:center;flex-wrap:wrap;gap:10px;font-weight:600}
+.phase li span{display:grid;place-items:center;width:30px;height:30px;border-radius:50%;background:var(--dusk2);font-size:15px}
+.phase li.now span{background:var(--rose);color:var(--bg)}
+.phase li em{font-style:normal;font-size:13px;background:var(--rose);color:var(--bg);border-radius:999px;padding:2px 10px}
+.bstep{border-top:1px solid var(--line);padding:32px 0}
+.bhead{display:grid;grid-template-columns:64px 1fr;gap:14px;align-items:start;margin-bottom:18px}
+.bhead .num{font-family:"Inter Tight",sans-serif;font-size:56px;font-weight:300;line-height:.9;color:var(--dusk)}
+.bhead h3{font-family:"Inter Tight",sans-serif;font-size:28px;font-weight:600;line-height:1.15}
+.bhead p{color:var(--soft);margin:0}
+.bbody{display:grid;gap:28px;align-items:start}
+@media(min-width:900px){.bbody{grid-template-columns:minmax(0,1.1fr) minmax(0,1fr)}}
+.btext h4{font-size:14px;letter-spacing:.06em;text-transform:uppercase;color:var(--rose);margin:18px 0 6px}
+.btext h4:first-child{margin-top:0}
+.btext ul{margin:0;padding-left:20px;color:var(--soft);font-size:16px}
+.btext li{margin:6px 0}
+.btext ul.done{list-style:none;padding-left:0}
+.btext ul.done li{padding-left:28px;position:relative}
+.btext ul.done li::before{content:"";position:absolute;left:0;top:3px;width:16px;height:16px;border:2px solid var(--rose);border-radius:4px}
+.bhead .num.now{color:var(--rose)}
+.bhead h3 .here{margin-left:12px;vertical-align:middle;font-family:Inter,sans-serif}
+.btext ul.done li.on::before{content:"✓";background:var(--rose);color:var(--bg);font-size:12px;font-weight:700;line-height:12px;text-align:center}
+.backlog .grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr))}
+.figs{display:grid;gap:18px}
+.tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:18px}
+.tags span{font-size:14px;padding:4px 10px;border-radius:999px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+.bfig{margin:0;background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:18px}
+@media(max-width:560px){.bfig{padding:8px;margin-inline:-8px}.bhead{grid-template-columns:48px 1fr}}
+.bfig svg{display:block;width:100%;height:auto;max-width:520px;margin:0 auto}
+.day{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));border-radius:14px;overflow:hidden;border:1px solid var(--line);margin:0 0 32px}
+.day div{padding:14px 16px;color:var(--soft);font-size:15px}
+.day b{display:block;color:var(--ink);font-size:17px}
+.day div:nth-child(1){background:#5e4b7555}.day div:nth-child(2){background:#1a0f1f}.day div:nth-child(3){background:#ff8fa326}.day div:nth-child(4){background:#ff8fa340}
+.here{font-size:13px;font-weight:600;background:var(--rose);color:var(--bg);border-radius:999px;padding:2px 10px}
+.alt{background:#211427}
+.here.ok,.phase li em.ok{background:none;color:var(--rose);border:1px solid var(--rose)}
+.phase li.ok span{background:none;border:2px solid var(--rose);color:var(--rose)}
+.card.hot .ic i{background:#fff}
+.pill{display:inline-block;font-size:12px;font-weight:600;border-radius:999px;padding:1px 9px;margin:0 0 6px;border:1px solid var(--dusk);color:var(--soft)}
+.pill.you{background:var(--rose);border-color:var(--rose);color:var(--bg)}
+.legend{display:flex;gap:18px;justify-content:center;font-size:14px;color:var(--soft);margin-top:6px}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:6px;vertical-align:-1px}
+.planbox{display:grid;gap:18px;grid-template-columns:1fr}
+@media(min-width:900px){.planbox{grid-template-columns:minmax(0,1fr) minmax(0,1.1fr)}}
+.doc{background:#fff;color:#1a0f1f;border-radius:14px;padding:20px;font-size:15px;box-shadow:0 0 0 6px #ff8fa333}
+.doc h3{font-size:18px}
+.doc .lbl{font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:#7a5a86;margin:14px 0 6px}
+.doc ul{list-style:none;margin:0;padding:0}
+.doc ul li{padding:3px 0 3px 26px;position:relative}
+.doc ul li::before{content:"☐";position:absolute;left:2px}
+.doc ul li.r::before{content:"!";font-weight:600;color:#c2185b;left:8px}
+.doc .bug{background:#ffe3e9;border-radius:10px;padding:10px 12px;margin-top:6px}
+.doc .bug ol{margin:4px 0 0;padding-left:20px}
+.doc .ok{background:#e8f6ec;color:#14532d;border-radius:10px;padding:8px 12px;margin-top:8px;font-weight:600}
+.doc .btns{display:flex;gap:10px;margin-top:16px;flex-wrap:wrap}
+.doc .btns span{border-radius:999px;padding:7px 16px;font-weight:600;font-size:14px;border:2px solid #1a0f1f}
+.doc .btns span.go{background:#1a0f1f;color:#fff}
+.chart{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px}
+.chart svg{width:100%;height:auto;display:block}
+.how{list-style:none;margin:22px 0 0;padding:0;display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));counter-reset:h}
+.how li{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px;font-size:14px;color:var(--soft);counter-increment:h}
+.how li b{display:block;color:var(--ink);font-size:16px;margin-bottom:4px}
+.how li b::before{content:counter(h);display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--dusk2);margin-right:8px;font-size:13px}
+.pts{padding-left:20px;margin-top:0}.pts li{margin-bottom:6px}
+.stops{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));margin-top:18px}
+.stops .card{display:grid;grid-template-columns:44px minmax(0,1fr);gap:12px;align-items:start}
+.stops svg{width:44px;height:44px}
+.big-q{font-family:"Inter Tight",sans-serif;font-size:clamp(24px,3vw,36px);font-weight:600;line-height:1.15;color:var(--rose);margin:28px 0 0;padding:16px 0 16px 20px;border-left:5px solid var(--rose);background:#ff8fa314;border-radius:0 14px 14px 0;max-width:30em;text-wrap:balance}
+.speed .tag{font-family:"Inter Tight",sans-serif;font-size:15px;font-weight:600;color:var(--rose);margin-bottom:4px}
+.speed ul{margin:8px 0 0;padding-left:18px;font-size:15px;color:var(--soft)}
+.speed li{margin-bottom:4px}
+.ladder{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:18px}
+.ladder div{border-radius:12px;padding:12px;background:var(--panel);border:1px solid var(--line);font-size:14px;color:var(--soft)}
+.ladder b{display:block;color:var(--ink);font-size:16px}
+.ladder .hi{border-color:var(--rose);background:#ff8fa31a}
+</style>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs><marker id="mk" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#8f7aa8"/></marker><marker id="mkr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#ff8fa3"/></marker></defs>
+<defs>
+<symbol id="i-ask" viewBox="0 0 48 48"><g fill="none" stroke="#fff" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"><path d="M9 9h30a4 4 0 0 1 4 4v16a4 4 0 0 1-4 4H21l-9 7v-7H9a4 4 0 0 1-4-4V13a4 4 0 0 1 4-4z"/><path d="M15 19h18M15 25h11"/></g></symbol>
+<symbol id="i-research" viewBox="0 0 48 48"><g fill="none" stroke="#fff" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"><circle cx="24" cy="24" r="18"/><path d="M30 18l-4 9-9 4 4-9z"/><circle cx="24" cy="24" r="1.5" fill="#fff"/></g></symbol>
+<symbol id="i-plan" viewBox="0 0 48 48"><g fill="none" stroke="#fff" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"><rect x="9" y="8" width="30" height="35" rx="3"/><path d="M18 5h12v6H18z"/><path d="M15 21l3 3 5-5M15 32l3 3 5-5M27 22h7M27 33h7"/></g></symbol>
+<symbol id="i-build" viewBox="0 0 48 48"><g fill="none" stroke="#fff" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"><path d="M10 40l17-17"/><path d="M24 12l7-7 12 12-7 7z"/><path d="M27 15l6 6"/></g></symbol>
+<symbol id="i-prove" viewBox="0 0 48 48"><g fill="none" stroke="#fff" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"><rect x="5" y="8" width="38" height="26" rx="3"/><path d="M17 42h14M24 34v8"/><path d="M16 21l5 5 11-11"/></g></symbol>
+<symbol id="i-review" viewBox="0 0 48 48"><g fill="none" stroke="#fff" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"><path d="M3 24c6-10 13-15 21-15s15 5 21 15c-6 10-13 15-21 15S9 34 3 24z"/><circle cx="24" cy="24" r="7"/><circle cx="24" cy="24" r="2" fill="#fff"/></g></symbol>
+<symbol id="i-ship" viewBox="0 0 48 48"><g fill="none" stroke="#fff" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"><path d="M6 24l18-8 18 8-18 8z"/><path d="M6 24v12l18 8 18-8V24M24 32v12"/><path d="M24 12V3M19 7l5-4 5 4"/></g></symbol>
+<symbol id="i-learn" viewBox="0 0 48 48"><g fill="none" stroke="#fff" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"><path d="M24 12c-6-4-13-4-19-2v28c6-2 13-2 19 2 6-4 13-4 19-2V10c-6-2-13-2-19 2z"/><path d="M24 12v28"/></g></symbol>
+<symbol id="i-lead" viewBox="0 0 48 48"><g fill="none" stroke="#fff" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"><path d="M8 34l4-20 8 9 4-13 4 13 8-9 4 20z"/><path d="M8 40h32"/></g></symbol>
+<symbol id="i-garden" viewBox="0 0 48 48"><g fill="none" stroke="#fff" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"><path d="M24 44V22"/><path d="M24 26c-10 0-16-6-16-16 10 0 16 6 16 16z"/><path d="M24 22c0-8 5-13 14-13 0 9-5 13-14 13z"/></g></symbol>
+<symbol id="i-ai" viewBox="0 0 48 48"><g fill="none" stroke="#fff" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"><rect x="8" y="14" width="32" height="24" rx="7"/><path d="M24 14V7"/><circle cx="24" cy="6" r="2" fill="#fff"/><circle cx="18" cy="26" r="2.5" fill="#fff"/><circle cx="30" cy="26" r="2.5" fill="#fff"/></g></symbol>
+<symbol id="i-stop" viewBox="0 0 48 48"><g fill="none" stroke="#ff8fa3" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"><path d="M17 4h14l13 13v14L31 44H17L4 31V17z"/><path d="M15 24h18"/></g></symbol>
+<symbol id="i-you" viewBox="0 0 48 48"><g fill="none" stroke="#fff" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"><circle cx="24" cy="15" r="8"/><path d="M8 43c1-9 8-14 16-14s15 5 16 14"/></g></symbol>
+<symbol id="i-x" viewBox="0 0 48 48"><g fill="none" stroke="#ff8fa3" stroke-width="3.5" stroke-linecap="round"><path d="M14 14l20 20M34 14L14 34"/></g></symbol>
+</defs>
+</svg>
+
+<section class="band">
+  <div class="wrap hero">
+    <div class="text">
+      <h1>Reins</h1>
+      <div class="eq" aria-label="Agent equals model plus harness">
+        <div class="t"><b>Agent</b></div>
+        <span class="op">=</span>
+        <div class="t"><b>Model</b></div>
+        <span class="op">+</span>
+        <div class="t acc"><b>Harness</b></div>
+      </div>
+    </div>
+    <figure class="ring" style="margin:0">
+      <div id="ring" role="img" aria-label="Every job goes around 8 stations in a loop: ask, research, you approve the plan, build, prove it works, fresh-eyes review, ship it, learn. Only approving the plan needs you; the rest is automatic. A toolbox sits in the middle, and any AI can plug into it."></div>
+      <div class="legend"><span><i style="background:var(--rose)"></i>Manual</span><span><i style="background:var(--dusk2)"></i>Auto</span></div>
+    </figure>
+  </div>
+</section>
+
+<section class="band alt">
+  <div class="wrap">
+    <h2>One loop for every job</h2>
+    <div class="grid" id="steps"></div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap">
+    <h2>Manual step: approve the plan</h2>
+    <ul class="sub pts">
+      <li>The AI writes a plan. No code yet.</li>
+      <li>Tricky jobs get a <b>TLA+</b> check: a computer tries every order of steps to find bugs.</li>
+      <li>A Reviewer checks the plan and its rules before you see it.</li><li>The plan lists every action that needs you. Your yes covers exactly those.</li><li>You read the rules and the picture, then say yes. After 3 rounds of “Change something”, the job is cut smaller.</li><li>Tiny jobs, like a typo, skip research and the plan. They go straight to Build with fixed checks.</li>
+    </ul>
+    <div class="planbox">
+      <div class="doc" role="figure" aria-label="An example plan waiting for approval">
+        <div class="lbl" style="margin-top:0">Plan · waiting for you · example</div>
+        <h3>Let customers pay for their order</h3>
+        <div class="lbl">Done means</div>
+        <ul><li>You can pay with a card</li><li>You see a receipt with the right total</li><li>It works on a phone</li></ul>
+        <div class="lbl">Rules that must always be true</div>
+        <ul><li class="r">1. You are never charged twice.</li><li class="r">2. You never see “Paid” unless the money arrived.</li></ul>
+        <div class="lbl">Needs your yes</div>
+        <ul><li>A new payments table in the database</li><li>A new add-on: the bank’s library</li></ul>
+        <div class="lbl">Risk</div>
+        <ul><li>High: it touches payments</li></ul>
+        <div class="lbl">Computer check (TLA+)</div>
+        <div class="bug"><b>✗ Found a way to break rule 1:</b><ol><li>You tap Pay.</li><li>The bank is slow.</li><li>You tap Pay again.</li><li>You are charged twice.</li></ol></div>
+        <div class="ok">✓ Fixed: Pay locks after the first tap. Both rules hold in every order.</div>
+        <div class="btns"><span class="go">Approve</span><span>Change something</span></div>
+      </div>
+      <figure class="chart" style="margin:0">
+        <svg viewBox="0 0 420 500" role="img" aria-label="State picture: in your cart, you tap Pay, paying, the bank says yes, paid, you see the receipt. A red path: while paying, you tap Pay again, and end up charged twice, which breaks rule 1.">
+          <defs>
+            <marker id="ah3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#8f7aa8"/></marker>
+            <marker id="ah4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#ff8fa3"/></marker>
+          </defs>
+          <g font-family="Inter,sans-serif" fill="#fff">
+            <text x="210" y="22" text-anchor="middle" font-size="15" fill="#d6c9dc">The picture you approve</text>
+            <circle cx="95" cy="40" r="6" fill="#fff"/><path d="M95 46v10" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#ah3)"/>
+            <rect x="15" y="60" width="160" height="50" rx="25" fill="#5e4b75"/><text x="95" y="91" text-anchor="middle" font-size="16" font-weight="600">In your cart</text>
+            <path d="M95 110v44" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#ah3)"/><text x="107" y="138" font-size="15" fill="#d6c9dc">you tap Pay</text>
+            <rect x="15" y="158" width="160" height="50" rx="25" fill="#5e4b75"/><text x="95" y="189" text-anchor="middle" font-size="16" font-weight="600">Paying…</text>
+            <path d="M95 208v44" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#ah3)"/><text x="107" y="236" font-size="15" fill="#d6c9dc">the bank says yes</text>
+            <rect x="15" y="256" width="160" height="50" rx="25" fill="#5e4b75"/><text x="95" y="287" text-anchor="middle" font-size="16" font-weight="600">Paid</text>
+            <path d="M95 306v44" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#ah3)"/><text x="107" y="334" font-size="15" fill="#d6c9dc">you see the receipt</text>
+            <rect x="15" y="354" width="160" height="50" rx="25" fill="#5e4b75"/><text x="95" y="385" text-anchor="middle" font-size="16" font-weight="600">Receipt shown</text>
+            <path d="M175 183C290 183 330 200 330 276" fill="none" stroke="#ff8fa3" stroke-width="2.5" stroke-dasharray="7 6" marker-end="url(#ah4)"/>
+            <text x="212" y="150" font-size="15" fill="#ff8fa3">you tap Pay again</text><text x="212" y="168" font-size="15" fill="#ff8fa3">while it’s slow</text>
+            <rect x="255" y="280" width="150" height="62" rx="12" fill="#ff8fa322" stroke="#ff8fa3" stroke-width="2"/>
+            <text x="330" y="307" text-anchor="middle" font-size="16" font-weight="600" fill="#ff8fa3">Charged twice</text><text x="330" y="328" text-anchor="middle" font-size="14" fill="#d6c9dc">breaks rule 1</text>
+            <rect x="20" y="440" width="380" height="48" rx="12" fill="#1a0f1f" stroke="#3d2a45"/>
+            <text x="38" y="469" font-size="15" fill="#d6c9dc">Red path = a way to break a rule</text>
+          </g>
+        </svg>
+      </figure>
+    </div>
+    <h3 style="margin-top:32px">How the TLA+ check works</h3>
+    <ol class="how">
+      <li><b>Rules</b>You say what must never happen.</li>
+      <li><b>Tiny model</b>The AI describes the design as states and steps.</li>
+      <li><b>Every order</b>A checker tries every order of steps.</li>
+      <li><b>Story or picture</b>A broken rule comes back as a short bug story. A pass comes back as a picture.</li>
+      <li><b>Must be able to fail</b>Break the code on purpose. The check must catch it.</li>
+      <li><b>Stays in sync</b>Each rule also becomes a test in the code. When the code changes, both run again.</li>
+    </ol>
+  </div>
+</section>
+
+<section class="band alt">
+  <div class="wrap">
+    <h2>After you say yes: autopilot</h2>
+    <div class="flow">
+      <span class="chip ok"><svg><use href="#i-you"/></svg>You approve</span><span class="arr">→</span>
+      <span class="chip"><svg><use href="#i-build"/></svg>Build</span><span class="arr">→</span>
+      <span class="chip"><svg><use href="#i-prove"/></svg>Tests + TLA+ + real app</span><span class="arr">→</span>
+      <span class="chip"><svg><use href="#i-review"/></svg>A fresh AI reviews</span><span class="arr">→</span>
+      <span class="chip"><svg><use href="#i-ship"/></svg>Ship</span><span class="arr">→</span>
+      <span class="chip"><svg><use href="#i-learn"/></svg>Learn</span><span class="arr">→</span>
+      <span class="chip ok"><svg><use href="#i-ask"/></svg>Report to you</span>
+    </div>
+    <p class="big-q">“Proceed, then present. Do the work, show the result.”</p>
+    <h3 style="margin-top:28px">It only stops for three things</h3>
+    <div class="stops">
+      <div class="card"><svg><use href="#i-stop"/></svg><div><h3>The plan can’t work</h3><p>A rule can’t be kept, or the job needs something your yes didn’t cover. The job parks with a fixed plan, and the night moves on.</p></div></div>
+      <div class="card"><svg><use href="#i-stop"/></svg><div><h3>Stuck</h3><p>Three failed rounds, or the job hits its cap on rounds, time or tokens. Restarts count. The captain asks you.</p></div></div>
+      <div class="card"><svg><use href="#i-stop"/></svg><div><h3>It can’t be undone</h3><p>Spending money, deleting data, posting in public, going live.</p></div></div>
+    </div>
+    <h3 style="margin-top:36px;font-size:24px;font-weight:300;font-family:'Inter Tight',sans-serif">Two speeds</h3>
+    <div class="grid">
+      <div class="card speed"><div class="tag">Speed 1 · stop at verified</div><h3>Does everything, then waits</h3><p>Built, proven and reviewed. You press merge.</p></div>
+      <div class="card speed hot"><div class="tag">Speed 2 · merges by itself</div><h3>Merges, only when:</h3><ul><li>checkers that never wrote the code proved it on the real app</li><li>it passed on the latest version, not just the tests</li><li>loosening a safety check got a second yes</li><li>its risk was rated again from the finished change</li><li>it isn’t a job you marked as yours</li></ul><p style="margin-top:8px">You can say “stop” at any time.</p></div>
+    </div>
+    <div class="flow" style="margin:20px 0 12px">
+      <span class="chip ok">Start at speed 1</span><span class="arr">→</span>
+      <span class="chip">20 jobs in a row merged without changes</span><span class="arr">→</span>
+      <span class="chip">That risk level goes to speed 2</span>
+    </div>
+    <div class="ladder" aria-label="Low and medium risk merge by itself. High risk always waits for you.">
+      <div><b>Low risk</b>merges by itself</div>
+      <div><b>Medium risk</b>merges by itself</div>
+      <div class="hi"><b>High risk</b>money, logins, data: waits for you</div>
+    </div>
+    <ul class="sub pts" style="margin-top:20px">
+      <li>Fixed rules set the lowest risk: payments, logins, database changes and add-ons are always high.</li>
+      <li>The AI can raise a risk, never lower it.</li>
+      <li>Risk is rated again from the finished change. A “low” job that touched login code becomes high.</li>
+      <li>One undone auto-merge sends that risk level back to speed 1.</li>
+      <li>Any merge can be undone in one step.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap">
+    <h2>The long-term team</h2>
+    <div class="team" id="team"></div>
+    <div class="loopbox">
+      <figure style="margin:0">
+        <svg viewBox="0 0 620 300" role="img" aria-label="The Builder hands work to the Reviewer. The Reviewer flags problems but does not fix them and sends the work back. After 3 rounds without success it stops and asks you.">
+          <defs><marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" fill="#ff8fa3"/></marker></defs>
+          <g font-family="Inter,sans-serif" fill="#fff">
+            <circle cx="120" cy="130" r="64" fill="#5e4b75"/><use href="#i-build" x="90" y="100" width="60" height="60"/>
+            <text x="120" y="226" text-anchor="middle" font-size="20" font-weight="600">Builder</text>
+            <text x="120" y="250" text-anchor="middle" font-size="15" fill="#d6c9dc">AI number one</text>
+            <circle cx="500" cy="130" r="64" fill="#5e4b75" stroke="#ff8fa3" stroke-width="3"/><use href="#i-review" x="470" y="100" width="60" height="60"/>
+            <text x="500" y="226" text-anchor="middle" font-size="20" font-weight="600">Reviewer</text>
+            <text x="500" y="250" text-anchor="middle" font-size="15" fill="#d6c9dc">never wrote the code</text>
+            <path d="M190 100Q310 40 430 100" fill="none" stroke="#ff8fa3" stroke-width="3" marker-end="url(#ah2)"/>
+            <text x="310" y="52" text-anchor="middle" font-size="16">“here is my work”</text>
+            <path d="M430 160Q310 220 190 160" fill="none" stroke="#ff8fa3" stroke-width="3" marker-end="url(#ah2)"/>
+            <text x="310" y="226" text-anchor="middle" font-size="16">“here is what’s wrong”</text>
+            <text x="310" y="250" text-anchor="middle" font-size="14" fill="#d6c9dc">flags it, doesn’t fix it</text>
+            <rect x="215" y="112" width="190" height="40" rx="20" fill="#24162b" stroke="#3d2a45"/>
+            <text x="310" y="138" text-anchor="middle" font-size="15">after 3 rounds: ask you</text>
+          </g>
+        </svg>
+      </figure>
+      <ul class="facts">
+        <li><b>3–5</b><span>teammates at once. No more than you can review.</span></li>
+        <li><b>1 : 3</b><span>one Reviewer for every three Builders.</span></li>
+        <li><b>≠</b><span>The Reviewer never wrote the code.</span></li>
+        <li><b>3×</b><span>failed rounds? Stop and ask you.</span></li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section class="band alt">
+  <div class="wrap">
+    <h2>Plug in any AI</h2>
+    <div class="plug">
+      <div class="tools">
+        <span class="chip"><svg><use href="#i-ai"/></svg>Claude Code</span>
+        <span class="chip"><svg><use href="#i-ai"/></svg>OpenAI Codex</span>
+        <span class="chip"><svg><use href="#i-ai"/></svg>Gemini / Antigravity</span>
+        <span class="chip"><svg><use href="#i-ai"/></svg>Cursor</span>
+        <span class="chip"><svg><use href="#i-ai"/></svg>GitHub Copilot</span>
+        <span class="chip"><svg><use href="#i-ai"/></svg>OpenCode</span>
+        <span class="chip bad">+ any new AI</span>
+      </div>
+      <div class="wire"><svg viewBox="0 0 70 40" aria-hidden="true"><path d="M2 20h56" stroke="#ff8fa3" stroke-width="4"/><path d="M50 8l16 12-16 12" fill="none" stroke="#ff8fa3" stroke-width="4" stroke-linejoin="round"/></svg>reads</div>
+      <div class="card hot">
+        <h3>Our workshop folder</h3>
+        <div class="std">
+          <div><b>AGENTS.md</b><span>One rulebook every AI reads first.</span></div>
+          <div><b>Agent Skills</b><span>Recipe folders. The AI opens one only when needed.</span></div>
+          <div><b>MCP</b><span>Every AI uses the same tools: browser, database, search.</span></div>
+          <div><b>Plain notes</b><span>Plans, research and reviews as text files.</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="sockets">
+      <span style="color:var(--soft);font-size:15px">Any AI can fill any role:</span>
+      <span class="chip"><svg><use href="#i-research"/></svg>Researcher</span>
+      <span class="chip"><svg><use href="#i-build"/></svg>Builder</span>
+      <span class="chip ok"><svg><use href="#i-review"/></svg>Reviewer</span>
+      <span class="chip"><svg><use href="#i-garden"/></svg>Gardener</span>
+      <span style="color:var(--soft);font-size:15px">Reviewer: your other AI, or a fresh session.</span>
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap">
+    <h2>Why a harness matters</h2>
+    <div class="lanes">
+      <div class="lane">
+        <h3>Without a harness</h3>
+        <div class="flow">
+          <span class="chip"><svg><use href="#i-ask"/></svg>You ask</span><span class="arr">→</span>
+          <span class="chip"><svg><use href="#i-ai"/></svg>AI guesses</span><span class="arr">→</span>
+          <span class="chip plain">“Done!”</span><span class="arr">→</span>
+          <span class="chip bad"><svg><use href="#i-x"/></svg>Actually broken</span><span class="arr">→</span>
+          <span class="chip bad"><svg><use href="#i-x"/></svg>Tomorrow it forgets</span>
+        </div>
+      </div>
+      <div class="lane good">
+        <h3>With a harness</h3>
+        <div class="flow">
+          <span class="chip"><svg><use href="#i-research"/></svg>Looks first</span><span class="arr">→</span>
+          <span class="chip"><svg><use href="#i-plan"/></svg>Agrees on “done”</span><span class="arr">→</span>
+          <span class="chip"><svg><use href="#i-prove"/></svg>Proves it</span><span class="arr">→</span>
+          <span class="chip ok"><svg><use href="#i-review"/></svg>Fresh AI checks</span><span class="arr">→</span>
+          <span class="chip ok"><svg><use href="#i-learn"/></svg>Saves the lesson</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band alt">
+  <div class="wrap">
+    <h2>Rules of thumb from the best</h2>
+    <div class="rules" id="rules"></div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap tree">
+    <div>
+      <h2>What the workshop folder will hold</h2>
+      <ul class="files">
+        <li><span class="n">AGENTS.md</span><span class="w">The rulebook. Short.</span></li>
+        <li><span class="n">CLAUDE.md, GEMINI.md</span><span class="w">Signposts: “read AGENTS.md”</span></li>
+        <li><span class="n d">.agents/skills/</span><span class="w">Recipes in the open Agent Skills format</span></li>
+        <li class="in"><span class="n">captain/</span><span class="w">Leads every job: reads your ask, picks the recipe, writes the plan, hands out the work</span></li>
+        <li class="in"><span class="n">researcher/</span><span class="w">How to research, and where to write notes</span></li>
+        <li class="in"><span class="n">reviewer/</span><span class="w">How to review: check against “done”, flag, don’t fix</span></li>
+        <li class="in"><span class="n">formal-check/</span><span class="w">The TLA+ recipe: write the model, check it, draw the picture</span></li>
+        <li class="in"><span class="n">playbooks/</span><span class="w">Fix a bug, build a feature, explain code, ship</span></li>
+        <li><span class="n d">plans/</span><span class="w">One folder per job, the thing you approve</span></li>
+        <li class="in"><span class="n">plan.md</span><span class="w">“Done” checklist, rules, and progress so far</span></li>
+        <li class="in"><span class="n">model.tla</span><span class="w">The TLA+ model and its state picture, for tricky jobs</span></li>
+        <li><span class="n d">research/</span><span class="w">The Researcher’s notes and sources</span></li>
+        <li><span class="n d">reviews/</span><span class="w">The Reviewer’s reports</span></li>
+        <li><span class="n d">checks/</span><span class="w">Tests and small programs that prove things work. A job’s “done” checks lock after your yes</span></li>
+        <li><span class="n d">tripwires/</span><span class="w">Safety scripts that stop risky actions, with one small connector per AI tool</span></li>
+        <li><span class="n d">memory/</span><span class="w">Lessons learned and a diary of decisions</span></li>
+        <li><span class="n d">teammates/</span><span class="w">Later: one desk per teammate</span></li>
+      </ul>
+    </div>
+    <figure style="margin:0">
+      <svg class="gate" viewBox="0 0 560 500" role="img" aria-label="An AI action passes three gates before it counts. Tripwire: is this safe? If not, stop. Check: tests and TLA+ pass in every order? If not, redo. Reviewer: can a fresh AI break it? Then it is done. Mistakes become new tripwire rules.">
+        <defs>
+          <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" fill="#8f7aa8"/></marker>
+          <marker id="ahr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5L0 10z" fill="#ff8fa3"/></marker>
+        </defs>
+        <g font-family="Inter,sans-serif" font-size="17" fill="#fff">
+          <rect x="210" y="10" width="180" height="56" rx="28" fill="#5e4b75"/><text x="300" y="44" text-anchor="middle" font-weight="600">AI wants to act</text>
+          <path d="M300 66v40" stroke="#8f7aa8" stroke-width="3" marker-end="url(#ah)"/>
+          <rect x="170" y="110" width="260" height="64" rx="12" fill="#24162b" stroke="#ff8fa3" stroke-width="2"/><text x="300" y="138" text-anchor="middle" font-weight="600">Tripwire</text><text x="300" y="160" text-anchor="middle" fill="#d6c9dc" font-size="15">Is this safe to do?</text>
+          <path d="M430 142h46" stroke="#ff8fa3" stroke-width="3" marker-end="url(#ahr)"/><text x="450" y="132" text-anchor="middle" fill="#d6c9dc" font-size="13">No</text>
+          <rect x="480" y="124" width="76" height="36" rx="18" fill="#ff8fa322" stroke="#ff8fa3" stroke-width="2"/><text x="518" y="148" text-anchor="middle" font-weight="600" fill="#ff8fa3">Stop</text>
+          <path d="M300 174v40" stroke="#8f7aa8" stroke-width="3" marker-end="url(#ah)"/>
+          <rect x="170" y="218" width="260" height="64" rx="12" fill="#24162b" stroke="#ff8fa3" stroke-width="2"/><text x="300" y="246" text-anchor="middle" font-weight="600">Check</text><text x="300" y="268" text-anchor="middle" fill="#d6c9dc" font-size="15">Tests + TLA+ pass?</text>
+          <path d="M430 250h46" stroke="#ff8fa3" stroke-width="3" marker-end="url(#ahr)"/><text x="450" y="240" text-anchor="middle" fill="#d6c9dc" font-size="13">No</text>
+          <rect x="480" y="232" width="76" height="36" rx="18" fill="#ff8fa322" stroke="#ff8fa3" stroke-width="2"/><text x="518" y="256" text-anchor="middle" font-weight="600" fill="#ff8fa3">Redo</text>
+          <path d="M300 282v40" stroke="#8f7aa8" stroke-width="3" marker-end="url(#ah)"/>
+          <rect x="170" y="326" width="260" height="64" rx="12" fill="#24162b" stroke="#ff8fa3" stroke-width="2"/><text x="300" y="354" text-anchor="middle" font-weight="600">Reviewer</text><text x="300" y="376" text-anchor="middle" fill="#d6c9dc" font-size="15">Can a fresh AI break it?</text>
+          <path d="M300 390v40" stroke="#8f7aa8" stroke-width="3" marker-end="url(#ah)"/>
+          <rect x="210" y="434" width="180" height="56" rx="28" fill="#ff8fa3"/><text x="300" y="468" text-anchor="middle" font-weight="600" fill="#1a0f1f">Done, for real</text>
+          <path d="M170 358H120V142h46" fill="none" stroke="#8f7aa8" stroke-width="2" stroke-dasharray="6 6" marker-end="url(#ah)"/>
+          <text x="108" y="232" text-anchor="end" fill="#d6c9dc" font-size="15">mistakes</text><text x="108" y="252" text-anchor="end" fill="#d6c9dc" font-size="15">become</text><text x="108" y="272" text-anchor="end" fill="#d6c9dc" font-size="15">new rules</text>
+        </g>
+      </svg>
+    </figure>
+  </div>
+</section>
+
+<section class="band alt">
+  <div class="wrap">
+    <h2>Words you will hear</h2>
+    <div class="words">
+      <div><b>Model</b>The AI brain: Claude, GPT, Gemini. Forgets everything between chats.</div>
+      <div><b>Agent</b>A model that can use tools: read files, run programs, search the web.</div>
+      <div><b>Harness</b>Everything around the model that steers it and catches mistakes.</div>
+      <div><b>AGENTS.md</b>The shared rulebook file. Most AI tools read it automatically.</div>
+      <div><b>Skill</b>A recipe folder the AI opens only when the job needs it.</div>
+      <div><b>Playbook</b>A step-by-step recipe for one kind of job.</div>
+      <div><b>Captain</b>The AI that leads each job: writes the plan, hands out the work, calls the stops.</div>
+      <div><b>Researcher</b>Looks things up and writes notes. Never changes code.</div>
+      <div><b>Rust</b>A fast programming language that catches many mistakes before the program runs.</div>
+      <div><b>Tauri</b>A Rust toolkit for desktop apps. Rust engine, web-page screen.</div>
+      <div><b>Reviewer</b>An AI that never wrote the code. Checks the work and flags problems.</div>
+      <div><b>Cache</b>Saved reading the AI can reuse. Costs a tenth of reading fresh.</div>
+      <div><b>Worktree</b>A separate copy of the project for each Builder.</div>
+      <div><b>MCP</b>Lets any AI use the same tools.</div>
+      <div><b>Context window</b>How much the AI can hold in mind at once.</div>
+      <div><b>Tripwire (hook)</b>A rule the computer enforces, whatever the AI wants.</div>
+      <div><b>TLA+</b>A language that describes states and steps, so a computer can check them.</div>
+      <div><b>Model checker</b>Tries every order of steps, looking for a broken rule.</div>
+      <div><b>Invariant</b>A rule that must be true at every moment, like “you are never charged twice.”</div>
+      <div><b>Autopilot</b>After you approve, the team works alone until a stop sign.</div>
+      <div><b>Merge</b>Adding a finished change to the main project. Can be undone.</div>
+      <div><b>Risk level</b>How much harm a change could do. Fixed rules set the lowest level. The AI can raise it, never lower it.</div>
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap ctx">
+    <h2>Keep the AI’s memory clear</h2>
+    <div class="mem" role="img" aria-label="Memory bar: sharp up to 40%, wrap up from 40 to 60%, foggy after 60%">
+      <div class="z1">Sharp<small>0–40%</small></div><div class="z2">Wrap up<small>40–60%</small></div><div class="z3">Foggy<small>60%+</small></div>
+    </div>
+    <div class="fills"><span class="chip plain">Rulebook</span><span class="chip plain">Tool list</span><span class="chip plain">Files read</span><span class="chip plain">Command output</span><span class="chip plain">Chat</span></div>
+    <div class="grid">
+      <div class="card"><h3><svg><use href="#i-research"/></svg>Load less</h3><ul><li>Tool names first, details only when used</li><li>Tools run in a script, only the answer comes back</li><li>Jump to code by name instead of reading whole files</li><li>Trim command output before the AI sees it</li><li>Short rulebook with a map to deeper docs</li></ul></div>
+      <div class="card"><h3><svg><use href="#i-garden"/></svg>Clear old stuff</h3><ul><li>Old tool output shrinks to a one-line stub</li><li>Helpers send back a short report</li><li>Squeeze the chat only between tasks</li><li>Wrong turn: rewind, don’t argue</li><li>Old chats saved as files it can search</li></ul></div>
+      <div class="card"><h3><svg><use href="#i-learn"/></svg>Reuse, don’t resend</h3><ul><li>Same opening every time: rulebook, tools, then chat</li><li>No clock times at the top</li><li>Never swap tools, model or effort mid-chat: hand off instead</li><li>News goes in the next message, not the rulebook</li><li>Turn off idle check-ins</li></ul></div>
+      <div class="card"><h3><svg><use href="#i-prove"/></svg>Spend wisely</h3><ul><li>Cheap, fast AI for searching. Strong AI for planning</li><li>Budget dial: large, medium or small</li><li>Checks run one level lower</li><li>Top model only after two failed runs</li><li>Easy jobs think less</li></ul></div>
+      <div class="card"><h3><svg><use href="#i-stop"/></svg>Fewer AI calls</h3><ul><li>No AI for watching or scheduling: plain code</li><li>Free checks before any AI review</li><li>Review size matches risk</li><li>Hand off files by path, not pasted text</li><li>Several tries only after a failure</li></ul></div>
+      <div class="card"><h3><svg><use href="#i-ai"/></svg>Watch usage</h3><ul><li>A gauge always shows memory % and reuse %</li><li>A drop in reuse is an alarm</li><li>Usage per job, helper and tool</li><li>5-hour and weekly limits left, in the morning brief</li><li>The night stops before the weekly limit</li></ul></div>
+    </div>
+  </div>
+</section>
+<section class="band alt">
+  <div class="wrap">
+    <h2>How we will build it</h2>
+    <div class="phases">
+      <div class="phase"><b>Set up</b><ol><li class="ok"><span>✓</span>The map<em class="ok">Approved</em></li><li class="now"><span>2</span>Rulebook<em>You are here</em></li></ol></div>
+      <div class="phase"><b>Teach the loop</b><ol><li><span>3</span>Plan + TLA+</li><li><span>4</span>Researcher + Reviewer</li><li><span>5</span>Gates + memory</li></ol></div>
+      <div class="phase"><b>Let it run</b><ol><li><span>6a</span>One job alone</li><li><span>6b</span>Board + merge queue</li><li><span>6c</span>Night runs</li><li><span>7</span>The Rust app</li></ol></div>
+    </div>
+    <article class="bstep">
+      <div class="bhead"><div class="num">1</div><div><h3>The map<span class="here ok">Approved</span></h3><p>This page, and the decisions it locks in</p></div></div>
+      <div class="bbody">
+        <div class="btext">
+          <h4>What we make</h4><ul><li><code>harness-map/index.html</code>: one file. Opens in any browser, nothing to install.</li><li>The whole design in pictures: the loop, the plan stop, autopilot, the team, plugging in any AI, the folder, the words, the memory rules, and this build plan.</li><li>The name: Reins.</li></ul>
+          <h4>How it works</h4><ul><li>Every later step points back to this page. A change of mind is made here first, then built.</li><li>Plain words and pictures, so the plan can be checked without reading code.</li><li>Research goes in as pictures and short rules, never as long notes.</li></ul>
+          <h4>Done when</h4><ul class="done"><li class="on">Every choice before step 2 is decided.</li><li class="on">Every research finding has a place on this page.</li><li class="on">You say go for step 2.</li></ul>
+        </div>
+        <figure class="bfig"><svg viewBox="0 0 520 412" role="img" aria-label="This page leads to four decisions: AI tools are Claude Code plus Codex, or one AI plus a fresh chat; merging starts at speed 1 and high risk waits for you; the folder comes first and the Rust app last; the first project is the job board in Rust where a job never has two owners. Then you say go."><g font-family="Inter,sans-serif" fill="#fff"><rect x="160" y="10" width="200" height="48" rx="24.0" fill="#5e4b75" stroke="#5e4b75" stroke-width="2"/><text x="260.0" y="40.0" text-anchor="middle" font-weight="600" font-size="17" fill="#fff">This page</text><path d="M260 58V84" fill="none" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#mk)"/><rect x="2" y="88" width="516" height="224" rx="16" fill="none" stroke="#3d2a45" stroke-width="2" stroke-dasharray="6 5"/><text x="20" y="110" text-anchor="start" font-size="13" fill="#ff8fa3" font-weight="600">DECIDED</text><rect x="16" y="120" width="236" height="82" rx="12" fill="#24162b" stroke="#3d2a45" stroke-width="2"/><text x="134.0" y="147.0" text-anchor="middle" font-weight="600" font-size="17" fill="#fff">AI tools</text><text x="134.0" y="167.0" text-anchor="middle" font-size="14" fill="#d6c9dc">Claude Code + Codex</text><text x="134.0" y="187.0" text-anchor="middle" font-size="14" fill="#d6c9dc">or one AI + a fresh chat</text><rect x="268" y="120" width="236" height="82" rx="12" fill="#24162b" stroke="#3d2a45" stroke-width="2"/><text x="386.0" y="147.0" text-anchor="middle" font-weight="600" font-size="17" fill="#fff">Merging</text><text x="386.0" y="167.0" text-anchor="middle" font-size="14" fill="#d6c9dc">start at speed 1</text><text x="386.0" y="187.0" text-anchor="middle" font-size="14" fill="#d6c9dc">high risk waits for you</text><rect x="16" y="216" width="236" height="82" rx="12" fill="#24162b" stroke="#3d2a45" stroke-width="2"/><text x="134.0" y="243.0" text-anchor="middle" font-weight="600" font-size="17" fill="#fff">Order</text><text x="134.0" y="263.0" text-anchor="middle" font-size="14" fill="#d6c9dc">folder first</text><text x="134.0" y="283.0" text-anchor="middle" font-size="14" fill="#d6c9dc">Rust app last</text><rect x="268" y="216" width="236" height="82" rx="12" fill="#24162b" stroke="#3d2a45" stroke-width="2"/><text x="386.0" y="243.0" text-anchor="middle" font-weight="600" font-size="17" fill="#fff">First project</text><text x="386.0" y="263.0" text-anchor="middle" font-size="14" fill="#d6c9dc">the job board in Rust</text><text x="386.0" y="283.0" text-anchor="middle" font-size="14" fill="#d6c9dc">never two owners</text><path d="M260 312V346" fill="none" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#mk)"/><rect x="150" y="350" width="220" height="52" rx="26.0" fill="#ff8fa3" stroke="#ff8fa3" stroke-width="2"/><text x="260.0" y="382.0" text-anchor="middle" font-weight="600" font-size="17" fill="#1a0f1f">You say go</text></g></svg></figure>
+      </div>
+    </article>
+    <article class="bstep">
+      <div class="bhead"><div class="num now">2</div><div><h3>Rulebook<span class="here">You are here</span></h3><p>AGENTS.md, signposts, folders, one checks command</p></div></div>
+      <div class="bbody">
+        <div class="btext">
+          <h4>What we make</h4><ul><li><code>AGENTS.md</code>: about 100 lines. What the project is, how to run the checks, the 3 stop signs, the always-ask-a-human list, and a map to deeper notes.</li><li><code>CLAUDE.md</code> and <code>GEMINI.md</code>: one line each, “read AGENTS.md”. Codex reads AGENTS.md on its own.</li><li>Empty folders: <code>plans/</code>, <code>research/</code>, <code>reviews/</code>, <code>checks/</code>, <code>tripwires/</code>, <code>memory/</code>, <code>.agents/skills/</code>.</li><li><code>checks/run</code>: one command that runs every check. One line when all pass. Full output goes to a log file.</li><li>First tripwires, before any Builder runs: no writes to the main copy, no reading secrets, no deletes outside the job.</li></ul>
+          <h4>How it works</h4><ul><li>Every AI tool starts a chat by reading its signpost, which sends it to AGENTS.md.</li><li>AGENTS.md stays short. Details live in skills and notes, opened only when a job needs them.</li><li>Plain command-line tools come first. MCP is added only when a command can’t do the job.</li><li>A failing check prints only what failed and where the full log is.</li></ul>
+          <h4>Done when</h4><ul class="done"><li>Claude Code and Codex, each in a fresh chat, answer “how do I run the checks?” and “what needs a human?” from the rulebook alone.</li><li><code>checks/run</code> prints one line on pass and points to the log on fail.</li><li>AGENTS.md is 100 lines or fewer.</li><li>An AI that tries a blocked action is stopped, with a message saying why.</li></ul>
+          <div class="tags"><span>Quiet checks, long output to a file</span><span>Command-line tools before MCP</span><span>Safety from day one</span></div>
+        </div>
+        <figure class="bfig"><svg viewBox="0 0 480 400" role="img" aria-label="Claude Code reads CLAUDE.md, Gemini reads GEMINI.md, Codex reads AGENTS.md directly. Both signposts point to AGENTS.md. AGENTS.md points to skills, notes and the checks command, which are opened only when needed."><g font-family="Inter,sans-serif" fill="#fff"><rect x="10" y="10" width="140" height="48" rx="24.0" fill="#5e4b75" stroke="#5e4b75" stroke-width="2"/><text x="80.0" y="40.0" text-anchor="middle" font-weight="600" font-size="17" fill="#fff">Claude Code</text><rect x="170" y="10" width="140" height="48" rx="24.0" fill="#5e4b75" stroke="#5e4b75" stroke-width="2"/><text x="240.0" y="40.0" text-anchor="middle" font-weight="600" font-size="17" fill="#fff">Codex</text><rect x="330" y="10" width="140" height="48" rx="24.0" fill="#5e4b75" stroke="#5e4b75" stroke-width="2"/><text x="400.0" y="40.0" text-anchor="middle" font-weight="600" font-size="17" fill="#fff">Gemini</text><path d="M80 58V96" fill="none" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#mk)"/><path d="M400 58V96" fill="none" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#mk)"/><rect x="10" y="100" width="140" height="48" rx="12" fill="#24162b" stroke="#3d2a45" stroke-width="2"/><text x="80.0" y="130.0" text-anchor="middle" font-weight="600" font-size="15" fill="#fff">CLAUDE.md</text><rect x="330" y="100" width="140" height="48" rx="12" fill="#24162b" stroke="#3d2a45" stroke-width="2"/><text x="400.0" y="130.0" text-anchor="middle" font-weight="600" font-size="15" fill="#fff">GEMINI.md</text><path d="M80 148V220H136" fill="none" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#mk)"/><path d="M400 148V220H344" fill="none" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#mk)"/><path d="M240 58V186" fill="none" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#mk)"/><rect x="140" y="190" width="200" height="62" rx="12" fill="#24162b" stroke="#ff8fa3" stroke-width="2"/><text x="240.0" y="217.0" text-anchor="middle" font-weight="600" font-size="17" fill="#fff">AGENTS.md</text><text x="240.0" y="237.0" text-anchor="middle" font-size="14" fill="#d6c9dc">about 100 lines</text><path d="M240 252V280H80V306" fill="none" stroke="#8f7aa8" stroke-width="2.5" stroke-dasharray="6 6" marker-end="url(#mk)"/><path d="M240 252V306" fill="none" stroke="#8f7aa8" stroke-width="2.5" stroke-dasharray="6 6" marker-end="url(#mk)"/><path d="M240 252V280H400V306" fill="none" stroke="#8f7aa8" stroke-width="2.5" stroke-dasharray="6 6" marker-end="url(#mk)"/><rect x="10" y="310" width="140" height="60" rx="12" fill="#24162b" stroke="#3d2a45" stroke-width="2" stroke-dasharray="6 5"/><text x="80.0" y="336.0" text-anchor="middle" font-weight="600" font-size="15" fill="#fff">skills/</text><text x="80.0" y="356.0" text-anchor="middle" font-size="14" fill="#d6c9dc">recipes</text><rect x="170" y="310" width="140" height="60" rx="12" fill="#24162b" stroke="#3d2a45" stroke-width="2" stroke-dasharray="6 5"/><text x="240.0" y="336.0" text-anchor="middle" font-weight="600" font-size="15" fill="#fff">notes</text><text x="240.0" y="356.0" text-anchor="middle" font-size="14" fill="#d6c9dc">research, memory</text><rect x="330" y="310" width="140" height="60" rx="12" fill="#24162b" stroke="#3d2a45" stroke-width="2" stroke-dasharray="6 5"/><text x="400.0" y="336.0" text-anchor="middle" font-weight="600" font-size="15" fill="#fff">checks/run</text><text x="400.0" y="356.0" text-anchor="middle" font-size="14" fill="#d6c9dc">one command</text><text x="240" y="394" text-anchor="middle" font-size="13" fill="#d6c9dc">dashed = opened only when needed</text></g></svg></figure>
+      </div>
+    </article>
+    <article class="bstep">
+      <div class="bhead"><div class="num">3</div><div><h3>Plan + TLA+</h3><p>The plan recipe, the plan template, the TLA+ recipe</p></div></div>
+      <div class="bbody">
+        <div class="btext">
+          <h4>What we make</h4><ul><li><code>captain</code> skill: leads every job. Turns your ask into a plan, hands out the steps after your yes, and calls the stop signs.</li><li><code>plans/job/plan.md</code>: the ask in one sentence, “done” as checks the AI can run, the rules that must always hold, small steps, the risk level, the areas it will touch, and every action that needs you.</li><li>“Done” checks are written with the plan and must fail before the build starts. After your yes they lock.</li><li><code>formal-check</code> skill: writes <code>model.tla</code>, runs the model checker, and draws the state picture with a red path when a rule breaks.</li></ul>
+          <h4>How it works</h4><ul><li>The Researcher’s notes come first, then the plan.</li><li>Jobs with timing, money, or two things happening at once get a TLA+ model.</li><li>The checker tries every order of steps. A broken rule sends the plan back to be fixed and checked again before you see it.</li><li>Each TLA+ rule also becomes a test in the code.</li><li>A Reviewer checks the plan and its rules before you see it. A plan is cheaper to fix than code.</li><li>Fixed rules set the lowest risk. Payments, logins, database changes and add-ons are always high. The AI can raise a risk, never lower it.</li><li>You read one page and say yes, or say what to change. This is the only stop. Your yes covers every action the plan lists.</li><li>After 3 rounds of “Change something”, the job is cut smaller.</li><li>Fast path: tiny jobs, like a typo, skip research and the plan. They go straight to Build with fixed checks.</li></ul>
+          <h4>Done when</h4><ul class="done"><li>A practice job goes from one sentence to a plan you can approve without asking questions.</li><li>The checker catches a planted bug: two teammates taking the same job shows a red path. The fixed model passes.</li><li>One tiny real job goes through the whole loop by hand, start to finish.</li></ul>
+          <div class="tags"><span>“Done” is a check the AI can run</span><span>“Done” checks lock after your yes</span><span>Plan reviewed before you see it</span><span>Fixed risk floor</span><span>Fast path for tiny jobs</span></div>
+        </div>
+        <figure class="bfig"><svg viewBox="0 0 520 560" role="img" aria-label="Your ask goes to the Researcher, whose notes feed plan.md. plan.md becomes a TLA+ model. The model checker tries every order. If a rule breaks, the plan is fixed and checked again. When all rules hold, you say yes."><g font-family="Inter,sans-serif" fill="#fff"><rect x="140" y="10" width="200" height="48" rx="24.0" fill="#5e4b75" stroke="#5e4b75" stroke-width="2"/><text x="240.0" y="40.0" text-anchor="middle" font-weight="600" font-size="17" fill="#fff">Your ask</text><path d="M240 58V90" fill="none" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#mk)"/><rect x="120" y="94" width="240" height="60" rx="12" fill="#24162b" stroke="#3d2a45" stroke-width="2"/><text x="240.0" y="120.0" text-anchor="middle" font-weight="600" font-size="17" fill="#fff">Researcher notes</text><text x="240.0" y="140.0" text-anchor="middle" font-size="14" fill="#d6c9dc">research/job.md</text><path d="M240 154V186" fill="none" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#mk)"/><rect x="90" y="190" width="300" height="72" rx="12" fill="#24162b" stroke="#ff8fa3" stroke-width="2"/><text x="240.0" y="222.0" text-anchor="middle" font-weight="600" font-size="17" fill="#fff">plan.md</text><text x="240.0" y="242.0" text-anchor="middle" font-size="14" fill="#d6c9dc">done checks · rules · steps · risk</text><path d="M240 262V292" fill="none" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#mk)"/><rect x="120" y="296" width="240" height="60" rx="12" fill="#24162b" stroke="#3d2a45" stroke-width="2"/><text x="240.0" y="322.0" text-anchor="middle" font-weight="600" font-size="17" fill="#fff">model.tla</text><text x="240.0" y="342.0" text-anchor="middle" font-size="14" fill="#d6c9dc">the rules as a TLA+ model</text><path d="M240 356V388" fill="none" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#mk)"/><rect x="120" y="392" width="240" height="60" rx="12" fill="#24162b" stroke="#ff8fa3" stroke-width="2"/><text x="240.0" y="418.0" text-anchor="middle" font-weight="600" font-size="17" fill="#fff">Model checker</text><text x="240.0" y="438.0" text-anchor="middle" font-size="14" fill="#d6c9dc">tries every order</text><path d="M360 422H440V226H394" fill="none" stroke="#ff8fa3" stroke-width="2.5" marker-end="url(#mkr)"/><text x="452" y="300" text-anchor="start" font-size="13" fill="#d6c9dc">Rule</text><text x="452" y="318" text-anchor="start" font-size="13" fill="#d6c9dc">broke:</text><text x="452" y="336" text-anchor="start" font-size="13" fill="#d6c9dc">fix the</text><text x="452" y="354" text-anchor="start" font-size="13" fill="#d6c9dc">plan</text><path d="M240 452V486" fill="none" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#mk)"/><text x="252" y="474" text-anchor="start" font-size="13" fill="#d6c9dc">all rules hold</text><rect x="140" y="490" width="200" height="52" rx="26.0" fill="#ff8fa3" stroke="#ff8fa3" stroke-width="2"/><text x="240.0" y="522.0" text-anchor="middle" font-weight="600" font-size="17" fill="#1a0f1f">You say yes</text></g></svg></figure>
+      </div>
+    </article>
+    <article class="bstep">
+      <div class="bhead"><div class="num">4</div><div><h3>Researcher + Reviewer</h3><p>Two long-term teammates and the pairing rule</p></div></div>
+      <div class="bbody">
+        <div class="btext">
+          <h4>What we make</h4><ul><li><code>researcher</code> skill: read-only. Reads the project and the web, writes <code>research/job.md</code> with sources. Short report.</li><li><code>reviewer</code> skill: read-only. Gets the plan and the change, never the Builder’s chat. Writes <code>reviews/job.md</code>.</li><li>A reviewer squad: Safety, Speed, Overbuilding. Each looks from one angle only.</li><li>Review size matches risk. Formatting, generated files and comment-only changes skip AI review. Low risk gets one reviewer, medium two, high the full squad.</li><li>Pairing rule: with both subscriptions, Claude Code builds and Codex reviews. With one, the Reviewer is a fresh read-only chat.</li></ul>
+          <h4>How it works</h4><ul><li>Free checks run first: lint, tests, secret scan. AI review only sees a change that passed them.</li><li>Reviewers read the plan, the change and the code next to it. Nothing else, with a short tool list.</li><li>Hand-offs are files: <code>plan.md</code>, <code>handoff.md</code>, the change. Teammates get the path, not a pasted copy.</li><li>Several researchers can start from one shared copy of memory, which costs less. Reviewers never do, so their eyes stay fresh.</li><li>Only a problem a failing run shows can block. Other notes, like overbuilding, don’t block.</li><li>Break it on purpose: small bugs are planted in the new code. Its tests must catch them.</li><li>Risk is rated again from the finished change. A “low” job that touched login code goes back to high.</li><li>The Reviewer flags, the Builder fixes, the Reviewer checks again.</li><li>Three rounds without a pass is a stop sign.</li></ul>
+          <h4>Done when</h4><ul class="done"><li>On a change with a planted bug, the Reviewer finds it with a failing test.</li><li>On a clean change, the Reviewer reports nothing made up.</li><li>A formatting-only change passes with no AI review. A high-risk change gets the full squad.</li><li>Bugs planted in a finished change are caught by its tests.</li></ul>
+          <div class="tags"><span>A squad of reviewers, each on one angle</span><span>Review size matches risk</span><span>Free checks before AI review</span><span>Hand-offs are files</span><span>Only proven problems block</span><span>Break it on purpose</span></div>
+        </div>
+        <figure class="bfig"><svg viewBox="-30 0 550 490" role="img" aria-label="The Builder sends the plan and the change to the Reviewer, which is Codex or a fresh read-only chat. Three narrow reviewers look at safety, speed and overbuilding. Only problems shown by a failing run go into the report; the rest are dropped. The Builder fixes, and a passing change ships."><g font-family="Inter,sans-serif" fill="#fff"><rect x="10" y="10" width="200" height="72" rx="12" fill="#5e4b75" stroke="#5e4b75" stroke-width="2"/><text x="110.0" y="42.0" text-anchor="middle" font-weight="600" font-size="17" fill="#fff">Builder</text><text x="110.0" y="62.0" text-anchor="middle" font-size="14" fill="#d6c9dc">Claude Code, own copy</text><path d="M210 46H306" fill="none" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#mk)"/><text x="258" y="36" text-anchor="middle" font-size="13" fill="#d6c9dc">plan + change</text><rect x="310" y="10" width="200" height="72" rx="12" fill="#24162b" stroke="#ff8fa3" stroke-width="2"/><text x="410.0" y="32.0" text-anchor="middle" font-weight="600" font-size="17" fill="#fff">Reviewer</text><text x="410.0" y="52.0" text-anchor="middle" font-size="14" fill="#d6c9dc">Codex or fresh chat</text><text x="410.0" y="72.0" text-anchor="middle" font-size="14" fill="#d6c9dc">read-only</text><path d="M410 82V106H90" fill="none" stroke="#8f7aa8" stroke-width="2.5"/><path d="M410 106H430" fill="none" stroke="#8f7aa8" stroke-width="2.5"/><path d="M90 106V126" fill="none" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#mk)"/><path d="M260 106V126" fill="none" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#mk)"/><path d="M430 106V126" fill="none" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#mk)"/><rect x="10" y="130" width="160" height="48" rx="12" fill="#24162b" stroke="#3d2a45" stroke-width="2"/><text x="90.0" y="160.0" text-anchor="middle" font-weight="600" font-size="16" fill="#fff">Safety</text><rect x="180" y="130" width="160" height="48" rx="12" fill="#24162b" stroke="#3d2a45" stroke-width="2"/><text x="260.0" y="160.0" text-anchor="middle" font-weight="600" font-size="16" fill="#fff">Speed</text><rect x="350" y="130" width="160" height="48" rx="12" fill="#24162b" stroke="#3d2a45" stroke-width="2"/><text x="430.0" y="160.0" text-anchor="middle" font-weight="600" font-size="16" fill="#fff">Overbuilding</text><path d="M90 178V206H430" fill="none" stroke="#8f7aa8" stroke-width="2.5"/><path d="M430 178V206" fill="none" stroke="#8f7aa8" stroke-width="2.5"/><path d="M260 178V230" fill="none" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#mk)"/><rect x="130" y="234" width="260" height="64" rx="12" fill="#24162b" stroke="#ff8fa3" stroke-width="2"/><text x="260.0" y="272.0" text-anchor="middle" font-weight="600" font-size="16" fill="#fff">Shown by a failing run?</text><path d="M390 266H440" fill="none" stroke="#ff8fa3" stroke-width="2.5" marker-end="url(#mkr)"/><text x="414" y="256" text-anchor="middle" font-size="13" fill="#d6c9dc">No</text><rect x="444" y="248" width="70" height="36" rx="18.0" fill="#ff8fa322" stroke="#ff8fa3" stroke-width="2"/><text x="479.0" y="272.0" text-anchor="middle" font-weight="600" font-size="15" fill="#ff8fa3">Drop</text><path d="M260 298V330" fill="none" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#mk)"/><text x="272" y="320" text-anchor="start" font-size="13" fill="#d6c9dc">Yes</text><rect x="150" y="334" width="220" height="58" rx="12" fill="#24162b" stroke="#3d2a45" stroke-width="2"/><text x="260.0" y="359.0" text-anchor="middle" font-weight="600" font-size="16" fill="#fff">reviews/job.md</text><text x="260.0" y="379.0" text-anchor="middle" font-size="14" fill="#d6c9dc">the report</text><path d="M150 363H-14V46H8" fill="none" stroke="#8f7aa8" stroke-width="2.5" stroke-dasharray="6 6" marker-end="url(#mk)"/><text x="48" y="320" text-anchor="start" font-size="13" fill="#d6c9dc">Builder fixes</text><path d="M260 392V424" fill="none" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#mk)"/><text x="272" y="414" text-anchor="start" font-size="13" fill="#d6c9dc">clean</text><rect x="150" y="428" width="220" height="50" rx="25.0" fill="#ff8fa3" stroke="#ff8fa3" stroke-width="2"/><text x="260.0" y="459.0" text-anchor="middle" font-weight="600" font-size="17" fill="#1a0f1f">Ship</text></g></svg></figure>
+      </div>
+    </article>
+    <article class="bstep">
+      <div class="bhead"><div class="num">5</div><div><h3>Gates + memory</h3><p>Tripwires, after-edit checks, stop signs, lessons, resume notes</p></div></div>
+      <div class="bbody">
+        <div class="btext">
+          <h4>What we make</h4><ul><li>More tripwires on top of step 2’s: a lock on each job’s “done” checks, and the always-ask list. One small connector per AI tool.</li><li>After-edit checks: format, lint, tests, and TLA+ for jobs with a model.</li><li>Each job gets its own copy of the project and its own running app, with logs and screenshots.</li><li>Comment sweep: before every review, a helper deletes comments. A short keep list stays, including a one-line “why we chose this” that points to <code>memory/decisions.md</code>. Code that needed a comment is marked to rename, split or reshape.</li><li>Budget dial: large, medium or small. It sets how hard every teammate thinks. Checks run one level lower. The top model runs only after two failed runs.</li><li>The 3 stop signs as rules: the plan can’t work, stuck, can’t be undone. Each job gets a cap on rounds, time and tokens. Restarts count.</li><li><code>checks/harness/</code>: the planted-bug jobs from steps 3 to 5, kept as a fixed set. They rerun whenever AGENTS.md, a skill or a lesson changes. A change that lowers the score is undone.</li><li><code>memory/lessons.md</code>, <code>memory/decisions.md</code>, and <code>plans/job/progress.md</code> for resuming.</li></ul>
+          <h4>How it works</h4><ul><li>A mistake seen twice moves up the ladder. A written rule is the last choice.</li><li>Error messages say how to fix the problem, so the AI fixes it alone.</li><li>Names do the explaining: a function’s name says what it does. Comments go stale, and the AI copies what it sees.</li><li>A comment that guards a rule, like “do not remove”, becomes a test, type or lint. Then the comment goes.</li><li>Lint switches that hide real bugs are removed.</li><li>Before a pause or when memory fills: finish the step, save, write <code>progress.md</code>. A fresh chat starts from that note.</li><li>A new chat can question an old one through its saved log.</li><li>Small plan changes found while building go in <code>progress.md</code>. A change to “done”, the rules or the risk needs a new yes.</li><li>Parked and stopped jobs feed lessons too, not only shipped ones.</li><li>Database changes, new add-ons, logins, breaking changes and deletes always need your yes. The plan lists them up front. One that isn’t listed parks the job, and the night moves on.</li></ul>
+          <h4>Done when</h4><ul class="done"><li>A Builder that edits a locked “done” check is stopped.</li><li>A rule change that makes the crew worse is caught by <code>checks/harness/</code>.</li><li>A planted workaround comment is deleted, and its code is flagged to reshape.</li><li>A job paused halfway is finished by a fresh chat from <code>progress.md</code> alone.</li></ul>
+          <div class="tags"><span>Fix by design first, written rules last</span><span>Each job runs its own app and logs</span><span>Ask a human: database, add-ons, logins, deletes</span><span>Save a note before a pause</span><span>Ask a past session</span><span>Names explain, comments are rare</span><span>One budget dial</span><span>A test set for the harness</span><span>Learn from parked jobs</span></div>
+        </div>
+        <div class="figs"><figure class="bfig"><svg viewBox="0 0 480 444" role="img" aria-label="A comment is checked against the keep list. If it is on the list, it stays. If not, it is deleted, and the code is renamed or reshaped so the code says it. Keep list: license, an outside quirk we cannot change, public API description, issue link, and a one-line why we chose this that points to the decision diary."><g font-family="Inter,sans-serif" fill="#fff"><rect x="140" y="10" width="200" height="48" rx="24.0" fill="#5e4b75" stroke="#5e4b75" stroke-width="2"/><text x="240.0" y="40.0" text-anchor="middle" font-weight="600" font-size="17" fill="#fff">A comment</text><path d="M240 58V88" fill="none" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#mk)"/><rect x="110" y="92" width="260" height="60" rx="12" fill="#24162b" stroke="#ff8fa3" stroke-width="2"/><text x="240.0" y="128.0" text-anchor="middle" font-weight="600" font-size="16" fill="#fff">On the keep list?</text><path d="M370 122H404" fill="none" stroke="#ff8fa3" stroke-width="2.5" marker-end="url(#mkr)"/><text x="387" y="112" text-anchor="middle" font-size="13" fill="#d6c9dc">Yes</text><rect x="408" y="104" width="66" height="36" rx="18.0" fill="#ff8fa322" stroke="#ff8fa3" stroke-width="2"/><text x="441.0" y="128.0" text-anchor="middle" font-weight="600" font-size="15" fill="#ff8fa3">Keep</text><path d="M240 152V186" fill="none" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#mk)"/><text x="252" y="174" text-anchor="start" font-size="13" fill="#d6c9dc">No</text><rect x="140" y="190" width="200" height="48" rx="12" fill="#24162b" stroke="#3d2a45" stroke-width="2"/><text x="240.0" y="220.0" text-anchor="middle" font-weight="600" font-size="16" fill="#fff">Delete it</text><path d="M240 238V268" fill="none" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#mk)"/><rect x="80" y="272" width="320" height="62" rx="12" fill="#24162b" stroke="#ff8fa3" stroke-width="2"/><text x="240.0" y="299.0" text-anchor="middle" font-weight="600" font-size="16" fill="#fff">Rename or reshape the code</text><text x="240.0" y="319.0" text-anchor="middle" font-size="14" fill="#d6c9dc">so the code says it</text><rect x="10" y="356" width="460" height="78" rx="12" fill="#24162b" stroke="#3d2a45" stroke-width="2" stroke-dasharray="6 5"/><text x="240.0" y="382.0" text-anchor="middle" font-weight="600" font-size="15" fill="#fff">Keep list</text><text x="240.0" y="400.0" text-anchor="middle" font-size="14" fill="#d6c9dc">license · outside quirk we can’t change · public API</text><text x="240.0" y="420.0" text-anchor="middle" font-size="14" fill="#d6c9dc">issue link · “why we chose this” → decisions.md</text></g></svg></figure>
+        <figure class="bfig"><svg viewBox="0 0 480 424" role="img" aria-label="Ladder from strongest to weakest: make it impossible by design, lint rule, test, tripwire, written rule. A mistake seen twice moves up the ladder."><g font-family="Inter,sans-serif" fill="#fff"><rect x="60" y="10" width="410" height="58" rx="12" fill="#ff8fa3" stroke="#ff8fa3" stroke-width="2"/><text x="265.0" y="35.0" text-anchor="middle" font-weight="600" font-size="16" fill="#1a0f1f">Make it impossible</text><text x="265.0" y="55.0" text-anchor="middle" font-size="14" fill="#1a0f1f">designed so the mistake can’t happen</text><rect x="60" y="80" width="410" height="58" rx="12" fill="#24162b" stroke="#ff8fa3" stroke-width="2"/><text x="265.0" y="105.0" text-anchor="middle" font-weight="600" font-size="16" fill="#fff">Lint rule</text><text x="265.0" y="125.0" text-anchor="middle" font-size="14" fill="#d6c9dc">caught while the code is written</text><rect x="60" y="150" width="410" height="58" rx="12" fill="#24162b" stroke="#ff8fa3" stroke-width="2"/><text x="265.0" y="175.0" text-anchor="middle" font-weight="600" font-size="16" fill="#fff">Test</text><text x="265.0" y="195.0" text-anchor="middle" font-size="14" fill="#d6c9dc">caught before it ships</text><rect x="60" y="220" width="410" height="58" rx="12" fill="#24162b" stroke="#3d2a45" stroke-width="2"/><text x="265.0" y="245.0" text-anchor="middle" font-weight="600" font-size="16" fill="#fff">Tripwire</text><text x="265.0" y="265.0" text-anchor="middle" font-size="14" fill="#d6c9dc">blocked at the moment it happens</text><rect x="60" y="290" width="410" height="58" rx="12" fill="#24162b" stroke="#3d2a45" stroke-width="2" stroke-dasharray="6 5"/><text x="265.0" y="315.0" text-anchor="middle" font-weight="600" font-size="16" fill="#fff">Written rule</text><text x="265.0" y="335.0" text-anchor="middle" font-size="14" fill="#d6c9dc">the AI might forget it</text><path d="M28 410V14" fill="none" stroke="#ff8fa3" stroke-width="2.5" marker-end="url(#mkr)"/><text x="20" y="210" text-anchor="middle" font-size="14" fill="#ff8fa3" font-weight="600" transform="rotate(-90 20 210)">stronger</text><rect x="60" y="370" width="410" height="44" rx="22.0" fill="#5e4b75" stroke="#5e4b75" stroke-width="2"/><text x="265.0" y="398.0" text-anchor="middle" font-weight="600" font-size="15" fill="#fff">A mistake seen twice moves up</text></g></svg></figure></div>
+      </div>
+    </article>
+    <article class="bstep">
+      <div class="bhead"><div class="num">6</div><div><h3>Full autopilot</h3><p>In three parts: one job alone, then the board and merge queue, then night runs</p></div></div>
+      <div class="bbody">
+        <div class="btext">
+          <h4>In three parts</h4><ul><li><b>6a · One job alone:</b> one approved job runs start to finish with no one watching, at speed 1.</li><li><b>6b · Board + merge queue:</b> the job board, Builders side by side, the health watch and the merge queue.</li><li><b>6c · Night runs:</b> the evening start, the morning brief, the usage gauge and the Gardener.</li></ul>
+          <h4>What we make</h4><ul><li>The job board: our first real project, written in Rust and built by the workshop itself with steps 2 to 5. Its TLA+ rule: two teammates never take the same job.</li><li>Health watch: plain Rust code, no AI. Reads each teammate’s heartbeat every few minutes: working, idle or stuck. Stuck jobs restart or pass to another teammate. Each restart counts as a failed round.</li><li>Merge queue: finished changes are tested together before joining the main copy. If the group fails, it splits to find the change that broke it. Any merge can be undone in one step.</li><li><code>memory/decisions.md</code> gets one line per decision: what, why, proof. Each morning, a short brief and video show what needs you.</li><li>The Gardener on a timer: refreshes old lessons, grades each area, keeps AGENTS.md short.</li><li>Usage gauge: tokens per job, and how much of the 5-hour and weekly limits is left. It goes in the morning brief.</li></ul>
+          <h4>How it works</h4><ul><li>The captain breaks each approved plan into jobs on the board.</li><li>The board, health watch, merge queue and timer are plain code. AI is used only for thinking work.</li><li>A job only moves to “Ready” when everything it depends on is done.</li><li>Each plan lists the areas it will touch. Two jobs that share files never run at the same time.</li><li>Claiming a job is one step that can’t be split, so no job gets two owners.</li><li>Start at speed 1: every job stops at “checked” and waits for your merge.</li><li>Moving up: after 20 jobs in a row at one risk level that you merged without changes, that level merges on its own. High risk and going live always wait for you.</li><li>Moving down: one undone auto-merge sends that risk level back to speed 1.</li><li>A break found after merging undoes the merge and parks the job.</li><li>A hard job that failed once: up to 3 teammates try in parallel, a test picks one winner.</li><li>The night stops before the weekly limit runs out, so the day still has room.</li></ul>
+          <h4>Done when</h4><ul class="done"><li>The checker passes the job board model: no job ever has two owners, and every ready job is taken in the end.</li><li>A night of jobs runs with no one watching, and the morning brief lists exactly what needs you.</li><li>A night of jobs ends with weekly limit left over.</li><li>An undone auto-merge drops its risk level back to speed 1.</li><li>Two jobs that share files never run at the same time.</li></ul>
+          <div class="tags"><span>Job board: only one teammate per job</span><span>Health watch for stuck teammates</span><span>No AI in the watch layer</span><span>Merge queue tests changes together</span><span>Decision diary and morning brief</span><span>Gardener keeps lessons fresh</span><span>Several tries only on retry</span><span>Usage gauge</span><span>Clear rules for speed 2</span><span>One-step undo</span><span>No two jobs on the same files</span><span>Evening start, morning task</span></div>
+        </div>
+        <figure class="bfig"><svg viewBox="0 0 520 520" role="img" aria-label="Job board states. Left column going down: Inbox, Ready, Claimed with one owner only, Building. Then right column going up: Checking, Review, Merge queue, Done. A stuck job is restarted by the health watch and goes back to Ready. A stop sign sends a job to wait for you."><g font-family="Inter,sans-serif" fill="#fff"><rect x="10" y="10" width="170" height="48" rx="12" fill="#24162b" stroke="#3d2a45" stroke-width="2"/><text x="95.0" y="40.0" text-anchor="middle" font-weight="600" font-size="16" fill="#fff">Inbox</text><path d="M95 58V96" fill="none" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#mk)"/><rect x="10" y="100" width="170" height="48" rx="12" fill="#24162b" stroke="#3d2a45" stroke-width="2"/><text x="95.0" y="130.0" text-anchor="middle" font-weight="600" font-size="16" fill="#fff">Ready</text><path d="M95 148V186" fill="none" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#mk)"/><rect x="10" y="190" width="170" height="58" rx="12" fill="#24162b" stroke="#ff8fa3" stroke-width="2"/><text x="95.0" y="215.0" text-anchor="middle" font-weight="600" font-size="16" fill="#fff">Claimed</text><text x="95.0" y="235.0" text-anchor="middle" font-size="14" fill="#d6c9dc">one owner only</text><path d="M95 248V276" fill="none" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#mk)"/><rect x="10" y="280" width="170" height="48" rx="12" fill="#24162b" stroke="#3d2a45" stroke-width="2"/><text x="95.0" y="310.0" text-anchor="middle" font-weight="600" font-size="16" fill="#fff">Building</text><path d="M180 318H336" fill="none" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#mk)"/><rect x="340" y="280" width="170" height="48" rx="12" fill="#24162b" stroke="#3d2a45" stroke-width="2"/><text x="425.0" y="310.0" text-anchor="middle" font-weight="600" font-size="16" fill="#fff">Checking</text><path d="M425 280V252" fill="none" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#mk)"/><rect x="340" y="190" width="170" height="58" rx="12" fill="#24162b" stroke="#3d2a45" stroke-width="2"/><text x="425.0" y="215.0" text-anchor="middle" font-weight="600" font-size="16" fill="#fff">Review</text><text x="425.0" y="235.0" text-anchor="middle" font-size="14" fill="#d6c9dc">fresh eyes</text><path d="M425 190V152" fill="none" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#mk)"/><rect x="340" y="100" width="170" height="48" rx="12" fill="#24162b" stroke="#3d2a45" stroke-width="2"/><text x="425.0" y="130.0" text-anchor="middle" font-weight="600" font-size="16" fill="#fff">Merge queue</text><path d="M425 100V62" fill="none" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#mk)"/><rect x="340" y="10" width="170" height="48" rx="24.0" fill="#ff8fa3" stroke="#ff8fa3" stroke-width="2"/><text x="425.0" y="40.0" text-anchor="middle" font-weight="600" font-size="16" fill="#1a0f1f">Done</text><path d="M180 292H260V252" fill="none" stroke="#ff8fa3" stroke-width="2.5" stroke-dasharray="6 6" marker-end="url(#mkr)"/><rect x="200" y="200" width="120" height="48" rx="24.0" fill="#ff8fa322" stroke="#ff8fa3" stroke-width="2"/><text x="260.0" y="230.0" text-anchor="middle" font-weight="600" font-size="15" fill="#ff8fa3">Stuck</text><path d="M230 200V124H184" fill="none" stroke="#ff8fa3" stroke-width="2.5" stroke-dasharray="6 6" marker-end="url(#mkr)"/><text x="238" y="168" text-anchor="start" font-size="13" fill="#d6c9dc">restart</text><path d="M95 328V424H146" fill="none" stroke="#ff8fa3" stroke-width="2.5" stroke-dasharray="6 6" marker-end="url(#mkr)"/><path d="M425 328V424H374" fill="none" stroke="#ff8fa3" stroke-width="2.5" stroke-dasharray="6 6" marker-end="url(#mkr)"/><text x="260" y="398" text-anchor="middle" font-size="13" fill="#d6c9dc">stop sign</text><rect x="150" y="404" width="220" height="44" rx="22.0" fill="#ff8fa322" stroke="#ff8fa3" stroke-width="2"/><text x="260.0" y="432.0" text-anchor="middle" font-weight="600" font-size="15" fill="#ff8fa3">Waits for you</text><rect x="110" y="466" width="300" height="44" rx="22.0" fill="#5e4b75" stroke="#5e4b75" stroke-width="2"/><text x="260.0" y="494.0" text-anchor="middle" font-weight="600" font-size="15" fill="#fff">Rule: never two owners</text></g></svg></figure>
+      </div>
+    </article>
+    <div class="day" role="img" aria-label="Daily rhythm: evening, launch research and sorting; night, jobs run alone; morning, brief and video; day, you hand off one sure task">
+      <div><b>Evening</b>Launch research and sorting</div><div><b>Night</b>Jobs run alone</div><div><b>Morning</b>Brief + video: what needs you</div><div><b>Day</b>You hand off one sure task</div>
+    </div>
+    <article class="bstep">
+      <div class="bhead"><div class="num">7</div><div><h3>The Rust app</h3><p>A desktop app made with Tauri</p></div></div>
+      <div class="bbody">
+        <div class="btext">
+          <h4>What we make</h4><ul><li>Jobs: the board. Add a job, drag it to Ready, see where each one is.</li><li>Health: who is working, idle or stuck.</li><li>Plans: read a plan, see its TLA+ picture, say yes or what to change.</li><li>Brief: the morning brief and video.</li><li>Usage: memory use and cost per job.</li><li>A talk button: give jobs and answers by voice.</li></ul>
+          <h4>How it works</h4><ul><li>The app reads the same folder the AI tools write to. The folder stays the single source of truth.</li><li>The Rust core runs the job board and starts Claude Code or Codex in command-line mode.</li><li>Closing the app doesn’t lose anything. Everything is in the folder.</li></ul>
+          <h4>Done when</h4><ul class="done"><li>You approve a plan, watch it run, and read the morning brief without opening a terminal.</li><li>A job given by voice lands on the board the same as a typed one.</li></ul>
+          <div class="tags"><span>Talk instead of type</span></div>
+        </div>
+        <figure class="bfig"><svg viewBox="0 0 520 440" role="img" aria-label="You click or talk to the screen. The screen, built with Tauri, has Jobs, Health, Plans, Brief and Usage views. It talks to the Rust core: job board, health watch and runner. The core reads the folder and starts the AI tools, which write their work back into the folder."><g font-family="Inter,sans-serif" fill="#fff"><rect x="200" y="10" width="120" height="44" rx="22.0" fill="#5e4b75" stroke="#5e4b75" stroke-width="2"/><text x="260.0" y="38.0" text-anchor="middle" font-weight="600" font-size="16" fill="#fff">You</text><path d="M260 54V86" fill="none" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#mk)"/><text x="272" y="76" text-anchor="start" font-size="13" fill="#d6c9dc">click or talk</text><rect x="10" y="90" width="500" height="104" rx="12" fill="#24162b" stroke="#ff8fa3" stroke-width="2"/><text x="260.0" y="120" text-anchor="middle" font-weight="600" font-size="16" fill="#fff">The screen (Tauri)</text><rect x="22" y="140" width="88" height="40" rx="12" fill="#24162b" stroke="#3d2a45" stroke-width="2"/><text x="66.0" y="166.0" text-anchor="middle" font-weight="600" font-size="14" fill="#fff">Jobs</text><rect x="118" y="140" width="88" height="40" rx="12" fill="#24162b" stroke="#3d2a45" stroke-width="2"/><text x="162.0" y="166.0" text-anchor="middle" font-weight="600" font-size="14" fill="#fff">Health</text><rect x="214" y="140" width="88" height="40" rx="12" fill="#24162b" stroke="#3d2a45" stroke-width="2"/><text x="258.0" y="166.0" text-anchor="middle" font-weight="600" font-size="14" fill="#fff">Plans</text><rect x="310" y="140" width="88" height="40" rx="12" fill="#24162b" stroke="#3d2a45" stroke-width="2"/><text x="354.0" y="166.0" text-anchor="middle" font-weight="600" font-size="14" fill="#fff">Brief</text><rect x="406" y="140" width="88" height="40" rx="12" fill="#24162b" stroke="#3d2a45" stroke-width="2"/><text x="450.0" y="166.0" text-anchor="middle" font-weight="600" font-size="14" fill="#fff">Usage</text><path d="M260 194V230" fill="none" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#mk)"/><rect x="10" y="234" width="500" height="66" rx="12" fill="#5e4b75" stroke="#5e4b75" stroke-width="2"/><text x="260.0" y="263.0" text-anchor="middle" font-weight="600" font-size="17" fill="#fff">Rust core</text><text x="260.0" y="283.0" text-anchor="middle" font-size="14" fill="#d6c9dc">job board · health watch · runner</text><path d="M130 300V342" fill="none" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#mk)"/><path d="M390 300V342" fill="none" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#mk)"/><rect x="10" y="346" width="240" height="70" rx="12" fill="#24162b" stroke="#3d2a45" stroke-width="2"/><text x="130.0" y="377.0" text-anchor="middle" font-weight="600" font-size="17" fill="#fff">The folder</text><text x="130.0" y="397.0" text-anchor="middle" font-size="14" fill="#d6c9dc">plans, reviews, memory</text><rect x="270" y="346" width="240" height="70" rx="12" fill="#24162b" stroke="#3d2a45" stroke-width="2"/><text x="390.0" y="377.0" text-anchor="middle" font-weight="600" font-size="17" fill="#fff">AI tools</text><text x="390.0" y="397.0" text-anchor="middle" font-size="14" fill="#d6c9dc">Claude Code · Codex</text><path d="M270 381H254" fill="none" stroke="#8f7aa8" stroke-width="2.5" marker-end="url(#mk)"/><text x="262" y="434" text-anchor="middle" font-size="13" fill="#d6c9dc">AI tools write their work into the folder</text></g></svg></figure>
+      </div>
+    </article>
+  </div>
+</section>
+<section class="band">
+  <div class="wrap ctx backlog">
+    <h2>Backlog</h2>
+    <div class="grid">
+      <div class="card"><h3><svg><use href="#i-stop"/></svg>Security</h3><ul><li>Keys and passwords live in the system keychain, never in the folder</li><li>A tripwire blocks the AI from reading secret files</li><li>A scanner stops any change that contains a secret</li><li>Web pages and outside files are data, never orders</li><li>The Researcher can’t write or run, so a poisoned page can’t act</li><li>Each job runs in a sandbox with an allow list of websites</li><li>Outside skills and MCP servers are checked and pinned before use</li></ul></div>
+      <div class="card"><h3><svg><use href="#i-review"/></svg>Outside coding</h3><ul><li>Design: screen mockups, checked with screenshots</li><li>Video: demo clips of finished jobs and the morning brief</li><li>Writing: docs, posts and release notes in plain words</li><li>Research reports on any topic, with sources</li><li>Each one gets its own playbook and “done” checks</li></ul></div>
+      <div class="card"><h3><svg><use href="#i-garden"/></svg>Others</h3><ul><li>Phone alert when a job waits for you</li><li>Send jobs from a phone chat: Telegram, WhatsApp or Slack</li><li>At the AI’s usage limit, a job pauses and resumes after the reset</li><li>Weekly recap: what shipped, what was learned, what got stuck</li><li>One command, <code>reins init</code>, sets up any new project</li><li>On a new codebase, the Researcher maps it first and writes a short guide</li><li>Move Reins to a new computer with one export and one import</li><li>Plans and briefs in the language you choose</li><li>One Reins for several projects</li></ul></div>
+    </div>
+  </div>
+</section>
+
+
+
+
+<script>
+{
+const ST=[
+  ['ask','Ask','Ask','Ask','You, or an inbox','One sentence is enough. Fixed rules sort it: tiny jobs take the fast path straight to Build.','','start'],
+  ['research','Research','Research','Research','Researcher','Reads the project and the web, then writes short notes. Looks, never touches.','','auto'],
+  ['you','You approve the plan','You approve|the plan','Plan','Captain writes, you approve','The captain leads: writes “done” and the rules. Tricky jobs get a TLA+ check. A Reviewer checks the plan first. You say yes.','','you'],
+  ['build','Build','Build','Build','Builders','One small piece at a time, each Builder in its own copy.','','auto'],
+  ['prove','Prove it works','Prove it|works','Prove','Builder + checks','Tests, the TLA+ check, and the real app.','','auto'],
+  ['review','Fresh-eyes review','Fresh-eyes|review','Review','Reviewer (never wrote the code)','An AI that never saw the build checks it against the plan. It flags, the Builder fixes.','','auto'],
+  ['ship','Ship it','Ship it','Ship','Builder','The change ships with its proof. Going live waits for your yes.','','auto'],
+  ['learn','Learn','Learn','Learn','Everyone','Every mistake becomes a new rule or check.','','auto']
+];
+const MODE={start:['pill you','Manual'],you:['pill you','Manual'],auto:['pill','Auto']};
+document.getElementById('steps').innerHTML=ST.map((s,i)=>`<div class="card step${s[7]!=='auto'?' hot':''}"><div class="ic"${s[7]!=='auto'?' style="background:var(--rose)"':''}><svg><use href="#i-${s[0]}"/></svg><i>${i+1}</i></div><div><span class="${MODE[s[7]][0]}">${MODE[s[7]][1]}</span><h3>${s[1]}</h3><p>${s[5]}</p></div></div>`).join('');
+
+const TEAM=[
+  ['lead','Captain','Leads the crew on every job. Reads your ask, writes the plan, and waits for your yes. Then hands out the steps, keeps watch, and calls a stop sign when needed.',[['leads',1],['plans',1],['hands out work',1],['code edits',0]],0],
+  ['research','Researcher','Reads the project and the web. Keeps a library of notes with sources.',[['reads',1],['writes notes',1],['code edits',0]],0],
+  ['build','Builder','Builds one piece at a time in its own copy, then proves it works.',[['reads',1],['edits code',1],['runs',1]],0],
+  ['review','Reviewer','Never wrote the code. Checks against “done”, reports real problems, remembers repeat mistakes.',[['reads',1],['runs',1],['code edits',0]],0],
+  ['garden','Gardener','Tidies up on a schedule: old notes, small messes.',[['reads',1],['small fixes',1]],1]
+];
+document.getElementById('team').innerHTML=TEAM.map(t=>`<div class="card role${t[0]==='review'||t[0]==='research'?' hot':''}"><div class="ic"><svg><use href="#i-${t[0]}"/></svg></div><h3>${t[1]}${t[4]?'<span class="later">later</span>':''}</h3><p>${t[2]}</p><div class="perm">${t[3].map(p=>`<span class="${p[1]?'y':'n'}">${p[1]?'':'no '}${p[0]}</span>`).join('')}</div></div>`).join('');
+
+const RU=[
+  ['research','If you want to go fast, go deep first.',''],
+  ['plan','Give the AI a map, not a 1,000-page instruction manual.',''],
+  ['prove','The bottleneck is no longer generation. It’s verification.',''],
+  ['review','Out of the box, Claude is a poor QA agent.',''],
+  ['stop','A check that you have never seen fail proves nothing.',''],
+  ['lead','Humans steer. Agents execute.',''],
+  ['stop','Ban and delete most code comments. Agents copy what already exists.','']
+];
+document.getElementById('rules').innerHTML=RU.map(r=>`<div class="card rule"><svg viewBox="0 0 72 60" aria-hidden="true"><circle cx="36" cy="30" r="28" fill="#5e4b75"/><use href="#i-${r[0]}" x="20" y="14" width="32" height="32"/></svg><div><q style="margin:0">${r[1]}</q></div></div>`).join('');
+
+const box=document.getElementById('ring');
+const draw=()=>{
+  const w=box.clientWidth; if(!w) return;
+  const wide=w>=520;
+  const VW=wide?900:w, VH=wide?740:w+8;
+  const cx=VW/2, cy=VH/2;
+  const R=wide?225:VW/2-92, sr=wide?48:22, fs=wide?28:14, lh=wide?31:16;
+  const LR=R+sr+(wide?30:8);
+  const cr=wide?140:R-sr-12;
+  let g=`<circle cx="${cx}" cy="${cy}" r="${R}" fill="none" stroke="#5e4b75" stroke-width="${wide?8:4}"/>`;
+  ST.forEach((s,i)=>{
+    const a=(-90+i*45)*Math.PI/180, c=Math.cos(a), n=Math.sin(a);
+    g+=`<line x1="${cx+cr*c}" y1="${cy+cr*n}" x2="${cx+(R-sr)*c}" y2="${cy+(R-sr)*n}" stroke="#8f7aa8" stroke-width="2" stroke-dasharray="4 6"/>`;
+    const m=a+Math.PI/8, ax=cx+R*Math.cos(m), ay=cy+R*Math.sin(m), k=wide?1:.6;
+    g+=`<path d="M${-8*k} ${-10*k}L${9*k} 0L${-8*k} ${10*k}z" fill="#8f7aa8" transform="translate(${ax} ${ay}) rotate(${m*180/Math.PI+90})"/>`;
+  });
+  g+=`<circle cx="${cx}" cy="${cy}" r="${cr}" fill="#24162b" stroke="#ff8fa3" stroke-width="2"/>`;
+  if(wide){
+    g+=`<text x="${cx}" y="${cy-56}" text-anchor="middle" font-size="30" font-family="Inter Tight,sans-serif" fill="#ff8fa3">Toolbox</text>`;
+    ['Rulebook','Recipes','Checks','Notebook'].forEach((t,j)=>{g+=`<text x="${cx}" y="${cy-14+j*28}" text-anchor="middle" font-size="22" fill="#d6c9dc">${t}</text>`});
+    g+=`<text x="${cx}" y="${cy+112}" text-anchor="middle" font-size="18" fill="#fff" font-weight="600">any AI plugs in</text>`;
+  }else{
+    g+=`<text x="${cx}" y="${cy+6}" text-anchor="middle" font-size="16" font-weight="600" fill="#ff8fa3">Toolbox</text>`;
+  }
+  ST.forEach((s,i)=>{
+    const a=(-90+i*45)*Math.PI/180, c=Math.cos(a), n=Math.sin(a);
+    const x=cx+R*c, y=cy+R*n, is=sr*1.1;
+    g+=`<circle cx="${x}" cy="${y}" r="${sr}" fill="${s[7]!=='auto'?'#ff8fa3':'#5e4b75'}" stroke="${s[7]!=='auto'?'#fff':'#1a0f1f'}" stroke-width="${s[7]!=='auto'?(wide?5:3):4}"/>`;
+    g+=`<use href="#i-${s[0]}" x="${x-is/2}" y="${y-is/2}" width="${is}" height="${is}"/>`;
+    if(wide){g+=`<circle cx="${x+sr*.72}" cy="${y-sr*.72}" r="15" fill="#fff"/><text x="${x+sr*.72}" y="${y-sr*.72+6}" text-anchor="middle" font-size="17" font-weight="600" fill="#1a0f1f">${i+1}</text>`}
+    const lines=wide?s[2].split('|'):[`${i+1} ${s[3]}`];
+    const lx=cx+LR*c, ly=cy+LR*n;
+    const anc=c>.3?'start':c<-.3?'end':'middle';
+    const y0=n<-.3?ly-(lines.length-1)*lh:n>.3?ly+fs*.4:ly-(lines.length-1)*lh/2+fs*.35;
+    g+=`<text text-anchor="${anc}" font-size="${fs}" font-weight="600" fill="#fff">${lines.map((t,j)=>`<tspan x="${lx}" y="${y0+j*lh}">${t}</tspan>`).join('')}</text>`;
+  });
+  g+=`<circle r="${wide?11:6}" fill="#fff" stroke="#1a0f1f" stroke-width="3"><animateMotion dur="16s" repeatCount="indefinite" path="M${cx} ${cy-R}A${R} ${R} 0 1 1 ${cx-.01} ${cy-R}"/></circle>`;
+  box.innerHTML=`<svg viewBox="0 0 ${VW} ${VH}" font-family="Inter,sans-serif" aria-hidden="true">${g}</svg>`;
+  const sv=box.firstChild;
+  if(matchMedia('(prefers-reduced-motion: reduce)').matches&&sv.pauseAnimations) sv.pauseAnimations();
+};
+const ro=new ResizeObserver(draw); ro.observe(box); draw();
+}
+</script>

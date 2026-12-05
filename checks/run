@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+cd "$(dirname "$0")/.." || exit 1
+log=checks/last.log
+: > "$log"
+failed=0
+total=0
+for check in checks/*.sh; do
+  [ -e "$check" ] || continue
+  name=$(basename "$check" .sh)
+  total=$((total + 1))
+  output=$(bash "$check" 2>&1)
+  status=$?
+  { echo "== $name (exit $status)"; echo "$output"; echo; } >> "$log"
+  if [ $status -ne 0 ]; then
+    failed=$((failed + 1))
+    reason=$(printf '%s\n' "$output" | grep -v '^[[:space:]]*$' | tail -n 1)
+    echo "FAIL $name: ${reason:-no reason given}"
+  fi
+done
+if [ $failed -eq 0 ]; then
+  echo "all $total checks pass"
+else
+  echo "$failed of $total checks failed. Full log: $log"
+  exit 1
+fi
