@@ -1,14 +1,43 @@
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "connectors"))
 from main_guard import main_tripwires  # noqa: E402
 
-MAIN = str(main_tripwires(HERE.parent).parent)
+GIT_TEST_SETTINGS = [
+    "-c", "user.name=Reins test", "-c", "user.email=test@reins.invalid",
+    "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+]
+
+
+def throwaway_workshop(root):
+    main = root / "main"
+    (main / "tripwires").mkdir(parents=True)
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(main), *GIT_TEST_SETTINGS, *args], capture_output=True, check=True)
+
+    git("init", "-q", "-b", "main")
+    (main / "AGENTS.md").write_text("# Rulebook\n")
+    (main / "tripwires" / "guard.py").write_text("# older tripwires\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "older tripwires")
+    shutil.rmtree(main / "tripwires")
+    shutil.copytree(HERE, main / "tripwires", ignore=shutil.ignore_patterns("__pycache__"))
+    git("add", "-A")
+    git("commit", "-q", "-m", "tripwires under test")
+    git("worktree", "add", "-q", "--detach", str(main / ".reins" / "jobs" / "tripwire-test"), "HEAD")
+    return str(main)
+
+
+WORKSHOP = tempfile.TemporaryDirectory()
+MAIN = throwaway_workshop(Path(os.path.realpath(WORKSHOP.name)))
 JOB = MAIN + "/.reins/jobs/tripwire-test"
 OTHER_JOB = MAIN + "/.reins/jobs/other"
 
@@ -39,6 +68,15 @@ SHELL_CASES = [
     (BLOCK, MAIN, "git reset --hard"),
     (BLOCK, JOB, "git push origin main"),
     (BLOCK, JOB, "git push --force origin job/demo"),
+    (BLOCK, JOB, "git push origin :job/title-rename"),
+    (BLOCK, JOB, "git push origin +HEAD:job/title-rename"),
+    (BLOCK, JOB, "git push origin +reins-mvp"),
+    (BLOCK, JOB, "git push -uf origin job/demo"),
+    (BLOCK, JOB, "git push --prune origin job/demo"),
+    (BLOCK, JOB, "git push origin HEAD:refs/heads/main"),
+    (PASS, JOB, "git push -u origin job/demo"),
+    (PASS, JOB, "git push origin HEAD:job/demo"),
+    (PASS, JOB, "git push -o ci.skip origin job/demo"),
     (BLOCK, MAIN, "cat .env"),
     (BLOCK, MAIN, "grep KEY config/.env.local"),
     (BLOCK, MAIN, "cat ~/.ssh/id_ed25519"),
@@ -188,7 +226,7 @@ CONNECTORS = [
 
 
 def run(connector, event, env):
-    script = HERE / "connectors" / f"{connector}.py"
+    script = Path(MAIN) / "tripwires" / "connectors" / f"{connector}.py"
     return subprocess.run([sys.executable, str(script)], input=json.dumps(event), capture_output=True, text=True, env=env)
 
 
@@ -241,16 +279,12 @@ def git_cases(tmp):
 
 
 def main():
-    import tempfile
-
     env = {k: v for k, v in os.environ.items() if k != "REINS_HANDS_ON"}
-    subprocess.run(["git", "-C", MAIN, "worktree", "remove", "--force", JOB], capture_output=True)
-    subprocess.run(["git", "-C", MAIN, "worktree", "add", "--detach", JOB, "HEAD"], capture_output=True, check=True)
     try:
         with tempfile.TemporaryDirectory() as tmp:
-            failures = run_all(env, git_cases(Path(os.path.realpath(tmp))))
+            run_all(env, git_cases(Path(os.path.realpath(tmp))))
     finally:
-        subprocess.run(["git", "-C", MAIN, "worktree", "remove", "--force", JOB], capture_output=True)
+        WORKSHOP.cleanup()
 
 
 def run_all(env, extra):

@@ -464,6 +464,20 @@ def check_git_in_job(sub, rest, ctx):
     return f"Tripwire: git {sub} isn't on the list of git commands a job copy may run. Ask a human."
 
 
+PUSH_VALUE_FLAGS = ("-o", "--push-option", "--repo", "--receive-pack", "--exec")
+
+
+def push_forces_or_deletes(rest):
+    for arg in rest:
+        if arg == "--":
+            return False
+        if arg.startswith(("--force", "--mirror", "--delete", "--prune")):
+            return True
+        if arg.startswith("-") and not arg.startswith("--") and {"f", "d"} & set(arg[1:]):
+            return True
+    return False
+
+
 def check_git(args, ctx):
     cwd = ctx.cwd
     i = 0
@@ -488,9 +502,10 @@ def check_git(args, ctx):
     sub = args[i] if i < len(args) else ""
     rest = args[i + 1:]
     if sub == "push" and not ctx.hands_on:
-        if any(a.startswith(("-f", "--force", "--mirror", "--delete")) or a == "-d" for a in rest):
+        refspecs = operands(rest, PUSH_VALUE_FLAGS)[1:]
+        if push_forces_or_deletes(rest) or any(r.startswith(("+", ":")) for r in refspecs):
             return "Tripwire: force pushes and remote deletes need a human."
-        if any(a.split(":")[-1].lstrip("+") in ("main", "master") for a in operands(rest)):
+        if any(r.split(":")[-1].removeprefix("refs/heads/") in ("main", "master") for r in refspecs):
             return "Tripwire: pushing to main needs a human."
     if sub == "clean":
         return check_change(cwd, "deleting", ctx)
