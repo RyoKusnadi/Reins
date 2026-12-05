@@ -25,3 +25,6 @@ if grep -q 'class="red"' "$out/fixed/picture.svg"; then
   exit 1
 fi
 grep -q "OwnerStays" "$out/fixed/picture.svg" || { echo "the fixed job board picture doesn't list OwnerStays"; exit 1; }
+mkdir -p "$out/unpinned" && cp "$skill/run" "$out/unpinned/run"
+"$out/unpinned/run" "$board/BoardFixed.tla" "$out/unpinned-out" > "$out/unpinned.txt" 2>&1
+[ $? -eq 2 ] || { echo "formal-check ran with no tla2tools.sha256 pin: $(tail -n 1 "$out/unpinned.txt")"; exit 1; }

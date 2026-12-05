@@ -31,9 +31,12 @@ The checker runs in a temporary folder. Nothing is written next to the model exc
 `examples/job-board/` holds the job board, with two teammates and two jobs:
 
 - `BoardBuggy.tla`: look for a free job, then take it in a second step. Fails `NoTwoOwners`: both teammates see the same job free, and both take it.
-- `BoardFixed.tla`: take a free job in one step. Passes.
+- `BoardSteal.tla`: take a job without checking it's free. Fails `OwnerStays`: a second take replaces the first owner.
+- `BoardFixed.tla`: take a free job in one step; a human can hand it back. Passes `NoTwoOwners` and `OwnerStays`.
 
-`checks/formal-check.sh` runs both, every time `checks/run` runs.
+`checks/formal-check.sh` runs all three every time `checks/run` runs, and checks that `run` refuses to start without the jar's pin.
+
+`run` exits 1 when a rule breaks: an invariant, an action property, a temporal property, or a deadlock when `CHECK_DEADLOCK` is on. It exits 2 when the checker can't run at all.
 
 ## Tools
 

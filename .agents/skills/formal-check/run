@@ -38,9 +38,12 @@ def find_jar():
     jar = Path(os.environ.get("REINS_TLA_JAR") or JAR_PLACE)
     if not jar.is_file():
         setup_error(f"{jar} not found. A human downloads tla2tools.jar there (see SKILL.md).")
-    pinned = PINNED_SHA.read_text().split()[0] if PINNED_SHA.is_file() else ""
+    pin = PINNED_SHA.read_text().split() if PINNED_SHA.is_file() else []
+    if not pin:
+        setup_error(f"{PINNED_SHA} is missing or empty: the jar can't be checked.")
+    pinned = pin[0]
     actual = hashlib.sha256(jar.read_bytes()).hexdigest()
-    if pinned and actual != pinned:
+    if actual != pinned:
         setup_error(f"{jar} is not the pinned build: sha256 {actual}, expected {pinned}")
     return jar
 
@@ -78,12 +81,21 @@ def parse_states(output):
     return states
 
 
+CFG_RULES = {"INVARIANT", "INVARIANTS", "PROPERTY", "PROPERTIES"}
+CFG_OTHERS = {
+    "CONSTANT", "CONSTANTS", "INIT", "NEXT", "SPECIFICATION", "CONSTRAINT", "CONSTRAINTS",
+    "ACTION_CONSTRAINT", "ACTION_CONSTRAINTS", "SYMMETRY", "VIEW", "ALIAS", "POSTCONDITION", "CHECK_DEADLOCK",
+}
+
+
 def rules(config_text):
+    config_text = re.sub(r"\(\*.*?\*\)", " ", config_text, flags=re.S)
+    config_text = re.sub(r"\\\*.*", "", config_text)
     names, collecting = [], False
     for word in config_text.split():
-        if word in ("INVARIANT", "INVARIANTS", "PROPERTY", "PROPERTIES"):
+        if word in CFG_RULES:
             collecting = True
-        elif word.isupper():
+        elif word in CFG_OTHERS:
             collecting = False
         elif collecting:
             names.append(word)
@@ -150,6 +162,17 @@ def story(states, broken):
     return "\n".join(lines) + "\n"
 
 
+def broken_rule(output):
+    named = re.search(r"(?:Invariant|Action property) (\S+) is violated|Temporal property (\S+) was violated", output)
+    if named:
+        return named.group(1) or named.group(2)
+    if "Error: Deadlock reached" in output:
+        return "NoDeadlock"
+    if "Temporal properties were violated" in output:
+        return "a temporal property"
+    return None
+
+
 def main():
     if len(sys.argv) != 3:
         print("usage: run <Model.tla> <out-folder>")
@@ -162,12 +185,13 @@ def main():
         result = run_checker(model, Path(tmp))
     output = result.stdout + result.stderr
     (out / "tlc.txt").write_text(output)
-    violated = re.search(r"(?:Invariant|Action property) (\S+) is violated", output)
-    if violated:
+    broken = broken_rule(output)
+    if broken:
         states = parse_states(output)
-        (out / "picture.svg").write_text(svg(*draw_trace(states, violated.group(1))))
-        (out / "story.md").write_text(story(states, violated.group(1)))
-        print(f"FAIL {violated.group(1)} breaks after {len(states) - 1} steps. Story: {out / 'story.md'}, picture: {out / 'picture.svg'}")
+        (out / "picture.svg").write_text(svg(*draw_trace(states, broken)))
+        (out / "story.md").write_text(story(states, broken))
+        steps = len(states) - 1
+        print(f"FAIL {broken} breaks after {steps} step{'' if steps == 1 else 's'}. Story: {out / 'story.md'}, picture: {out / 'picture.svg'}")
         sys.exit(1)
     if result.returncode != 0:
         errors = [line for line in output.splitlines() if line.startswith("Error")] or output.strip().splitlines()[-1:]
