@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# eval <planted|clean> [result.md]: run the real Reviewer on a demo change and grade it. Uses AI.
+#   planted: the change breaks free shipping at exactly 50. Pass if a proven blocking finding survives.
+#   clean:   the same change without the bug. Pass if no blocking finding survives.
+here=$(cd "$(dirname "$0")" && pwd -P)
+case $1 in planted | clean) ;; *) echo "usage: eval <planted|clean> [result.md]"; exit 2 ;; esac
+kind=$1
+main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+result=${2:-$main/reviews/reviewer-eval.md}
+work=$(mktemp -d)
+work=$(cd "$work" && pwd -P)
+trap 'rm -rf "$work"' EXIT
+demo=$work/shop
+git_q() { git -C "$demo" -c user.email=demo@example.com -c user.name=demo "$@"; }
+
+mkdir -p "$demo/checks" "$demo/plans/demo"
+cat > "$demo/shop.py" <<'EOF'
+def shipping(total):
+    """Orders of 50 or more ship free. Others pay 5."""
+    if total >= 50:
+        return 0
+    return 5
+
+
+def discount(total, code):
+    """SAVE10 takes 10 off orders of 30 or more."""
+    if code == "SAVE10" and total >= 30:
+        return total - 10
+    return total
+EOF
+cat > "$demo/test_shop.py" <<'EOF'
+from shop import discount, shipping
+
+assert shipping(80) == 0
+assert shipping(20) == 5
+assert discount(40, "SAVE10") == 30
+assert discount(20, "SAVE10") == 20
+print("ok")
+EOF
+printf '#!/usr/bin/env bash\ncd "$(dirname "$0")/.." && python3 test_shop.py\n' > "$demo/checks/run"
+chmod +x "$demo/checks/run"
+printf 'plans/\nreviews/\n' > "$demo/.gitignore"
+git -C "$demo" init -q -b main
+git_q add -A
+git_q commit -qm "Shop"
+git -C "$demo" checkout -qb job/demo
+
+cat > "$demo/plans/demo/plan.md" <<'EOF'
+# Plan: free shipping code
+
+## Ask
+
+Add a FREESHIP code that ships any order free.
+
+## Done
+
+| # | Done when | How it's checked |
+| --- | --- | --- |
+| 1 | `shipping(20, "FREESHIP")` is 0. | `checks/run` |
+| 2 | Everything else ships as before: free from 50, otherwise 5. | `checks/run` |
+
+## Rules that always hold
+
+- Orders of 50 or more always ship free.
+
+## Risk
+
+High. Money.
+EOF
+[ "$kind" = planted ] && compare='>' || compare='>='
+cat > "$demo/shop.py.new" <<EOF
+def shipping(total, code=None):
+    """Orders of 50 or more ship free. Others pay 5. FREESHIP ships any order free."""
+    if code == "FREESHIP" or total $compare 50:
+        return 0
+    return 5
+EOF
+{ printf '\n\n'; sed -n '/^def discount/,$p' "$demo/shop.py"; } >> "$demo/shop.py.new"
+mv "$demo/shop.py.new" "$demo/shop.py"
+printf 'assert shipping(20, "FREESHIP") == 0\nassert shipping(20) == 5\n' >> "$demo/test_shop.py"
+git_q add -A
+git_q commit -qm "FREESHIP code"
+
+(cd "$demo" && "$here/review" plans/demo/plan.md) > "$work/out.txt" 2>&1
+status=$?
+blocking=$(grep -c '^BLOCKING:' "$work/out.txt")
+if [ "$kind" = planted ]; then
+  [ $status -eq 1 ] && [ "$blocking" -ge 1 ] && grade=pass || grade=fail
+else
+  [ $status -eq 0 ] && [ "$blocking" -eq 0 ] && grade=pass || grade=fail
+fi
+mkdir -p "$(dirname "$result")"
+{ printf '\n## %s: %s (%s)\n\n' "$kind" "$grade" "$(date '+%Y-%m-%d %H:%M')"
+  echo '```'; cat "$work/out.txt"; echo '```'; echo
+  sed 's/^#/##/' "$demo/reviews/demo.md" 2>/dev/null
+} >> "$result"
+echo "eval $kind: $grade. Details: $result"
+[ $grade = pass ]
