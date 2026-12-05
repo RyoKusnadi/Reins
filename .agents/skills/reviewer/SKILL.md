@@ -38,6 +38,13 @@ When a change is done, check that its tests would notice a bug:
 
 It flips operators on the changed lines (`==`/`!=`, `<`/`<=`, `&&`/`||`, `and`/`or`, `-eq`/`-ne`, `True`/`False`, `exit 0`/`exit 1`) one at a time, in a throwaway copy, and runs the tests each time. Test files (`checks/`, `tests/`, `test_*`, `*_test.*`, `*.test.*`, `*.spec.*`) aren't flipped. Every flip the tests miss is listed: add a test that catches it.
 
+## Eval (uses AI)
+
+    .agents/skills/reviewer/eval planted   # must block on a planted bug
+    .agents/skills/reviewer/eval clean     # must not block on a clean change
+
+Run both after changing the prompt or the angles. Results go to `reviews/reviewer-eval.md`, or the file you name.
+
 ## Known limits
 
 - A bug in brand-new code can't fail "before the change", because the code isn't there. Its finding stays a note: read notes on new code with care.
