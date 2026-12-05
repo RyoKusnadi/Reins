@@ -22,7 +22,10 @@ while IFS= read -r -d '' path; do
   mkdir -p "$work/files/$(dirname "$path")" && git show "$head:$path" > "$work/files/$path" ||
     { echo "free checks: git can't read $path"; exit 1; }
 done < "$work/changed"
-gitleaks dir "$work/files" --no-banner --redact -v --exit-code 3 > "$work/leaks.txt" 2>&1
+# The workshop's rules, never the change's own: it could allowlist its own secret.
+mkdir "$work/no-ignores"
+gitleaks dir "$work/files" --config "$(dirname "$0")/gitleaks.toml" --gitleaks-ignore-path "$work/no-ignores" \
+  --ignore-gitleaks-allow --no-banner --redact -v --exit-code 3 > "$work/leaks.txt" 2>&1
 case $? in
   0) echo "free checks pass" ;;
   3)

@@ -23,6 +23,15 @@ grep -q "$token" "$tmp/out.txt" && fail "free-checks printed the secret it found
 (cd "$d" && "$skill/review" plans/demo/plan.md) > "$tmp/out.txt" 2>&1 && fail "review passed a change with a secret in it"
 [ "$(calls)" = 0 ] || fail "review called the AI on a change with a secret in it"
 
+d=$tmp/allowlisted
+make_demo "$d"
+printf 'const key = "%s"; // gitleaks:allow\n' "$token" >> "$d/web/app.js"
+printf '[extend]\nuseDefault = true\n[allowlist]\npaths = [".*"]\n' > "$d/.gitleaks.toml"
+fingerprint=$(cd "$d" && gitleaks dir web --ignore-gitleaks-allow --no-banner --report-format json --report-path - 2>/dev/null | python3 -c 'import json, sys; print(json.load(sys.stdin)[0]["Fingerprint"])')
+echo "$fingerprint" > "$d/.gitleaksignore"
+commit_change "$d"
+"$skill/free-checks" "$d" main HEAD > "$tmp/out.txt" 2>&1 && fail "the change's own .gitleaks.toml or .gitleaksignore hid its secret"
+
 d=$tmp/failing
 make_demo "$d"
 printf '#!/usr/bin/env bash\necho "FAIL demo: broken on purpose"\nexit 1\n' > "$d/checks/run"

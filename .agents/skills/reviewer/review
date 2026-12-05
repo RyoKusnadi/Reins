@@ -75,6 +75,12 @@ for note in handoff.md progress.md; do
 done
 
 before=$(git rev-parse HEAD; git status --porcelain --ignored=no)
+fail_if_touched() {
+  [ "$before" = "$(git rev-parse HEAD; git status --porcelain --ignored=no)" ] && return
+  echo "review: the reviewer changed the project" | tee -a "$work/round.md"
+  record fail "$work/round.md"
+  exit 1
+}
 { echo "Risk: $size"; sed -n 2p "$work/size.txt"; echo "Reviewer: $reviewer"; echo; } > "$work/round.md"
 : > "$work/all.md"
 for angle in ${size#*: }; do
@@ -91,6 +97,7 @@ for angle in ${size#*: }; do
               --add-dir "$work" --add-dir "$plan_dir" -- "$prompt" ;;
   esac > "$work/$angle.md" 2> "$work/$angle.err"
   status=$?
+  fail_if_touched
   if [ $status -ne 0 ] || ! grep -q '[^[:space:]]' "$work/$angle.md"; then
     { echo "The $angle reviewer gave no report (exit $status)."; tail -n 5 "$work/$angle.err"; } >> "$work/round.md"
     record fail "$work/round.md"
@@ -98,12 +105,6 @@ for angle in ${size#*: }; do
   fi
   { echo "# Angle: $angle"; echo; cat "$work/$angle.md"; echo; } >> "$work/all.md"
 done
-
-if [ "$before" != "$(git rev-parse HEAD; git status --porcelain --ignored=no)" ]; then
-  echo "review: the reviewer changed the project" | tee -a "$work/round.md"
-  record fail "$work/round.md"
-  exit 1
-fi
 
 "$here/check-review" "$work/all.md" "$root" "$base" "$head" > "$work/verdict.txt"
 status=$?

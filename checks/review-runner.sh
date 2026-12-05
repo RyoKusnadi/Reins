@@ -49,6 +49,16 @@ status=$?
 kill $helper 2>/dev/null
 [ $status -ne 0 ] || fail "review passed although the project changed during the review"
 grep -q 'the reviewer changed the project' "$tmp/out.txt" || fail "review didn't say the reviewer changed the project: $(tail -n 1 "$tmp/out.txt")"
+
+d=$tmp/helper-quit
+demo_with_change "$d"
+rm -f "$tmp/trigger" "$tmp/done"
+(while [ ! -e "$tmp/trigger" ]; do sleep 0.1; done; echo hacked >> "$d/web/app.js"; touch "$tmp/done") &
+helper=$!
+export FAKE_ACTION="touch $tmp/trigger; while [ ! -e $tmp/done ]; do sleep 0.1; done; exit 3"
+review_in "$d"
+kill $helper 2>/dev/null
+grep -q 'the reviewer changed the project' "$tmp/out.txt" || fail "a reviewer that quit early hid its change to the project: $(tail -n 1 "$tmp/out.txt")"
 unset FAKE_ACTION
 
 # Three failing rounds are a stop sign.

@@ -40,6 +40,10 @@ out=$("$skill/sandbox" proof "$work" "cat $HOME/.ssh/id_test" 2>&1)
 echo "$out" | grep -q planted-secret && fail "a proof read ~/.ssh"
 out=$("$skill/sandbox" proof "$work" "cat $d/.env" 2>&1)
 echo "$out" | grep -q planted-env && fail "a proof read a .env file"
+out=$("$skill/sandbox" proof "$work" "cat $d/.ENV" 2>&1)
+echo "$out" | grep -q planted-env && fail "a proof read a .env file as .ENV"
+out=$("$skill/sandbox" proof "$work" "cat $HOME/.SSH/id_test" 2>&1)
+echo "$out" | grep -q planted-secret && fail "a proof read ~/.ssh as ~/.SSH"
 out=$("$skill/sandbox" proof "$work" "python3 -c 'import socket; socket.create_connection((\"127.0.0.1\", 9))'" 2>&1)
 echo "$out" | grep -q 'not permitted' || fail "a proof reached the network: $(echo "$out" | tail -n 1)"
 "$skill/sandbox" proof "$work" 'echo inside > here.txt && mktemp -d > /dev/null' > /dev/null 2>&1 \
