@@ -11,6 +11,7 @@ make_demo "$d"
 sed -i '' 's/a + b;/a - b;/' "$d/web/app.js"
 commit_change "$d"
 "$skill/free-checks" "$d" main HEAD > "$tmp/out.txt" 2>&1 || fail "free-checks failed a clean change: $(tail -n 1 "$tmp/out.txt")"
+.agents/skills/reviewer/free-checks "$d" main HEAD > "$tmp/out.txt" 2>&1 || fail "free-checks called by a relative path failed: $(tail -n 1 "$tmp/out.txt")"
 
 d=$tmp/secret
 make_demo "$d"

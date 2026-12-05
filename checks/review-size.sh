@@ -41,6 +41,17 @@ size Low "echo x >> web/app.js && printf 'exit 1\n' > tripwires/güard.sh" High
 size Low "printf '// app\nfunction total(a, b) {\n/*\n  return a + b;\n*/\n}\n' > web/app.js" Low
 size Low "printf '// app\n/*\n * adds\n */\nfunction total(a, b) {\n  return a + b;\n}\n' > web/app.js" skip
 size Low "touch web/empty.js" Low
+size Low "mkdir -p .agents && echo {} > .agents/hooks.json" High
+
+# Every file the tripwires protect is High here too, so the two lists can't drift apart.
+plan_with_risk Low > "$tmp/low.md"
+protected=$(python3 -c 'import ast, re, sys; print("\n".join(ast.literal_eval(re.search(r"^PROTECTED = (\(.*?\))", open(sys.argv[1]).read(), re.S | re.M).group(1))))' tripwires/guard.py) \
+  || fail "can't read PROTECTED from tripwires/guard.py"
+for path in $protected; do
+  case $path in *.json) ;; *) path=$path/x ;; esac
+  printf 'diff --git a/%s b/%s\n@@ -1 +1 @@\n-a\n+b\n' "$path" "$path" > "$tmp/protected.diff"
+  "$skill/review-size" "$tmp/low.md" "$tmp/protected.diff" | grep -q '^High:' || fail "$path is protected by the tripwires but isn't High in review-size"
+done
 
 out=$("$skill/review-size" "$tmp/missing-plan.md" "$tmp/size1.diff" 2>&1)
 [ $? -eq 2 ] || fail "review-size didn't stop on a missing plan: $out"

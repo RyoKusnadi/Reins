@@ -11,7 +11,7 @@ from pathlib import PurePosixPath
 
 LEVELS = ("Low", "Medium", "High")
 ANGLES = {"Low": "safety", "Medium": "safety overbuilding", "High": "safety speed overbuilding"}
-HIGH_PREFIXES = ("tripwires/", "checks/", ".claude/", ".codex/", ".cursor/", ".opencode/", ".github/hooks/", ".github/workflows/")
+HIGH_PREFIXES = ("tripwires/", "checks/", ".agents/hooks.json", ".claude/", ".codex/", ".cursor/", ".opencode/", ".github/hooks/", ".github/workflows/")
 HIGH_WORDS = ("auth", "login", "session", "password", "token", "oauth", "payment", "billing", "migration")
 ADDON_LISTS = {
     "package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "bun.lockb",

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # free-checks <repo> <base> <head>: checks/run, then a secret scan of the changed files. No AI.
 [ $# -eq 3 ] || { echo "usage: free-checks <repo> <base> <head>"; exit 2; }
+here=$(cd "$(dirname "$0")" && pwd -P)
 cd "$1" || exit 2
 base=$2 head=$3
 work=$(mktemp -d)
@@ -24,7 +25,7 @@ while IFS= read -r -d '' path; do
 done < "$work/changed"
 # The workshop's rules, never the change's own: it could allowlist its own secret.
 mkdir "$work/no-ignores"
-gitleaks dir "$work/files" --config "$(dirname "$0")/gitleaks.toml" --gitleaks-ignore-path "$work/no-ignores" \
+gitleaks dir "$work/files" --config "$here/gitleaks.toml" --gitleaks-ignore-path "$work/no-ignores" \
   --ignore-gitleaks-allow --no-banner --redact -v --exit-code 3 > "$work/leaks.txt" 2>&1
 case $? in
   0) echo "free checks pass" ;;
