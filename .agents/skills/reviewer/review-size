@@ -100,25 +100,39 @@ def closes_cleanly(text):
     return text.endswith("*/") and text.count("*/") == 1
 
 
-def comment_flags(hunk, style):
-    """Yields (tag, is_comment) per line. A block comment counts only if it opens inside the hunk."""
-    in_block = False
-    for tag, line in hunk:
+def comment_flags(lines, style):
+    """Is each line a comment? A block comment counts only if it opens inside these lines.
+    Returns the flags and whether a block is still open at the end."""
+    flags, in_block = [], False
+    for line in lines:
         text = line.strip()
         if in_block:
             in_block = "*/" not in text
-            yield tag, in_block or closes_cleanly(text)
+            flags.append(in_block or closes_cleanly(text))
         elif not text:
-            yield tag, True
+            flags.append(True)
         elif style == "#":
-            yield tag, text.startswith("#") and not text.startswith("#!")
+            flags.append(text.startswith("#") and not text.startswith("#!"))
         elif text.startswith("//"):
-            yield tag, True
+            flags.append(True)
         elif text.startswith("/*"):
             in_block = "*/" not in text
-            yield tag, in_block or closes_cleanly(text[2:])
+            flags.append(in_block or closes_cleanly(text[2:]))
         else:
-            yield tag, False
+            flags.append(False)
+    return flags, in_block
+
+
+def only_comments(hunk, style):
+    """Changed lines are comments on their own side, and no unchanged line moves in or out of a comment."""
+    sides = {}
+    for mark in "-+":
+        lines = [(tag, text) for tag, text in hunk if tag in (" ", mark)]
+        flags, still_open = comment_flags([text for _, text in lines], style)
+        changed_ok = all(flag for (tag, _), flag in zip(lines, flags) if tag == mark)
+        unchanged = [flag for (tag, _), flag in zip(lines, flags) if tag == " "]
+        sides[mark] = (changed_ok, unchanged, still_open)
+    return sides["-"][0] and sides["+"][0] and sides["-"][1:] == sides["+"][1:]
 
 
 def only_indent(hunk):
@@ -132,12 +146,14 @@ def formatting_kind(change):
         return None
     if any(fnmatch.fnmatch(path, g) for g in GENERATED) and not is_addon_list(path):
         return "generated"
+    if not change.hunks:
+        return None
     pure = PurePosixPath(path)
     spacing_matters = pure.suffix in SPACING_MATTERS or pure.name == "Makefile"
     if not spacing_matters and all(map(only_indent, change.hunks)):
         return "whitespace"
     style = comment_style(path)
-    if style and all(ok for hunk in change.hunks for tag, ok in comment_flags(hunk, style) if tag != " "):
+    if style and all(only_comments(hunk, style) for hunk in change.hunks):
         return "comments"
     return None
 

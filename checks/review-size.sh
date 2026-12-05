@@ -38,6 +38,9 @@ size Low "echo '*total = 0;' >> web/app.js" Low
 size Low "sed -i '' '3d' web/app.js && echo '  return a + b;' >> web/app.js" Low
 size Low "sed -i '' 's/a + b;/a  +  b;/' web/app.js" Low
 size Low "echo x >> web/app.js && printf 'exit 1\n' > tripwires/güard.sh" High
+size Low "printf '// app\nfunction total(a, b) {\n/*\n  return a + b;\n*/\n}\n' > web/app.js" Low
+size Low "printf '// app\n/*\n * adds\n */\nfunction total(a, b) {\n  return a + b;\n}\n' > web/app.js" skip
+size Low "touch web/empty.js" Low
 
 out=$("$skill/review-size" "$tmp/missing-plan.md" "$tmp/size1.diff" 2>&1)
 [ $? -eq 2 ] || fail "review-size didn't stop on a missing plan: $out"
