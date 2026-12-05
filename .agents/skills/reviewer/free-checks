@@ -16,10 +16,12 @@ fi
 
 command -v gitleaks > /dev/null || { echo "free checks: gitleaks not installed: run brew install gitleaks"; exit 1; }
 mkdir "$work/files"
-git diff -z --name-only --diff-filter=d "$base" "$head" | while IFS= read -r -d '' path; do
-  mkdir -p "$work/files/$(dirname "$path")"
-  git show "$head:$path" > "$work/files/$path"
-done
+git diff -z --name-only --diff-filter=d "$base" "$head" > "$work/changed" ||
+  { echo "free checks: git can't list the changed files"; exit 1; }
+while IFS= read -r -d '' path; do
+  mkdir -p "$work/files/$(dirname "$path")" && git show "$head:$path" > "$work/files/$path" ||
+    { echo "free checks: git can't read $path"; exit 1; }
+done < "$work/changed"
 gitleaks dir "$work/files" --no-banner --redact -v --exit-code 3 > "$work/leaks.txt" 2>&1
 case $? in
   0) echo "free checks pass" ;;

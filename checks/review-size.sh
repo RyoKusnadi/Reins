@@ -33,6 +33,11 @@ size Low "echo '# note' >> tripwires/guard.sh" High
 size Low "echo '# note' >> checks/run" High
 size Low "mkdir -p deps && echo 'flask' > deps/requirements-dev.txt" High
 size Probably "sed -i '' 's/a + b;/a - b;/' web/app.js" High
+size Low "echo '/* ok */ return 0;' >> web/app.js" Low
+size Low "echo '*total = 0;' >> web/app.js" Low
+size Low "sed -i '' '3d' web/app.js && echo '  return a + b;' >> web/app.js" Low
+size Low "sed -i '' 's/a + b;/a  +  b;/' web/app.js" Low
+size Low "echo x >> web/app.js && printf 'exit 1\n' > tripwires/güard.sh" High
 
 out=$("$skill/review-size" "$tmp/missing-plan.md" "$tmp/size1.diff" 2>&1)
 [ $? -eq 2 ] || fail "review-size didn't stop on a missing plan: $out"

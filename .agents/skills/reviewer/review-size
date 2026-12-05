@@ -3,6 +3,7 @@
 
 Prints "skip: <why>" or "<Low|Medium|High>: <angles>", then a "why:" line.
 """
+import codecs
 import fnmatch
 import re
 import sys
@@ -13,9 +14,8 @@ ANGLES = {"Low": "safety", "Medium": "safety overbuilding", "High": "safety spee
 HIGH_PREFIXES = ("tripwires/", "checks/", ".claude/", ".codex/", ".cursor/", ".opencode/", ".github/hooks/", ".github/workflows/")
 HIGH_WORDS = ("auth", "login", "session", "password", "token", "oauth", "payment", "billing", "migration")
 ADDON_LISTS = {
-    "package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb",
-    "Cargo.toml", "Cargo.lock", "pyproject.toml", "poetry.lock", "Pipfile", "Pipfile.lock", "uv.lock",
-    "go.mod", "go.sum", "Gemfile", "Gemfile.lock", "Brewfile", "Brewfile.lock.json", "composer.json", "composer.lock",
+    "package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "bun.lockb",
+    "Cargo.toml", "pyproject.toml", "Pipfile", "go.mod", "go.sum", "Brewfile", "Brewfile.lock.json", "composer.json",
 }
 ADDON_PATTERNS = ("requirements*.txt", "Gemfile*", "*.lock")
 GENERATED = ("dist/*", "*/dist/*", "build/*", "*/build/*", "*.min.js", "*.min.css", "*.map", "*_pb2.py", "*.pb.go", "*.generated.*", "*.snap")
@@ -25,31 +25,40 @@ SLASH_COMMENTS = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".go", ".java", 
                   ".rs", ".swift", ".kt", ".cs", ".scala", ".css", ".scss", ".less")
 
 
+HEADER = re.compile(r'^diff --git ("(?:[^"\\]|\\.)*"|a/.*?) ("(?:[^"\\]|\\.)*"|b/.*)$')
+
+
 class FileChange:
     def __init__(self, paths):
         self.paths = paths
-        self.added, self.removed = [], []
+        self.hunks = []
         self.unusual = paths[0] != paths[1]
+
+
+def unquote(name):
+    if name.startswith('"'):
+        name = codecs.escape_decode(name[1:-1].encode())[0].decode("utf-8", "replace")
+    return name[2:]
 
 
 def read_diff(text):
     files, current, in_hunk = [], None, False
     for line in text.splitlines():
-        header = re.match(r"^diff --git a/(.*) b/(.*)$", line)
-        if header:
-            current, in_hunk = FileChange(header.groups()), False
+        if line.startswith("diff --git "):
+            header = HEADER.match(line)
+            current = FileChange(tuple(map(unquote, header.groups())) if header else ("?", "?"))
+            in_hunk = False
             files.append(current)
         elif current is None or line.startswith("\\"):
             continue
         elif line.startswith("@@"):
             in_hunk = True
+            current.hunks.append([])
         elif not in_hunk:
             if line.startswith(("old mode", "new mode", "deleted file", "rename ", "copy ", "Binary files", "GIT binary")):
                 current.unusual = True
-        elif line.startswith("+"):
-            current.added.append(line[1:])
-        elif line.startswith("-"):
-            current.removed.append(line[1:])
+        elif line[:1] in ("+", "-", " "):
+            current.hunks[-1].append((line[:1], line[1:]))
     return files
 
 
@@ -67,6 +76,8 @@ def is_addon_list(path):
 
 
 def high_risk_reason(path):
+    if path == "?":
+        return "a file name in the diff can't be read"
     lower = path.lower()
     if lower.startswith(HIGH_PREFIXES):
         return f"{path} is a guard, hook or check"
@@ -79,15 +90,40 @@ def high_risk_reason(path):
 def comment_style(path):
     pure = PurePosixPath(path)
     if pure.suffix in SLASH_COMMENTS:
-        return ("//", "/*", "*")
+        return "/"
     if pure.suffix in HASH_COMMENTS or pure.name in ("Makefile", "Dockerfile") or not pure.suffix:
-        return ("#",)
+        return "#"
     return None
 
 
-def is_comment(line, starts):
-    text = line.strip()
-    return not text or (text.startswith(starts) and not text.startswith("#!"))
+def closes_cleanly(text):
+    return text.endswith("*/") and text.count("*/") == 1
+
+
+def comment_flags(hunk, style):
+    """Yields (tag, is_comment) per line. A block comment counts only if it opens inside the hunk."""
+    in_block = False
+    for tag, line in hunk:
+        text = line.strip()
+        if in_block:
+            in_block = "*/" not in text
+            yield tag, in_block or closes_cleanly(text)
+        elif not text:
+            yield tag, True
+        elif style == "#":
+            yield tag, text.startswith("#") and not text.startswith("#!")
+        elif text.startswith("//"):
+            yield tag, True
+        elif text.startswith("/*"):
+            in_block = "*/" not in text
+            yield tag, in_block or closes_cleanly(text[2:])
+        else:
+            yield tag, False
+
+
+def only_indent(hunk):
+    side = lambda tags: [text.strip() for tag, text in hunk if tag in tags and text.strip()]
+    return side(" -") == side(" +")
 
 
 def formatting_kind(change):
@@ -96,13 +132,12 @@ def formatting_kind(change):
         return None
     if any(fnmatch.fnmatch(path, g) for g in GENERATED) and not is_addon_list(path):
         return "generated"
-    squeeze = lambda lines: re.sub(r"\s", "", "".join(lines))
     pure = PurePosixPath(path)
     spacing_matters = pure.suffix in SPACING_MATTERS or pure.name == "Makefile"
-    if squeeze(change.added) == squeeze(change.removed) and not spacing_matters:
+    if not spacing_matters and all(map(only_indent, change.hunks)):
         return "whitespace"
-    starts = comment_style(path)
-    if starts and all(is_comment(line, starts) for line in change.added + change.removed):
+    style = comment_style(path)
+    if style and all(ok for hunk in change.hunks for tag, ok in comment_flags(hunk, style) if tag != " "):
         return "comments"
     return None
 
@@ -138,8 +173,8 @@ def main():
         why.append(f"{len(areas)} areas: {', '.join(sorted(areas))}")
     level = max(levels, key=LEVELS.index)
 
-    kinds = [formatting_kind(change) for change in files]
-    if level != "High" and all(kinds):
+    kinds = [formatting_kind(change) for change in files] if level != "High" else [None]
+    if all(kinds):
         print(f"skip: formatting only ({', '.join(sorted(set(kinds)))})")
     else:
         print(f"{level}: {ANGLES[level]}")

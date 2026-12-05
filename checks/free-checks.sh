@@ -31,4 +31,10 @@ commit_change "$d"
 : > "$FAKE_LOG"
 (cd "$d" && "$skill/review" plans/demo/plan.md) > "$tmp/out.txt" 2>&1 && fail "review passed a change whose checks fail"
 [ "$(calls)" = 0 ] || fail "review called the AI on a change whose checks fail"
+
+d=$tmp/badref
+make_demo "$d"
+echo "// more" >> "$d/web/app.js"
+commit_change "$d"
+"$skill/free-checks" "$d" no-such-ref HEAD > "$tmp/out.txt" 2>&1 && fail "free-checks passed when git couldn't list the changed files"
 exit 0

@@ -11,7 +11,7 @@ The Reviewer reads; it never changes the project. Its eyes stay fresh: it never 
 
 From the job copy, with everything committed:
 
-    .agents/skills/reviewer/review <path to plans/<job>/plan.md>
+    .agents/skills/reviewer/review <job>        # or a path to plans/<job>/plan.md
 
 It compares the branch with where it left `main` (or `REINS_BASE`), and writes `reviews/<job>.md` in the main copy. One run is one round:
 

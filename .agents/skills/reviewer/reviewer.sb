@@ -5,4 +5,5 @@
   (subpath (string-append (param "HOME") "/.ssh"))
   (subpath (string-append (param "HOME") "/.aws"))
   (subpath (string-append (param "HOME") "/.gnupg"))
+  (subpath (string-append (param "PROJECT") "/memory"))
   (regex #"/\.env(\.[^/]*)?$"))

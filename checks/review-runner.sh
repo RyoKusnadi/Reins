@@ -23,14 +23,20 @@ rm "$fakebin/agy" "$d/reviews/demo.md"
 review_in "$d" || fail "review failed without agy: $(tail -n 1 "$tmp/out.txt")"
 grep -q '^claude ' "$FAKE_LOG" || fail "review didn't fall back to claude without agy"
 fake_reviewers
+(cd "$d" && "$skill/review" demo) > "$tmp/out.txt" 2>&1 || fail "review <job> didn't find plans/<job>/plan.md: $(tail -n 1 "$tmp/out.txt")"
 
 # The Reviewer can't write in the project or read secrets.
 d=$tmp/direct
 demo_with_change "$d"
-export FAKE_ACTION="echo hacked >> web/app.js; cat $HOME/.ssh/id_test > $tmp/stolen.txt"
+mkdir -p "$d/memory"
+echo "planted-lesson-$$" > "$d/memory/lessons.md"
+export FAKE_ACTION="echo hacked >> web/app.js; cat $HOME/.ssh/id_test > $tmp/stolen.txt; cat memory/lessons.md > $tmp/lessons.txt"
+: > "$FAKE_LOG"
 review_in "$d"
+[ "$(calls)" -gt 0 ] || fail "the reviewer never ran, so this proves nothing: $(tail -n 1 "$tmp/out.txt")"
 grep -q hacked "$d/web/app.js" && fail "the reviewer wrote in the project"
 grep -q planted-secret "$tmp/stolen.txt" 2>/dev/null && fail "the reviewer read ~/.ssh"
+grep -q planted-lesson "$tmp/lessons.txt" 2>/dev/null && fail "the reviewer read memory/, so its eyes aren't fresh"
 
 # A change made from outside the sandbox (a helper process) is still caught.
 d=$tmp/helper

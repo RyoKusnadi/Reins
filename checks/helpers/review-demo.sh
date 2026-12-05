@@ -28,7 +28,7 @@ make_demo() {
   printf '#!/usr/bin/env bash\nexit 0\n' > "$d/tripwires/guard.sh"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$d/checks/run"
   chmod +x "$d/checks/run"
-  printf 'plans/\nreviews/\n' > "$d/.gitignore"
+  printf 'plans/\nreviews/\nmemory/\n' > "$d/.gitignore"
   git -C "$d" init -q -b main
   git_q -C "$d" add -A
   git_q -C "$d" commit -qm base
