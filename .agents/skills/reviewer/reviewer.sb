@@ -1,0 +1,8 @@
+(version 1)
+(allow default)
+(deny file-write* (subpath (param "PROJECT")))
+(deny file-read*
+  (subpath (string-append (param "HOME") "/.ssh"))
+  (subpath (string-append (param "HOME") "/.aws"))
+  (subpath (string-append (param "HOME") "/.gnupg"))
+  (regex #"/\.env(\.[^/]*)?$"))

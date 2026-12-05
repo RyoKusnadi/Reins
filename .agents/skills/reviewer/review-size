@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""review-size <plan> <diff>: how much AI review a change gets.
+
+Prints "skip: <why>" or "<Low|Medium|High>: <angles>", then a "why:" line.
+"""
+import fnmatch
+import re
+import sys
+from pathlib import PurePosixPath
+
+LEVELS = ("Low", "Medium", "High")
+ANGLES = {"Low": "safety", "Medium": "safety overbuilding", "High": "safety speed overbuilding"}
+HIGH_PREFIXES = ("tripwires/", "checks/", ".claude/", ".codex/", ".cursor/", ".opencode/", ".github/hooks/", ".github/workflows/")
+HIGH_WORDS = ("auth", "login", "session", "password", "token", "oauth", "payment", "billing", "migration")
+ADDON_LISTS = {
+    "package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb",
+    "Cargo.toml", "Cargo.lock", "pyproject.toml", "poetry.lock", "Pipfile", "Pipfile.lock", "uv.lock",
+    "go.mod", "go.sum", "Gemfile", "Gemfile.lock", "Brewfile", "Brewfile.lock.json", "composer.json", "composer.lock",
+}
+ADDON_PATTERNS = ("requirements*.txt", "Gemfile*", "*.lock")
+GENERATED = ("dist/*", "*/dist/*", "build/*", "*/build/*", "*.min.js", "*.min.css", "*.map", "*_pb2.py", "*.pb.go", "*.generated.*", "*.snap")
+SPACING_MATTERS = (".py", ".yml", ".yaml", ".mk")
+HASH_COMMENTS = (".py", ".sh", ".bash", ".zsh", ".rb", ".yml", ".yaml", ".toml", ".cfg", ".conf", ".pl", ".mk")
+SLASH_COMMENTS = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".go", ".java", ".c", ".h", ".cc", ".cpp", ".hpp",
+                  ".rs", ".swift", ".kt", ".cs", ".scala", ".css", ".scss", ".less")
+
+
+class FileChange:
+    def __init__(self, paths):
+        self.paths = paths
+        self.added, self.removed = [], []
+        self.unusual = paths[0] != paths[1]
+
+
+def read_diff(text):
+    files, current, in_hunk = [], None, False
+    for line in text.splitlines():
+        header = re.match(r"^diff --git a/(.*) b/(.*)$", line)
+        if header:
+            current, in_hunk = FileChange(header.groups()), False
+            files.append(current)
+        elif current is None or line.startswith("\\"):
+            continue
+        elif line.startswith("@@"):
+            in_hunk = True
+        elif not in_hunk:
+            if line.startswith(("old mode", "new mode", "deleted file", "rename ", "copy ", "Binary files", "GIT binary")):
+                current.unusual = True
+        elif line.startswith("+"):
+            current.added.append(line[1:])
+        elif line.startswith("-"):
+            current.removed.append(line[1:])
+    return files
+
+
+def plan_risk(path):
+    with open(path, encoding="utf-8") as handle:
+        text = handle.read()
+    part = re.search(r"^## Risk\s*\n+(.*)", text, re.M)
+    word = re.match(r"(\w+)", part.group(1)) if part else None
+    return word.group(1) if word and word.group(1) in LEVELS else None
+
+
+def is_addon_list(path):
+    name = PurePosixPath(path).name
+    return name in ADDON_LISTS or any(fnmatch.fnmatch(name, pattern) for pattern in ADDON_PATTERNS)
+
+
+def high_risk_reason(path):
+    lower = path.lower()
+    if lower.startswith(HIGH_PREFIXES):
+        return f"{path} is a guard, hook or check"
+    if is_addon_list(path):
+        return f"{path} is an add-on list"
+    word = next((w for w in HIGH_WORDS if w in lower), None)
+    return f"{path} touches {word}" if word else None
+
+
+def comment_style(path):
+    pure = PurePosixPath(path)
+    if pure.suffix in SLASH_COMMENTS:
+        return ("//", "/*", "*")
+    if pure.suffix in HASH_COMMENTS or pure.name in ("Makefile", "Dockerfile") or not pure.suffix:
+        return ("#",)
+    return None
+
+
+def is_comment(line, starts):
+    text = line.strip()
+    return not text or (text.startswith(starts) and not text.startswith("#!"))
+
+
+def formatting_kind(change):
+    path = change.paths[1]
+    if change.unusual:
+        return None
+    if any(fnmatch.fnmatch(path, g) for g in GENERATED) and not is_addon_list(path):
+        return "generated"
+    squeeze = lambda lines: re.sub(r"\s", "", "".join(lines))
+    pure = PurePosixPath(path)
+    spacing_matters = pure.suffix in SPACING_MATTERS or pure.name == "Makefile"
+    if squeeze(change.added) == squeeze(change.removed) and not spacing_matters:
+        return "whitespace"
+    starts = comment_style(path)
+    if starts and all(is_comment(line, starts) for line in change.added + change.removed):
+        return "comments"
+    return None
+
+
+def area(path):
+    return path.split("/", 1)[0] if "/" in path else "."
+
+
+def main():
+    if len(sys.argv) != 3:
+        print("usage: review-size <plan.md> <change.diff>")
+        sys.exit(2)
+    try:
+        stated = plan_risk(sys.argv[1])
+        with open(sys.argv[2], encoding="utf-8", errors="replace") as handle:
+            files = read_diff(handle.read())
+    except OSError as error:
+        print(f"can't read: {error}")
+        sys.exit(2)
+    if not files:
+        print("the change is empty: nothing to review")
+        sys.exit(2)
+
+    why = [f"plan says {stated}" if stated else "plan has no clear risk, so High"]
+    levels = [stated or "High"]
+    reasons = [r for change in files for r in map(high_risk_reason, set(change.paths)) if r]
+    if reasons:
+        levels.append("High")
+        why += reasons
+    areas = {area(path) for change in files for path in change.paths}
+    if len(areas) > 1:
+        levels.append("Medium")
+        why.append(f"{len(areas)} areas: {', '.join(sorted(areas))}")
+    level = max(levels, key=LEVELS.index)
+
+    kinds = [formatting_kind(change) for change in files]
+    if level != "High" and all(kinds):
+        print(f"skip: formatting only ({', '.join(sorted(set(kinds)))})")
+    else:
+        print(f"{level}: {ANGLES[level]}")
+    print("why: " + "; ".join(why))
+
+
+main()

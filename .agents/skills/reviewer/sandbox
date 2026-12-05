@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# sandbox proof <work-dir> <command>       a proof: writes only in <work-dir>, no network, no secrets, time limit
+# sandbox reviewer <project> <command...>  the Reviewer: <project> read-only, no secrets, time limit
+here=$(cd "$(dirname "$0")" && pwd -P)
+kind=$1
+dir=$(cd "$2" 2>/dev/null && pwd -P) || { echo "sandbox: no such folder: $2"; exit 2; }
+shift 2
+home=$(cd "$HOME" && pwd -P)
+
+run_with_limit() {
+  perl -e '
+    my $limit = shift;
+    my $pid = fork;
+    if ($pid == 0) { setpgrp(0, 0); exec @ARGV or exit 127 }
+    $SIG{ALRM} = sub { kill "KILL", -$pid; waitpid $pid, 0; print STDERR "stopped: ran past $limit seconds\n"; exit 124 };
+    alarm $limit;
+    waitpid $pid, 0;
+    exit(($? & 127) ? 128 + ($? & 127) : $? >> 8);
+  ' "$@"
+}
+
+case $kind in
+  proof)
+    mkdir -p "$dir/.tmp/bin"
+    cd "$dir" || exit 2
+    export TMPDIR=$dir/.tmp PATH=$dir/.tmp/bin:$PATH
+    # macOS mktemp ignores TMPDIR without a template; give it one inside the copy.
+    printf '#!/bin/bash\nfor a; do case $a in -*) ;; *) exec /usr/bin/mktemp "$@";; esac; done\nexec /usr/bin/mktemp "$@" "$TMPDIR/tmp.XXXXXXXX"\n' > "$dir/.tmp/bin/mktemp"
+    chmod +x "$dir/.tmp/bin/mktemp"
+    run_with_limit "${REINS_PROOF_SECONDS:-60}" \
+      sandbox-exec -f "$here/proof.sb" -D WORK="$dir" -D HOME="$home" bash -c "$1"
+    ;;
+  reviewer)
+    run_with_limit "${REINS_REVIEW_SECONDS:-900}" \
+      sandbox-exec -f "$here/reviewer.sb" -D PROJECT="$dir" -D HOME="$home" "$@"
+    ;;
+  *)
+    echo "usage: sandbox proof <work-dir> <command> | sandbox reviewer <project> <command...>"
+    exit 2
+    ;;
+esac
