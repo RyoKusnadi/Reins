@@ -138,14 +138,17 @@ def main():
     args = parser.parse_args()
 
     cwd = Path(os.path.realpath(os.getcwd()))
-    main_dir = resolve_main(cwd)
-    root_dir = git_root(cwd) or main_dir
+    raw_target = Path(args.target)
+    hint_dir = raw_target.parent if raw_target.exists() else cwd
+    main_dir = resolve_main(hint_dir)
+    root_dir = git_root(hint_dir) or main_dir
 
     try:
         plan, job = resolve_plan(args.target, main_dir)
     except FileNotFoundError as err:
         print(err)
         sys.exit(2)
+    root_dir = git_root(plan.parent) or main_dir
 
     if args.verify:
         sys.exit(verify_lock(plan, job, main_dir, root_dir))

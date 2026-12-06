@@ -38,12 +38,12 @@ After 3 rounds of "change something", cut the job smaller and plan the smaller j
 
 ## 5. After the yes
 
-- The "done" checks lock. Changing one needs a new yes.
-- Make the job copy: `git worktree add .reins/jobs/<job> -b job/<job>`.
-- Build one step at a time. Write progress in `plans/<job>/progress.md`, so a fresh chat can finish the job from it.
-- When `checks/run` passes, a different AI reviews against the plan. Its report goes in `reviews/<job>.md`.
+- Lock the plan (`REINS_HANDS_ON=1 .agents/skills/gates/lock-job plans/<job>/plan.md`) and initialize state (`.agents/skills/gates/job-state init <job>`). Locked "done" checks cannot be edited without a new human yes.
+- Make the job copy: `git worktree add .reins/jobs/<job> -b job/<job>`. Run isolated apps via `.agents/skills/gates/job-env` and use `.agents/skills/gates/budget` for role effort tiers.
+- Build one step at a time. Before pausing or at 40–60% context, save and write `plans/<job>/progress.md` using `.agents/skills/memory/handoff`. Small plan notes go in `progress.md`; changing `## Done`, `## Rules that always hold`, or `## Risk` needs a new human yes.
+- Check stop signs and caps (`.agents/skills/gates/stop-check <job>`). When `checks/run` passes, run `.agents/skills/gates/comment-sweep`, then a different AI reviews against the plan (`reviews/<job>.md`).
 - A human merges.
-- Learn: each mistake becomes a rule in `memory/` or a new check.
+- Learn: record lessons with `.agents/skills/memory/record-lesson` (2x repeat escalates up the safety ladder) and choices with `.agents/skills/memory/record-decision`. Parked and stopped jobs record lessons too.
 
 ## Risk floor
 

@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""job-state: monotonic per-job state, round/restart/token/time tracking, park & stop recording."""
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+DEFAULT_CAPS = {"max_rounds": 3, "max_seconds": 1800, "max_tokens": 200000}
+
+
+def resolve_main() -> Path:
+    if os.environ.get("REINS_MAIN"):
+        return Path(os.path.realpath(os.environ["REINS_MAIN"]))
+    res = subprocess.run(
+        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        capture_output=True, text=True,
+    )
+    if res.returncode == 0 and res.stdout.strip():
+        return Path(os.path.realpath(res.stdout.strip())).parent
+    return Path(os.path.realpath(os.getcwd()))
+
+
+def state_path(main_dir: Path, job: str) -> Path:
+    return main_dir / ".reins" / "state" / f"{job}.json"
+
+
+def load_state(path: Path) -> dict:
+    if not path.is_file():
+        print(f"job-state: no state file at {path}", file=sys.stderr)
+        sys.exit(2)
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def save_state(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def record_park_or_stop(main_dir: Path, job: str, status: str, reason: str, tag: str | None) -> None:
+    here = Path(__file__).resolve().parent
+    mem = here.parent / "memory"
+    handoff = mem / "handoff"
+    lesson = mem / "record-lesson"
+    env = os.environ.copy()
+    env["REINS_MAIN"] = str(main_dir)
+
+    if handoff.is_file() and os.access(handoff, os.X_OK):
+        subprocess.run(
+            [
+                str(handoff), "write",
+                "--job", job,
+                "--status", status,
+                "--completed", f"Stopped/parked at {status}",
+                "--next", f"Human review needed: {reason}",
+                "--resume-cmd", f".agents/skills/gates/job-state status {job}",
+                "--notes", reason,
+                "--allow-drift",
+            ],
+            env=env, check=False,
+        )
+    else:
+        prog = main_dir / "plans" / job / "progress.md"
+        prog.parent.mkdir(parents=True, exist_ok=True)
+        prog.write_text(f"# Progress: {job}\n\n## Status\n\n{status}: {reason}\n", encoding="utf-8")
+
+    if lesson.is_file() and os.access(lesson, os.X_OK):
+        subprocess.run(
+            [
+                str(lesson),
+                "--tag", tag or status,
+                "--job", job,
+                "--text", f"{status}: {reason}",
+            ],
+            env=env, check=False,
+        )
+
+
+def new_state(job: str, max_rounds: int, max_seconds: int, max_tokens: int) -> dict:
+    now = time.time()
+    return {
+        "job": job,
+        "status": "active",
+        "rounds": 0,
+        "restarts": 0,
+        "tokens": 0,
+        "started_epoch": now,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "caps": {
+            "max_rounds": max_rounds,
+            "max_seconds": max_seconds,
+            "max_tokens": max_tokens,
+        },
+        "reason": "",
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Manage monotonic job state and stop/park records.")
+    sub = parser.add_subparsers(dest="action", required=True)
+
+    for cmd_name in ("init", "reset"):
+        p = sub.add_parser(cmd_name)
+        p.add_argument("job")
+        p.add_argument("--max-rounds", type=int, default=DEFAULT_CAPS["max_rounds"])
+        p.add_argument("--max-seconds", type=int, default=DEFAULT_CAPS["max_seconds"])
+        p.add_argument("--max-tokens", type=int, default=DEFAULT_CAPS["max_tokens"])
+
+    p_round = sub.add_parser("round")
+    p_round.add_argument("job")
+    p_round.add_argument("--tokens", type=int, default=0)
+
+    for cmd_name in ("restart", "status", "done"):
+        p = sub.add_parser(cmd_name)
+        p.add_argument("job")
+
+    p_park = sub.add_parser("park")
+    p_park.add_argument("job")
+    p_park.add_argument("--reason", required=True)
+    p_park.add_argument("--tag")
+
+    p_stop = sub.add_parser("stop")
+    p_stop.add_argument("job")
+    p_stop.add_argument("--sign", choices=("1", "2", "3"), required=True)
+    p_stop.add_argument("--reason", required=True)
+    p_stop.add_argument("--tag")
+
+    args = parser.parse_args()
+    main_dir = resolve_main()
+    sp = state_path(main_dir, args.job)
+
+    if args.action == "init":
+        if sp.is_file():
+            print(f"job-state: already initialized for {args.job}; use reset with REINS_HANDS_ON=1", file=sys.stderr)
+            sys.exit(1)
+        data = new_state(args.job, args.max_rounds, args.max_seconds, args.max_tokens)
+        save_state(sp, data)
+        print(json.dumps(data))
+    elif args.action == "reset":
+        if os.environ.get("REINS_HANDS_ON") != "1":
+            print("job-state reset refused: resetting caps requires human approval (REINS_HANDS_ON=1).", file=sys.stderr)
+            sys.exit(1)
+        data = new_state(args.job, args.max_rounds, args.max_seconds, args.max_tokens)
+        save_state(sp, data)
+        print(json.dumps(data))
+    elif args.action == "round":
+        data = load_state(sp)
+        data["rounds"] = int(data.get("rounds", 0)) + 1
+        data["tokens"] = int(data.get("tokens", 0)) + max(0, args.tokens)
+        data["updated_at"] = datetime.now(timezone.utc).isoformat()
+        save_state(sp, data)
+        print(json.dumps(data))
+    elif args.action == "restart":
+        data = load_state(sp)
+        data["restarts"] = int(data.get("restarts", 0)) + 1
+        data["rounds"] = int(data.get("rounds", 0)) + 1
+        data["updated_at"] = datetime.now(timezone.utc).isoformat()
+        save_state(sp, data)
+        print(json.dumps(data))
+    elif args.action == "status":
+        data = load_state(sp)
+        print(json.dumps(data, indent=2))
+    elif args.action == "done":
+        data = load_state(sp)
+        data["status"] = "done"
+        data["updated_at"] = datetime.now(timezone.utc).isoformat()
+        save_state(sp, data)
+        print(json.dumps(data))
+    elif args.action == "park":
+        data = load_state(sp)
+        data["status"] = "parked"
+        data["reason"] = args.reason
+        data["updated_at"] = datetime.now(timezone.utc).isoformat()
+        save_state(sp, data)
+        record_park_or_stop(main_dir, args.job, "parked", args.reason, args.tag)
+        print(f"parked {args.job}: {args.reason}")
+    elif args.action == "stop":
+        data = load_state(sp)
+        data["status"] = f"stopped (sign {args.sign})"
+        data["reason"] = args.reason
+        data["updated_at"] = datetime.now(timezone.utc).isoformat()
+        save_state(sp, data)
+        record_park_or_stop(main_dir, args.job, f"stopped-sign-{args.sign}", args.reason, args.tag)
+        print(f"stopped {args.job} (sign {args.sign}): {args.reason}")
+
+
+if __name__ == "__main__":
+    main()

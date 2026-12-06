@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""handoff: write and validate plans/<job>/progress.md for clean fresh-session resume."""
+import argparse
+import os
+import re
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+REQUIRED_SECTIONS = ("Status", "Completed", "Next step", "Plan notes", "Resume command")
+
+
+def resolve_main() -> Path:
+    if os.environ.get("REINS_MAIN"):
+        return Path(os.path.realpath(os.environ["REINS_MAIN"]))
+    res = subprocess.run(
+        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        capture_output=True, text=True,
+    )
+    if res.returncode == 0 and res.stdout.strip():
+        return Path(os.path.realpath(res.stdout.strip())).parent
+    return Path(os.path.realpath(os.getcwd()))
+
+
+def parse_sections(text: str) -> dict[str, str]:
+    found, name = {}, None
+    for line in text.splitlines():
+        m = re.match(r"^## (.+?)\s*$", line)
+        if m:
+            name = m.group(1)
+            found[name] = []
+        elif name is not None:
+            found[name].append(line)
+    return {k: "\n".join(v).strip() for k, v in found.items()}
+
+
+def verify_plan_lock(main_dir: Path, job: str, plan_path: Path) -> str | None:
+    lock_file = main_dir / ".reins" / "locks" / f"{job}.json"
+    if not lock_file.is_file() or not plan_path.is_file():
+        return None
+    lock_job = Path(__file__).resolve().parent.parent / "gates" / "lock-job"
+    if not lock_job.is_file():
+        return None
+    env = os.environ.copy()
+    env["REINS_MAIN"] = str(main_dir)
+    res = subprocess.run([str(lock_job), "--verify", str(plan_path)], env=env, capture_output=True, text=True)
+    if res.returncode != 0:
+        return res.stdout.strip() or "plan drifted from lock; changing Done, Rules that always hold, or Risk needs a new human yes"
+    return None
+
+
+def cmd_write(main_dir: Path, args: argparse.Namespace) -> int:
+    plan_path = Path(args.plan) if args.plan else (main_dir / "plans" / args.job / "plan.md")
+    if not args.allow_drift:
+        drift = verify_plan_lock(main_dir, args.job, plan_path)
+        if drift:
+            print(f"handoff blocked: {drift}", file=sys.stderr)
+            return 1
+
+    prog = main_dir / "plans" / args.job / "progress.md"
+    prog.parent.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now(timezone.utc).isoformat()
+    content = (
+        f"# Progress: {args.job}\n\n"
+        f"Updated: {ts}\n\n"
+        f"## Status\n\n{args.status}\n\n"
+        f"## Completed\n\n- [x] {args.completed}\n\n"
+        f"## Next step\n\n{args.next}\n\n"
+        f"## Plan notes\n\n{args.notes or 'No plan changes.'}\n\n"
+        f"## Resume command\n\n```bash\n{args.resume_cmd}\n```\n"
+    )
+    prog.write_text(content, encoding="utf-8")
+    print(f"handoff wrote {prog}")
+    return 0
+
+
+def cmd_check(main_dir: Path, args: argparse.Namespace) -> int:
+    prog = main_dir / "plans" / args.job / "progress.md"
+    if not prog.is_file():
+        print(f"handoff check failed: missing {prog}", file=sys.stderr)
+        return 1
+    sec = parse_sections(prog.read_text(encoding="utf-8"))
+    missing = [s for s in REQUIRED_SECTIONS if not sec.get(s)]
+    if missing:
+        print(f"handoff check failed: missing/empty section(s): {', '.join(missing)}", file=sys.stderr)
+        return 1
+    plan_path = Path(args.plan) if args.plan else (main_dir / "plans" / args.job / "plan.md")
+    drift = verify_plan_lock(main_dir, args.job, plan_path)
+    if drift:
+        print(f"handoff check failed: {drift}", file=sys.stderr)
+        return 1
+    print(f"handoff ok: {prog}")
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Write and check plans/<job>/progress.md handoff notes.")
+    sub = parser.add_subparsers(dest="action", required=True)
+
+    p_w = sub.add_parser("write")
+    p_w.add_argument("--job", required=True)
+    p_w.add_argument("--status", default="paused")
+    p_w.add_argument("--completed", required=True)
+    p_w.add_argument("--next", required=True)
+    p_w.add_argument("--resume-cmd", required=True)
+    p_w.add_argument("--notes", default="")
+    p_w.add_argument("--plan")
+    p_w.add_argument("--allow-drift", action="store_true")
+
+    p_c = sub.add_parser("check")
+    p_c.add_argument("--job", required=True)
+    p_c.add_argument("--plan")
+
+    args = parser.parse_args()
+    main_dir = resolve_main()
+    if args.action == "write":
+        sys.exit(cmd_write(main_dir, args))
+    sys.exit(cmd_check(main_dir, args))
+
+
+if __name__ == "__main__":
+    main()

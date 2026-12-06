@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""record-lesson: append a tagged lesson to memory/lessons.md and escalate on 2nd+ occurrence."""
+import argparse
+import os
+import re
+import subprocess
+import sys
+from datetime import date
+from pathlib import Path
+
+LADDER = "written rule -> tripwire -> test -> lint -> impossible by design"
+
+
+def resolve_main() -> Path:
+    if os.environ.get("REINS_MAIN"):
+        return Path(os.path.realpath(os.environ["REINS_MAIN"]))
+    res = subprocess.run(
+        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        capture_output=True, text=True,
+    )
+    if res.returncode == 0 and res.stdout.strip():
+        return Path(os.path.realpath(res.stdout.strip())).parent
+    return Path(os.path.realpath(os.getcwd()))
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Record a lesson and escalate repeat mistakes.")
+    parser.add_argument("--tag", required=True, help="Short kebab-case mistake tag")
+    parser.add_argument("--job", required=True, help="Job name")
+    parser.add_argument("--text", required=True, help="Lesson summary")
+    parser.add_argument("--file", help="Override lessons file path")
+    args = parser.parse_args()
+
+    tag = re.sub(r"[^a-zA-Z0-9._-]+", "-", args.tag.strip()).lower()
+    if not tag:
+        print("record-lesson: empty tag", file=sys.stderr)
+        sys.exit(2)
+
+    main_dir = resolve_main()
+    lessons_file = Path(args.file) if args.file else (main_dir / "memory" / "lessons.md")
+    lessons_file.parent.mkdir(parents=True, exist_ok=True)
+    if not lessons_file.is_file():
+        lessons_file.write_text("# Lessons\n\n", encoding="utf-8")
+
+    existing = lessons_file.read_text(encoding="utf-8")
+    tag_re = re.compile(rf"\[tag:{re.escape(tag)}\]", re.I)
+    prior_count = len(tag_re.findall(existing))
+    today = date.today().isoformat()
+    entry = f"- {today}, {args.job} [tag:{tag}]: {args.text.strip()}\n"
+    with open(lessons_file, "a", encoding="utf-8") as fh:
+        if existing and not existing.endswith("\n"):
+            fh.write("\n")
+        fh.write(entry)
+
+    if prior_count >= 1:
+        print(f"[ESCALATE] '{tag}' seen {prior_count + 1}x — move up the ladder: {LADDER}")
+    else:
+        print(f"recorded lesson [tag:{tag}] in {lessons_file}")
+
+
+if __name__ == "__main__":
+    main()

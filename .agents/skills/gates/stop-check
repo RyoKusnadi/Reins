@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""stop-check: enforce the 3 stop signs and per-job caps (rounds, restarts, time, tokens)."""
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+
+def resolve_main() -> Path:
+    if os.environ.get("REINS_MAIN"):
+        return Path(os.path.realpath(os.environ["REINS_MAIN"]))
+    res = subprocess.run(
+        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        capture_output=True, text=True,
+    )
+    if res.returncode == 0 and res.stdout.strip():
+        return Path(os.path.realpath(res.stdout.strip())).parent
+    return Path(os.path.realpath(os.getcwd()))
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Check stop signs and caps for a job.")
+    parser.add_argument("job")
+    parser.add_argument("--plan", help="Path to plans/<job>/plan.md")
+    parser.add_argument("--action", help="Always-ask category to check against lock")
+    parser.add_argument("--irreversible", help="Irreversible action category to check")
+    parser.add_argument("--elapsed", type=int, help="Override elapsed seconds for testing")
+    args = parser.parse_args()
+
+    main_dir = resolve_main()
+    here = Path(__file__).resolve().parent
+    lock_file = main_dir / ".reins" / "locks" / f"{args.job}.json"
+    state_file = main_dir / ".reins" / "state" / f"{args.job}.json"
+    plan_file = Path(args.plan) if args.plan else (main_dir / "plans" / args.job / "plan.md")
+
+    lock = {}
+    if lock_file.is_file():
+        lock = json.loads(lock_file.read_text(encoding="utf-8"))
+        if plan_file.is_file():
+            env = os.environ.copy()
+            env["REINS_MAIN"] = str(main_dir)
+            ver = subprocess.run(
+                [str(here / "lock-job"), "--verify", str(plan_file)],
+                env=env, capture_output=True, text=True,
+            )
+            if ver.returncode != 0:
+                msg = ver.stdout.strip().splitlines()[-1] if ver.stdout.strip() else "plan drifted from lock"
+                print(f"STOP 1 (The plan can't work / drifted): {msg}. Ask a human.")
+                sys.exit(1)
+
+    allowed = set(lock.get("allowed_always_ask") or [])
+    if args.action and args.action not in allowed:
+        print(f"STOP 1 (Unlisted always-ask): '{args.action}' is not approved in the locked plan. Park the job and ask a human.")
+        sys.exit(1)
+
+    if args.irreversible and args.irreversible not in allowed:
+        print(f"STOP 3 (It can't be undone): '{args.irreversible}' requires a human's yes.")
+        sys.exit(1)
+
+    if state_file.is_file():
+        state = json.loads(state_file.read_text(encoding="utf-8"))
+        caps = state.get("caps") or lock.get("caps") or {"max_rounds": 3, "max_seconds": 1800, "max_tokens": 200000}
+        rounds = int(state.get("rounds", 0))
+        restarts = int(state.get("restarts", 0))
+        tokens = int(state.get("tokens", 0))
+        elapsed = args.elapsed if args.elapsed is not None else int(time.time() - float(state.get("started_epoch", time.time())))
+
+        if rounds >= int(caps.get("max_rounds", 3)):
+            print(f"STOP 2 (Stuck): reached round cap {rounds}/{caps.get('max_rounds', 3)} (restarts={restarts}). Ask a human.")
+            sys.exit(1)
+        if elapsed >= int(caps.get("max_seconds", 1800)):
+            print(f"STOP 2 (Stuck): reached time cap {elapsed}s/{caps.get('max_seconds', 1800)}s. Ask a human.")
+            sys.exit(1)
+        if tokens >= int(caps.get("max_tokens", 200000)):
+            print(f"STOP 2 (Stuck): reached token cap {tokens}/{caps.get('max_tokens', 200000)}. Ask a human.")
+            sys.exit(1)
+
+    print(f"OK: {args.job} clear to continue")
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()
