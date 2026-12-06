@@ -28,6 +28,17 @@ def state_path(main_dir: Path, job: str) -> Path:
     return main_dir / ".reins" / "state" / f"{job}.json"
 
 
+def load_lock_caps(main_dir: Path, job: str) -> dict | None:
+    lock_file = main_dir / ".reins" / "locks" / f"{job}.json"
+    if not lock_file.is_file():
+        return None
+    try:
+        lock = json.loads(lock_file.read_text(encoding="utf-8"))
+        return lock.get("caps") or DEFAULT_CAPS
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
 def load_state(path: Path) -> dict:
     if not path.is_file():
         print(f"job-state: no state file at {path}", file=sys.stderr)
@@ -50,16 +61,7 @@ def record_park_or_stop(main_dir: Path, job: str, status: str, reason: str, tag:
 
     if handoff.is_file() and os.access(handoff, os.X_OK):
         subprocess.run(
-            [
-                str(handoff), "write",
-                "--job", job,
-                "--status", status,
-                "--completed", f"Stopped/parked at {status}",
-                "--next", f"Human review needed: {reason}",
-                "--resume-cmd", f".agents/skills/gates/job-state status {job}",
-                "--notes", reason,
-                "--allow-drift",
-            ],
+            [str(handoff), "update-status", "--job", job, "--status", status, "--reason", reason],
             env=env, check=False,
         )
     else:
@@ -69,17 +71,12 @@ def record_park_or_stop(main_dir: Path, job: str, status: str, reason: str, tag:
 
     if lesson.is_file() and os.access(lesson, os.X_OK):
         subprocess.run(
-            [
-                str(lesson),
-                "--tag", tag or status,
-                "--job", job,
-                "--text", f"{status}: {reason}",
-            ],
+            [str(lesson), "--tag", tag or status, "--job", job, "--text", f"{status}: {reason}"],
             env=env, check=False,
         )
 
 
-def new_state(job: str, max_rounds: int, max_seconds: int, max_tokens: int) -> dict:
+def new_state(job: str, caps: dict) -> dict:
     now = time.time()
     return {
         "job": job,
@@ -90,9 +87,9 @@ def new_state(job: str, max_rounds: int, max_seconds: int, max_tokens: int) -> d
         "started_epoch": now,
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "caps": {
-            "max_rounds": max_rounds,
-            "max_seconds": max_seconds,
-            "max_tokens": max_tokens,
+            "max_rounds": int(caps.get("max_rounds", DEFAULT_CAPS["max_rounds"])),
+            "max_seconds": int(caps.get("max_seconds", DEFAULT_CAPS["max_seconds"])),
+            "max_tokens": int(caps.get("max_tokens", DEFAULT_CAPS["max_tokens"])),
         },
         "reason": "",
     }
@@ -105,9 +102,9 @@ def main():
     for cmd_name in ("init", "reset"):
         p = sub.add_parser(cmd_name)
         p.add_argument("job")
-        p.add_argument("--max-rounds", type=int, default=DEFAULT_CAPS["max_rounds"])
-        p.add_argument("--max-seconds", type=int, default=DEFAULT_CAPS["max_seconds"])
-        p.add_argument("--max-tokens", type=int, default=DEFAULT_CAPS["max_tokens"])
+        p.add_argument("--max-rounds", type=int)
+        p.add_argument("--max-seconds", type=int)
+        p.add_argument("--max-tokens", type=int)
 
     p_round = sub.add_parser("round")
     p_round.add_argument("job")
@@ -131,23 +128,48 @@ def main():
     args = parser.parse_args()
     main_dir = resolve_main()
     sp = state_path(main_dir, args.job)
+    hands_on = os.environ.get("REINS_HANDS_ON") == "1"
 
     if args.action == "init":
         if sp.is_file():
             print(f"job-state: already initialized for {args.job}; use reset with REINS_HANDS_ON=1", file=sys.stderr)
             sys.exit(1)
-        data = new_state(args.job, args.max_rounds, args.max_seconds, args.max_tokens)
+        lock_caps = load_lock_caps(main_dir, args.job)
+        if lock_caps is None and not hands_on:
+            print(f"job-state init refused: lock missing for '{args.job}' (human must lock plan first).", file=sys.stderr)
+            sys.exit(1)
+        if any(v is not None for v in (args.max_rounds, args.max_seconds, args.max_tokens)) and not hands_on:
+            print("job-state init refused: custom --max-* caps require human approval (REINS_HANDS_ON=1).", file=sys.stderr)
+            sys.exit(1)
+        caps = dict(lock_caps or DEFAULT_CAPS)
+        if args.max_rounds is not None:
+            caps["max_rounds"] = args.max_rounds
+        if args.max_seconds is not None:
+            caps["max_seconds"] = args.max_seconds
+        if args.max_tokens is not None:
+            caps["max_tokens"] = args.max_tokens
+        data = new_state(args.job, caps)
         save_state(sp, data)
         print(json.dumps(data))
     elif args.action == "reset":
-        if os.environ.get("REINS_HANDS_ON") != "1":
+        if not hands_on:
             print("job-state reset refused: resetting caps requires human approval (REINS_HANDS_ON=1).", file=sys.stderr)
             sys.exit(1)
-        data = new_state(args.job, args.max_rounds, args.max_seconds, args.max_tokens)
+        caps = dict(load_lock_caps(main_dir, args.job) or DEFAULT_CAPS)
+        if args.max_rounds is not None:
+            caps["max_rounds"] = args.max_rounds
+        if args.max_seconds is not None:
+            caps["max_seconds"] = args.max_seconds
+        if args.max_tokens is not None:
+            caps["max_tokens"] = args.max_tokens
+        data = new_state(args.job, caps)
         save_state(sp, data)
         print(json.dumps(data))
     elif args.action == "round":
         data = load_state(sp)
+        if data.get("status") != "active":
+            print(f"job-state round refused: job '{args.job}' status is '{data.get('status')}', not active.", file=sys.stderr)
+            sys.exit(1)
         data["rounds"] = int(data.get("rounds", 0)) + 1
         data["tokens"] = int(data.get("tokens", 0)) + max(0, args.tokens)
         data["updated_at"] = datetime.now(timezone.utc).isoformat()
@@ -155,6 +177,9 @@ def main():
         print(json.dumps(data))
     elif args.action == "restart":
         data = load_state(sp)
+        if data.get("status") != "active":
+            print(f"job-state restart refused: job '{args.job}' status is '{data.get('status')}', not active.", file=sys.stderr)
+            sys.exit(1)
         data["restarts"] = int(data.get("restarts", 0)) + 1
         data["rounds"] = int(data.get("rounds", 0)) + 1
         data["updated_at"] = datetime.now(timezone.utc).isoformat()

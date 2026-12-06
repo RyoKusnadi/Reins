@@ -8,6 +8,13 @@ import sys
 from pathlib import Path
 
 
+def load_baseline(path: Path) -> tuple[int, list[str]]:
+    if not path.is_file():
+        raise FileNotFoundError(f"missing baseline pin at {path}")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return int(data["min_score"]), list(data["cases"])
+
+
 def main():
     parser = argparse.ArgumentParser(description="Run Reins harness regression suite.")
     parser.add_argument("--root", help="Workshop root to evaluate (defaults to repo root)")
@@ -17,19 +24,24 @@ def main():
     here = Path(__file__).resolve().parent
     default_root = here.parent.parent
     root = Path(os.path.realpath(args.root)) if args.root else default_root
-    baseline_file = root / "checks" / "harness" / "baseline.json"
 
-    if not baseline_file.is_file():
-        print(f"harness: missing baseline pin at {baseline_file}; fail closed.", file=sys.stderr)
-        sys.exit(2)
     try:
-        baseline = json.loads(baseline_file.read_text(encoding="utf-8"))
-        min_score = int(baseline["min_score"])
-        cases = list(baseline["cases"])
-    except (OSError, json.JSONDecodeError, KeyError, ValueError) as err:
-        print(f"harness: invalid baseline.json ({err}); fail closed.", file=sys.stderr)
+        auth_min, auth_cases = load_baseline(here / "baseline.json")
+        root_min, root_cases = load_baseline(root / "checks" / "harness" / "baseline.json")
+    except (OSError, json.JSONDecodeError, KeyError, ValueError, FileNotFoundError) as err:
+        print(f"harness: {err}; fail closed.", file=sys.stderr)
         sys.exit(2)
 
+    if root_min < auth_min or not set(auth_cases).issubset(set(root_cases)):
+        print(
+            f"harness: baseline tampered/lowered in {root} (got {root_min}/{len(root_cases)}, expected >= {auth_min}/{len(auth_cases)}). "
+            "Undo baseline changes.",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
+    cases = auth_cases
+    min_score = max(auth_min, root_min)
     cases_dir = root / "checks" / "harness" / "cases"
     passed = 0
     failed = []

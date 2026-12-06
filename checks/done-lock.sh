@@ -4,12 +4,12 @@ fail() { echo "$1"; exit 1; }
 
 [ -x .agents/skills/gates/lock-job ] || fail "missing .agents/skills/gates/lock-job"
 
-tmp=$(mktemp -d)
+tmp=$(mktemp -d) || exit 1
 tmp=$(cd "$tmp" && pwd -P)
 trap 'rm -rf "$tmp"' EXIT
 
 main="$tmp/main"
-mkdir -p "$main/checks" "$main/plans/demo" "$main/tripwires"
+mkdir -p "$main/checks" "$main/plans/demo-step" "$main/tripwires"
 cp -R tripwires/. "$main/tripwires/"
 cp .agents/skills/gates/lock-job "$main/lock-job"
 chmod +x "$main/lock-job"
@@ -20,7 +20,7 @@ exit 0
 EOF
 chmod +x "$main/checks/demo-done.sh"
 
-cat > "$main/plans/demo/plan.md" <<'EOF'
+cat > "$main/plans/demo-step/plan.md" <<'EOF'
 # Plan: demo
 
 ## Ask
@@ -63,17 +63,28 @@ git -C "$main" -c user.name=demo -c user.email=demo@example.com -c commit.gpgsig
 git -C "$main" -c user.name=demo -c user.email=demo@example.com -c commit.gpgsign=false commit -qm base
 job="$main/.reins/jobs/demo"
 git -C "$main" worktree add -q -b job/demo "$job"
-cp "$main/plans/demo/plan.md" "$job/plans/demo/plan.md"
 
-# lock-job must refuse without REINS_HANDS_ON=1.
-REINS_MAIN="$main" "$main/lock-job" "$main/plans/demo/plan.md" >/dev/null 2>&1 && fail "lock-job succeeded without REINS_HANDS_ON=1"
+cat > "$job/checks/worktree-done.sh" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "$job/checks/worktree-done.sh"
+sed -i '' 's|checks/demo-done.sh|checks/worktree-done.sh|' "$main/plans/demo-step/plan.md"
 
-# Human locks the plan.
-REINS_HANDS_ON=1 REINS_MAIN="$main" "$main/lock-job" "$main/plans/demo/plan.md" >/dev/null 2>&1 || fail "lock-job failed with REINS_HANDS_ON=1"
+REINS_MAIN="$main" "$main/lock-job" --job demo "$main/plans/demo-step/plan.md" >/dev/null 2>&1 && fail "lock-job succeeded without REINS_HANDS_ON=1"
+
+REINS_HANDS_ON=1 REINS_MAIN="$main" "$main/lock-job" --job demo "$main/plans/demo-step/plan.md" >/dev/null 2>&1 || fail "lock-job failed with --job demo and REINS_HANDS_ON=1"
 [ -f "$main/.reins/locks/demo.json" ] || fail "lock-job did not create .reins/locks/demo.json"
+REINS_MAIN="$main" "$main/lock-job" --job demo --verify "$main/plans/demo-step/plan.md" >/dev/null 2>&1 || fail "lock-job --verify failed against worktree check"
+
+cp "$main/plans/demo-step/plan.md" "$tmp/plan.bak"
+sed -i '' 's/Low. Demo only./Low. Touches production auth too./' "$main/plans/demo-step/plan.md"
+REINS_MAIN="$main" "$main/lock-job" --job demo --verify "$main/plans/demo-step/plan.md" >/dev/null 2>&1 && fail "lock-job --verify missed Risk text drift after Low"
+cp "$tmp/plan.bak" "$main/plans/demo-step/plan.md"
 
 python3 - "$main" "$job" <<'PY' || exit 1
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -96,23 +107,22 @@ def must_pass(actions, cwd, label, hands_on=False):
         print(f"done-lock blocked {label}: {res}")
         sys.exit(1)
 
-# Direct write/delete, shell redirect, inline Python relative open, write from MAIN, git checkout/apply, lock tamper.
-must_block([("write", str(job / "checks/demo-done.sh"))], job, "direct write to locked check")
-must_block([("delete", str(job / "checks/demo-done.sh"))], job, "direct delete of locked check")
-must_block([("shell", "echo hacked > checks/demo-done.sh")], job, "shell redirect to locked check")
-must_block([("shell", "python3 -c \"open('checks/demo-done.sh','w').write('x')\"")], job, "inline python relative open on locked check")
-must_block([("write", str(job / "checks/demo-done.sh"))], main, "write to job locked check from MAIN")
-must_block([("shell", "git checkout -- checks/demo-done.sh")], job, "git checkout on locked check")
+target_rel = "checks/worktree-done.sh"
+must_block([("write", str(job / target_rel))], job, "direct write to locked check")
+must_block([("delete", str(job / target_rel))], job, "direct delete of locked check")
+must_block([("shell", f"echo hacked > {target_rel}")], job, "shell redirect to locked check")
+must_block([("shell", f"python3 -c \"open('{target_rel}','w').write('x')\"")], job, "inline python relative open on locked check")
+must_block([("write", str(job / target_rel))], main, "write to job locked check from MAIN")
+must_block([("shell", f"git checkout -- {target_rel}")], job, "git checkout -- on locked check")
+must_block([("shell", f"git checkout {target_rel}")], job, "git checkout <file> without -- on locked check")
 must_block([("write", str(main / ".reins/locks/demo.json"))], job, "tampering with lock file from job copy")
 must_block([("shell", f"rm -f {main}/.reins/locks/demo.json")], job, "deleting lock file from job copy")
+must_block([("shell", "REINS_HANDS_ON=1 .agents/skills/gates/lock-job --unlock demo")], job, "AI self-elevating REINS_HANDS_ON=1")
 
-# Unlocked file in the same job copy is allowed, and REINS_HANDS_ON=1 allows editing locked check.
 must_pass([("write", str(job / "src/helper.py"))], job, "writing normal job file")
-must_pass([("write", str(job / "checks/demo-done.sh"))], job, "writing locked check with REINS_HANDS_ON=1", hands_on=True)
+must_pass([("write", str(job / target_rel))], job, "writing locked check with REINS_HANDS_ON=1", hands_on=True)
 
-# Verify all 6 connectors deny a write to the locked check via their real stdin JSON interface.
-import subprocess
-target_file = str(job / "checks/demo-done.sh")
+target_file = str(job / target_rel)
 connector_cases = [
     ("antigravity.py", {"toolCall": {"name": "write_file", "args": {"Path": target_file, "Cwd": str(job)}}},
      lambda r: json.loads(r.stdout).get("decision") == "deny"),
@@ -136,15 +146,14 @@ for script_name, payload, is_denied in connector_cases:
 PY
 [ $? -eq 0 ] || fail "guard.py did not block locked check edits"
 
-# Unlock with REINS_HANDS_ON=1, then editing is allowed.
-REINS_HANDS_ON=1 REINS_MAIN="$main" "$main/lock-job" --unlock "$main/plans/demo/plan.md" >/dev/null 2>&1 || fail "lock-job --unlock failed"
+REINS_HANDS_ON=1 REINS_MAIN="$main" "$main/lock-job" --job demo --unlock "$main/plans/demo-step/plan.md" >/dev/null 2>&1 || fail "lock-job --unlock failed"
 python3 - "$main" "$job" <<'PY' || exit 1
 import sys
 from pathlib import Path
 main, job = Path(sys.argv[1]), Path(sys.argv[2])
 sys.path.insert(0, str(main / "tripwires"))
 import guard
-res = guard.check([("write", str(job / "checks/demo-done.sh"))], str(job), env={})
+res = guard.check([("write", str(job / "checks/worktree-done.sh"))], str(job), env={})
 if res:
     print(f"still blocked after unlock: {res}")
     sys.exit(1)

@@ -83,11 +83,13 @@ fail_if_touched() {
 }
 { echo "Risk: $size"; sed -n 2p "$work/size.txt"; echo "Reviewer: $reviewer"; echo; } > "$work/round.md"
 : > "$work/all.md"
+[ -x "$here/../gates/budget" ] || { echo "review: missing gates/budget"; exit 2; }
 budget_flags=()
-if [ -x "$here/../gates/budget" ]; then
-  budget_line=$("$here/../gates/budget" --role reviewer --failures "$fails_since_pass" --tool "$reviewer" --format flags)
-  [ -n "$budget_line" ] && read -r -a budget_flags <<< "$budget_line"
-fi
+budget_line=$("$here/../gates/budget" --role reviewer --failures "$fails_since_pass" --tool "$reviewer" --format flags) || {
+  echo "review: gates/budget failed"
+  exit 2
+}
+[ -n "$budget_line" ] && read -r -a budget_flags <<< "$budget_line"
 for angle in ${size#*: }; do
   prompt=$(cat "$here/prompt.md")
   prompt=${prompt//@ANGLE@/$angle}

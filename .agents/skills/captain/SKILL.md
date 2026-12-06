@@ -38,7 +38,7 @@ After 3 rounds of "change something", cut the job smaller and plan the smaller j
 
 ## 5. After the yes
 
-- Lock the plan (`REINS_HANDS_ON=1 .agents/skills/gates/lock-job plans/<job>/plan.md`) and initialize state (`.agents/skills/gates/job-state init <job>`). Locked "done" checks cannot be edited without a new human yes.
+- Ask the human to lock the approved plan (`.agents/skills/gates/lock-job --job <job> plans/<job>/plan.md`), then initialize state (`.agents/skills/gates/job-state init <job>`). Locked "done" checks cannot be edited without a new human yes.
 - Make the job copy: `git worktree add .reins/jobs/<job> -b job/<job>`. Run isolated apps via `.agents/skills/gates/job-env` and use `.agents/skills/gates/budget` for role effort tiers.
 - Build one step at a time. Before pausing or at 40–60% context, save and write `plans/<job>/progress.md` using `.agents/skills/memory/handoff`. Small plan notes go in `progress.md`; changing `## Done`, `## Rules that always hold`, or `## Risk` needs a new human yes.
 - Check stop signs and caps (`.agents/skills/gates/stop-check <job>`). When `checks/run` passes, run `.agents/skills/gates/comment-sweep`, then a different AI reviews against the plan (`reviews/<job>.md`).

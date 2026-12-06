@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""handoff: write and validate plans/<job>/progress.md for clean fresh-session resume."""
+"""handoff: write, status-update, and validate plans/<job>/progress.md for clean fresh-session resume."""
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -35,31 +36,47 @@ def parse_sections(text: str) -> dict[str, str]:
     return {k: "\n".join(v).strip() for k, v in found.items()}
 
 
+def resolve_plan_path(main_dir: Path, job: str, plan_arg: str | None) -> Path:
+    if plan_arg:
+        return Path(plan_arg)
+    lock_file = main_dir / ".reins" / "locks" / f"{job}.json"
+    if lock_file.is_file():
+        import json
+        try:
+            lp = json.loads(lock_file.read_text(encoding="utf-8")).get("plan_path")
+            if lp:
+                return Path(lp)
+        except (OSError, json.JSONDecodeError):
+            pass
+    return main_dir / "plans" / job / "plan.md"
+
+
 def verify_plan_lock(main_dir: Path, job: str, plan_path: Path) -> str | None:
     lock_file = main_dir / ".reins" / "locks" / f"{job}.json"
-    if not lock_file.is_file() or not plan_path.is_file():
-        return None
+    if not lock_file.is_file():
+        return f"lock missing for job '{job}'"
+    if not plan_path.is_file():
+        return f"plan missing at {plan_path}"
     lock_job = Path(__file__).resolve().parent.parent / "gates" / "lock-job"
-    if not lock_job.is_file():
-        return None
     env = os.environ.copy()
     env["REINS_MAIN"] = str(main_dir)
-    res = subprocess.run([str(lock_job), "--verify", str(plan_path)], env=env, capture_output=True, text=True)
+    res = subprocess.run([str(lock_job), "--job", job, "--verify", str(plan_path)], env=env, capture_output=True, text=True)
     if res.returncode != 0:
         return res.stdout.strip() or "plan drifted from lock; changing Done, Rules that always hold, or Risk needs a new human yes"
     return None
 
 
 def cmd_write(main_dir: Path, args: argparse.Namespace) -> int:
-    plan_path = Path(args.plan) if args.plan else (main_dir / "plans" / args.job / "plan.md")
-    if not args.allow_drift:
-        drift = verify_plan_lock(main_dir, args.job, plan_path)
-        if drift:
-            print(f"handoff blocked: {drift}", file=sys.stderr)
-            return 1
+    plan_path = resolve_plan_path(main_dir, args.job, args.plan)
+    drift = verify_plan_lock(main_dir, args.job, plan_path)
+    if drift:
+        print(f"handoff blocked: {drift}", file=sys.stderr)
+        return 1
 
     prog = main_dir / "plans" / args.job / "progress.md"
     prog.parent.mkdir(parents=True, exist_ok=True)
+    if prog.is_file():
+        shutil.copy2(prog, prog.with_suffix(".md.bak"))
     ts = datetime.now(timezone.utc).isoformat()
     content = (
         f"# Progress: {args.job}\n\n"
@@ -75,6 +92,43 @@ def cmd_write(main_dir: Path, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_update_status(main_dir: Path, args: argparse.Namespace) -> int:
+    prog = main_dir / "plans" / args.job / "progress.md"
+    prog.parent.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now(timezone.utc).isoformat()
+    if not prog.is_file():
+        content = (
+            f"# Progress: {args.job}\n\n"
+            f"Updated: {ts}\n\n"
+            f"## Status\n\n{args.status}: {args.reason}\n\n"
+            f"## Completed\n\n- [ ] (none recorded yet)\n\n"
+            f"## Next step\n\nHuman review needed: {args.reason}\n\n"
+            f"## Plan notes\n\n- {ts}: {args.status} — {args.reason}\n\n"
+            f"## Resume command\n\n```bash\n.agents/skills/gates/job-state status {args.job}\n```\n"
+        )
+        prog.write_text(content, encoding="utf-8")
+        print(f"handoff created status note in {prog}")
+        return 0
+
+    shutil.copy2(prog, prog.with_suffix(".md.bak"))
+    sec = parse_sections(prog.read_text(encoding="utf-8"))
+    notes = sec.get("Plan notes", "")
+    new_note = f"- {ts}: {args.status} — {args.reason}"
+    notes = (notes + "\n" + new_note).strip() if notes and notes != "No plan changes." else new_note
+    content = (
+        f"# Progress: {args.job}\n\n"
+        f"Updated: {ts}\n\n"
+        f"## Status\n\n{args.status}: {args.reason}\n\n"
+        f"## Completed\n\n{sec.get('Completed', '- [ ] (see progress)')}\n\n"
+        f"## Next step\n\n{sec.get('Next step', 'Human review needed')}\n\n"
+        f"## Plan notes\n\n{notes}\n\n"
+        f"## Resume command\n\n{sec.get('Resume command', '')}\n"
+    )
+    prog.write_text(content, encoding="utf-8")
+    print(f"handoff updated status in {prog}")
+    return 0
+
+
 def cmd_check(main_dir: Path, args: argparse.Namespace) -> int:
     prog = main_dir / "plans" / args.job / "progress.md"
     if not prog.is_file():
@@ -85,7 +139,7 @@ def cmd_check(main_dir: Path, args: argparse.Namespace) -> int:
     if missing:
         print(f"handoff check failed: missing/empty section(s): {', '.join(missing)}", file=sys.stderr)
         return 1
-    plan_path = Path(args.plan) if args.plan else (main_dir / "plans" / args.job / "plan.md")
+    plan_path = resolve_plan_path(main_dir, args.job, args.plan)
     drift = verify_plan_lock(main_dir, args.job, plan_path)
     if drift:
         print(f"handoff check failed: {drift}", file=sys.stderr)
@@ -106,7 +160,11 @@ def main():
     p_w.add_argument("--resume-cmd", required=True)
     p_w.add_argument("--notes", default="")
     p_w.add_argument("--plan")
-    p_w.add_argument("--allow-drift", action="store_true")
+
+    p_u = sub.add_parser("update-status")
+    p_u.add_argument("--job", required=True)
+    p_u.add_argument("--status", required=True)
+    p_u.add_argument("--reason", required=True)
 
     p_c = sub.add_parser("check")
     p_c.add_argument("--job", required=True)
@@ -116,6 +174,8 @@ def main():
     main_dir = resolve_main()
     if args.action == "write":
         sys.exit(cmd_write(main_dir, args))
+    if args.action == "update-status":
+        sys.exit(cmd_update_status(main_dir, args))
     sys.exit(cmd_check(main_dir, args))
 
 

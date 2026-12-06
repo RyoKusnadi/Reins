@@ -11,7 +11,6 @@ tmp=$(mktemp -d) || exit 1
 tmp=$(cd "$tmp" && pwd -P)
 trap 'rm -rf "$tmp"' EXIT
 
-# Test 1: Python file with keep-list comments + disallowed comments + lint suppressions + URLs.
 cat > "$tmp/sample.py" <<'EOF'
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
@@ -45,7 +44,6 @@ grep -q 'https://example.com/a#frag' "$tmp/sample.py" || fail "URL inside string
 grep -q 'x = len(items)' "$tmp/sample.py" || fail "same-line code was deleted when stripping inline # noqa"
 grep -qE 'workaround|do not remove|noqa|type: ignore' "$tmp/sample.py" && fail "disallowed comments survived --apply"
 
-# Test 2: JS regex literals, block comment splicing, workaround JSDoc rejection, Rust lifetimes/inline allow, CSS url().
 cat > "$tmp/app.js" <<'EOF'
 /** Public API: adds two numbers. */
 function add(a, b) {
@@ -90,7 +88,6 @@ grep -q '/// Public API doc' "$tmp/lib.rs" || fail "Rust doc comment removed"
 grep -q 'fn helper()' "$tmp/lib.rs" || fail "Rust fn helper deleted when stripping inline #[allow]"
 grep -qE 'allow\(dead_code\)|plain note' "$tmp/lib.rs" && fail "Rust lint suppression or plain comment survived"
 
-# Test 3: Bash heredocs, embedded shebangs, multi-line strings, and shellcheck disable.
 cat > "$tmp/run.sh" <<'EOF'
 #!/usr/bin/env bash
 # shellcheck disable=SC2086
@@ -110,7 +107,6 @@ grep -q '# inside heredoc stays untouched' "$tmp/run.sh" || fail "heredoc conten
 grep -q '# inside multiline string stays untouched' "$tmp/run.sh" || fail "multiline string content was corrupted"
 grep -q 'shellcheck disable' "$tmp/run.sh" && fail "shellcheck disable survived"
 
-# Test 4: Integration with reviewer/free-checks on a diff.
 . checks/helpers/review-demo.sh
 d=$tmp/repo
 make_demo "$d"

@@ -4,7 +4,7 @@ fail() { echo "$1"; exit 1; }
 
 [ -x .agents/skills/gates/lock-job ] || fail "missing .agents/skills/gates/lock-job"
 
-tmp=$(mktemp -d)
+tmp=$(mktemp -d) || exit 1
 tmp=$(cd "$tmp" && pwd -P)
 trap 'rm -rf "$tmp"' EXIT
 
@@ -20,7 +20,6 @@ exit 0
 EOF
 chmod +x "$main/checks/demo-done.sh"
 
-# Negated prose in Needs your yes must NOT unlock add-ons or merge-main.
 cat > "$main/plans/demo/plan.md" <<'EOF'
 # Plan: demo
 
@@ -122,7 +121,6 @@ for label, actions in [
 PY
 [ $? -eq 0 ] || fail "always-ask failed enforcement or false-positive check"
 
-# Explicit [allow: add-ons] unlocks add-ons for that job while keeping auth blocked.
 cat >> "$main/plans/demo/plan.md" <<'EOF'
 - [allow: add-ons] Add requests dependency.
 EOF

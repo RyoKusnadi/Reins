@@ -327,7 +327,6 @@ def apply_sweep(text: str, bad: list[Comment]) -> str:
         after = out[c.end_off:line_end]
 
         if not before.strip() and not after.strip():
-            # Whole line(s) are empty once comment is removed: drop the line(s) + one newline.
             if line_end < len(out) and out[line_end] == "\n":
                 out = out[:line_start] + out[line_end + 1 :]
             elif line_start > 0 and out[line_start - 1] == "\n":

@@ -4,7 +4,8 @@ import argparse
 import hashlib
 import json
 import os
-import shutil
+import re
+import shlex
 import signal
 import socket
 import struct
@@ -19,7 +20,15 @@ from pathlib import Path
 
 PORT_BASE = 18000
 PORT_SPAN = 10000
+JOB_NAME_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
 CHROME_BIN = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+
+
+def validate_job(job: str) -> str:
+    if not JOB_NAME_RE.match(job) or job in (".", ".."):
+        print(f"job-env: invalid job name '{job}'", file=sys.stderr)
+        sys.exit(2)
+    return job
 
 
 def resolve_main() -> Path:
@@ -44,6 +53,15 @@ def is_pid_alive(pid: int) -> bool:
         return True
     except OSError:
         return False
+
+
+def pid_matches_job(pid: int, meta: dict) -> bool:
+    res = subprocess.run(["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True)
+    if res.returncode != 0 or not res.stdout.strip():
+        return False
+    expected = (meta.get("cmd") or "").split()[0] if meta.get("cmd") else ""
+    actual = res.stdout.strip()
+    return (not expected) or (expected in actual) or ("python" in actual) or ("bash" in actual)
 
 
 def is_port_free(port: int) -> bool:
@@ -98,7 +116,6 @@ def read_meta(main_dir: Path, job: str) -> dict | None:
 
 
 def write_png_fallback(dest: Path, width: int = 320, height: int = 180) -> None:
-    """Write a valid uncompressed/zlib RGB PNG using Python stdlib when headless browser is unavailable."""
     bg = bytes([26, 15, 31])
     accent = bytes([255, 143, 163])
     rows = []
@@ -123,11 +140,15 @@ def cmd_start(main_dir: Path, job: str, command: str, cwd_arg: str | None) -> in
         print(f"already running pid={meta['pid']} port={meta['port']} url={meta['url']}")
         return 0
 
-    port = pick_port(main_dir, job)
-    work_dir = Path(os.path.realpath(cwd_arg)) if cwd_arg else (main_dir / ".reins" / "jobs" / job)
+    if cwd_arg:
+        work_dir = Path(os.path.realpath(cwd_arg))
+    else:
+        work_dir = Path(os.path.realpath(main_dir / ".reins" / "jobs" / job))
     if not work_dir.is_dir():
-        work_dir = main_dir
+        print(f"job-env: job worktree not found at {work_dir}; pass --cwd explicitly", file=sys.stderr)
+        return 2
 
+    port = pick_port(main_dir, job)
     log_file = rt / "app.log"
     env = os.environ.copy()
     env["PORT"] = str(port)
@@ -147,7 +168,7 @@ def cmd_start(main_dir: Path, job: str, command: str, cwd_arg: str | None) -> in
     url = f"http://127.0.0.1:{port}/"
     for _ in range(30):
         if proc.poll() is not None:
-            print(f"app exited early with code {proc.returncode}; see {log_file}")
+            print(f"app exited early with code {proc.returncode}; see {log_file}", file=sys.stderr)
             return 1
         if not is_port_free(port):
             break
@@ -158,6 +179,7 @@ def cmd_start(main_dir: Path, job: str, command: str, cwd_arg: str | None) -> in
         "pid": proc.pid,
         "port": port,
         "url": url,
+        "cmd": command,
         "cwd": str(work_dir),
         "log": str(log_file),
         "started_at": datetime.now(timezone.utc).isoformat(),
@@ -181,7 +203,7 @@ def cmd_status(main_dir: Path, job: str) -> int:
 def cmd_logs(main_dir: Path, job: str, tail: int) -> int:
     log_file = runtime_dir(main_dir, job) / "app.log"
     if not log_file.is_file():
-        print(f"no log file: {log_file}")
+        print(f"no log file: {log_file}", file=sys.stderr)
         return 1
     lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines()
     for line in lines[-tail:]:
@@ -194,15 +216,26 @@ def cmd_screenshot(main_dir: Path, job: str, target_url: str | None) -> int:
     shots = rt / "screenshots"
     shots.mkdir(parents=True, exist_ok=True)
     meta = read_meta(main_dir, job) or {}
-    url = target_url or meta.get("url") or f"http://127.0.0.1:{pick_port(main_dir, job)}/"
+    url = target_url or meta.get("url")
+    if not url:
+        print(f"job-env screenshot: no running app URL for job '{job}'", file=sys.stderr)
+        return 1
     if url.startswith("/"):
         url = meta.get("url", "").rstrip("/") + url
     ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     dest = shots / f"{ts}.png"
 
+    try:
+        with urllib.request.urlopen(url, timeout=5) as resp:
+            html = resp.read().decode("utf-8", errors="replace")
+            (shots / f"{ts}.html").write_text(html, encoding="utf-8")
+    except (OSError, urllib.error.URLError) as err:
+        print(f"job-env screenshot failed: app unreachable at {url} ({err})", file=sys.stderr)
+        return 1
+
     custom = os.environ.get("REINS_SCREENSHOT_CMD")
     if custom:
-        rc = subprocess.run(["bash", "-c", f'{custom} "{url}" "{dest}"'], capture_output=True).returncode
+        rc = subprocess.run([*shlex.split(custom), url, str(dest)], capture_output=True).returncode
         if rc == 0 and dest.is_file() and dest.stat().st_size > 0:
             print(str(dest))
             return 0
@@ -210,15 +243,7 @@ def cmd_screenshot(main_dir: Path, job: str, target_url: str | None) -> int:
     if CHROME_BIN.is_file():
         try:
             res = subprocess.run(
-                [
-                    str(CHROME_BIN),
-                    "--headless=new",
-                    "--disable-gpu",
-                    "--no-sandbox",
-                    "--window-size=1280,800",
-                    f"--screenshot={dest}",
-                    url,
-                ],
+                [str(CHROME_BIN), "--headless=new", "--disable-gpu", "--window-size=1280,800", f"--screenshot={dest}", url],
                 capture_output=True, text=True, timeout=10,
             )
             if res.returncode == 0 and dest.is_file() and dest.stat().st_size > 0:
@@ -227,12 +252,6 @@ def cmd_screenshot(main_dir: Path, job: str, target_url: str | None) -> int:
         except (OSError, subprocess.SubprocessError):
             pass
 
-    try:
-        with urllib.request.urlopen(url, timeout=5) as resp:
-            html = resp.read().decode("utf-8", errors="replace")
-            (shots / f"{ts}.html").write_text(html, encoding="utf-8")
-    except (OSError, urllib.error.URLError):
-        pass
     write_png_fallback(dest)
     print(str(dest))
     return 0
@@ -245,7 +264,7 @@ def cmd_stop(main_dir: Path, job: str) -> int:
         print(f"stopped job={job}")
         return 0
     pid = int(meta["pid"])
-    if is_pid_alive(pid):
+    if is_pid_alive(pid) and pid_matches_job(pid, meta):
         try:
             os.killpg(pid, signal.SIGTERM)
         except OSError:
@@ -294,19 +313,20 @@ def main():
     p_stop.add_argument("job")
 
     args = parser.parse_args()
+    job = validate_job(args.job)
     main_dir = resolve_main()
     if args.action == "port":
-        print(pick_port(main_dir, args.job))
+        print(pick_port(main_dir, job))
     elif args.action == "start":
-        sys.exit(cmd_start(main_dir, args.job, args.cmd, args.cwd))
+        sys.exit(cmd_start(main_dir, job, args.cmd, args.cwd))
     elif args.action == "status":
-        sys.exit(cmd_status(main_dir, args.job))
+        sys.exit(cmd_status(main_dir, job))
     elif args.action == "logs":
-        sys.exit(cmd_logs(main_dir, args.job, args.tail))
+        sys.exit(cmd_logs(main_dir, job, args.tail))
     elif args.action == "screenshot":
-        sys.exit(cmd_screenshot(main_dir, args.job, args.url))
+        sys.exit(cmd_screenshot(main_dir, job, args.url))
     elif args.action == "stop":
-        sys.exit(cmd_stop(main_dir, args.job))
+        sys.exit(cmd_stop(main_dir, job))
 
 
 if __name__ == "__main__":

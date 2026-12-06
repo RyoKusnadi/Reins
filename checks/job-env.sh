@@ -5,7 +5,7 @@ fail() { echo "$1"; exit 1; }
 gate=.agents/skills/gates/job-env
 [ -x "$gate" ] || fail "missing $gate"
 
-tmp=$(mktemp -d)
+tmp=$(mktemp -d) || exit 1
 tmp=$(cd "$tmp" && pwd -P)
 trap 'rm -rf "$tmp"' EXIT
 

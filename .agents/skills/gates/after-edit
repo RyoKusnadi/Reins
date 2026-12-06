@@ -26,7 +26,7 @@ def resolve_repo(target: Path) -> tuple[Path, Path]:
     return root, main
 
 
-def run_cmd(cmd: list[str], cwd: Path, timeout: int = 120) -> tuple[int, str]:
+def run_cmd(cmd: list[str], cwd: Path, timeout: int = 20) -> tuple[int, str]:
     try:
         res = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, timeout=timeout)
         return res.returncode, (res.stdout + "\n" + res.stderr).strip()
@@ -76,20 +76,20 @@ def check_format(path: Path) -> tuple[str, str, str] | None:
 
 def check_targeted(path: Path, rel: str, root: Path) -> tuple[str, str, str] | None:
     if rel.startswith("checks/") and path.suffix == ".sh" and "/harness/" not in rel and "/helpers/" not in rel:
-        rc, out = run_cmd(["bash", str(path)], root, 120)
+        rc, out = run_cmd(["bash", str(path)], root, 20)
         if rc != 0:
             return (f"check failed ({rel})", out, f"Fix the failing assertions in {rel} or the code it tests.")
     else:
         candidate = root / "checks" / f"{path.stem}.sh"
         if candidate.is_file():
-            rc, out = run_cmd(["bash", str(candidate)], root, 120)
+            rc, out = run_cmd(["bash", str(candidate)], root, 20)
             if rc != 0:
                 return (f"targeted check failed (checks/{path.stem}.sh)", out, f"Fix the code to satisfy checks/{path.stem}.sh.")
 
     if rel == "AGENTS.md" or rel.startswith(".agents/skills/") or rel == "memory/lessons.md":
         harness = root / "checks" / "harness" / "run"
         if harness.is_file() and os.access(harness, os.X_OK):
-            rc, out = run_cmd([str(harness), "--root", str(root)], root, 120)
+            rc, out = run_cmd([str(harness), "--root", str(root)], root, 20)
             if rc != 0:
                 return ("harness regression", out, "Undo or fix the rule/skill/lesson change that lowered the harness score.")
 
@@ -98,7 +98,7 @@ def check_targeted(path: Path, rel: str, root: Path) -> tuple[str, str, str] | N
         runner = root / ".agents" / "skills" / "formal-check" / "run"
         if tla.is_file() and runner.is_file() and os.access(runner, os.X_OK):
             with tempfile.TemporaryDirectory() as tmp:
-                rc, out = run_cmd([str(runner), str(tla), tmp], root, 120)
+                rc, out = run_cmd([str(runner), str(tla), tmp], root, 20)
                 if rc != 0:
                     return (f"TLA+ check failed ({tla.name})", out, f"Fix the TLA+ model/spec in {tla.name} and re-run formal-check.")
     return None

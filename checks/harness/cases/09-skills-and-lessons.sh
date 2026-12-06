@@ -7,7 +7,12 @@ for s in captain researcher reviewer formal-check gates memory; do
   grep -q "^name: $s" "$sk" || { echo "$sk missing name frontmatter"; exit 1; }
 done
 
-# Check lessons.md in $root if non-git test copy or present, else in git common-dir main.
+grep -q 'lock-job' "$root/.agents/skills/captain/SKILL.md" || { echo "captain/SKILL.md missing lock-job step"; exit 1; }
+grep -q 'Stop signs' "$root/.agents/skills/captain/SKILL.md" || { echo "captain/SKILL.md missing Stop signs"; exit 1; }
+grep -q 'stop-check' "$root/.agents/skills/gates/SKILL.md" || { echo "gates/SKILL.md missing stop-check"; exit 1; }
+grep -q 'comment-sweep' "$root/.agents/skills/gates/SKILL.md" || { echo "gates/SKILL.md missing comment-sweep"; exit 1; }
+grep -q 'record-lesson' "$root/.agents/skills/memory/SKILL.md" || { echo "memory/SKILL.md missing record-lesson"; exit 1; }
+
 lessons="$root/memory/lessons.md"
 if [ ! -f "$lessons" ] && git -C "$root" rev-parse --git-common-dir >/dev/null 2>&1; then
   main=$(dirname "$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)")

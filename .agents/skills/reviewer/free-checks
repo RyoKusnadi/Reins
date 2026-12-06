@@ -41,11 +41,10 @@ case $? in
     ;;
 esac
 
-if [ -x "$here/../gates/comment-sweep" ]; then
-  if ! "$here/../gates/comment-sweep" --check --diff "$base" "$head" --repo "$1" > "$work/comments.txt" 2>&1; then
-    tail -n 10 "$work/comments.txt"
-    echo "free checks: disallowed comments or lint suppressions in the change (run comment-sweep --apply)"
-    exit 1
-  fi
+[ -x "$here/../gates/comment-sweep" ] || { echo "free checks: missing gates/comment-sweep"; exit 2; }
+if ! "$here/../gates/comment-sweep" --check --diff "$base" "$head" --repo "$1" > "$work/comments.txt" 2>&1; then
+  tail -n 10 "$work/comments.txt"
+  echo "free checks: disallowed comments or lint suppressions in the change (run comment-sweep --apply)"
+  exit 1
 fi
 echo "free checks pass"

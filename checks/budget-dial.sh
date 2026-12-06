@@ -5,7 +5,6 @@ fail() { echo "$1"; exit 1; }
 budget=.agents/skills/gates/budget
 [ -x "$budget" ] || fail "missing $budget"
 
-# Reject unknown dial or role fail-closed.
 "$budget" --dial huge --role builder --failures 0 >/dev/null 2>&1
 [ $? -eq 2 ] || fail "budget accepted unknown dial"
 "$budget" --dial medium --role wizard --failures 0 >/dev/null 2>&1
@@ -55,7 +54,6 @@ assert "--model opus" in cl2
 PY
 [ $? -eq 0 ] || exit 1
 
-# Verify reviewer/review passes computed --effort flag to stand-in reviewer.
 . checks/helpers/review-demo.sh
 fake_reviewers
 cat > "$fakebin/agy" <<EOF

@@ -9,7 +9,9 @@ from pathlib import Path
 
 SECRET_RE = re.compile(
     r"(?:gh[pousr]_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}"
-    r"|-----BEGIN [A-Z ]+PRIVATE KEY-----|(?:api[_-]?key|secret|token|password)\s*[:=]\s*['\"]?[A-Za-z0-9_.-]{12,})",
+    r"|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[A-Za-z0-9._+/=-]{12,}"
+    r"|-----BEGIN [A-Z ]+PRIVATE KEY-----"
+    r"|['\"]?(?:api[_-]?key|secret|token|password)['\"]?\s*[:=]\s*['\"]?[A-Za-z0-9_+/=.-]{8,}['\"]?)",
     re.I,
 )
 
@@ -18,27 +20,35 @@ def redact(text: str) -> str:
     return SECRET_RE.sub("[REDACTED]", text)
 
 
+def extract_blocks(content) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, dict):
+                if isinstance(item.get("text"), str):
+                    parts.append(item["text"])
+                elif item.get("type") == "tool_result" and item.get("content"):
+                    parts.append(extract_blocks(item["content"]))
+            elif isinstance(item, str):
+                parts.append(item)
+        return " ".join(p for p in parts if p)
+    return ""
+
+
 def extract_text(event: dict) -> tuple[str, str, str]:
     ts = str(event.get("timestamp") or event.get("time") or "")
     role = str(event.get("role") or event.get("type") or "event")
     if isinstance(event.get("text"), str):
         return ts, role, event["text"]
-    if isinstance(event.get("content"), str):
-        return ts, role, event["content"]
+    if isinstance(event.get("content"), (str, list)):
+        return ts, role, extract_blocks(event["content"])
     msg = event.get("message")
     if isinstance(msg, dict):
-        content = msg.get("content")
-        if isinstance(content, str):
-            return ts, role, content
-        if isinstance(content, list):
-            parts = []
-            for item in content:
-                if isinstance(item, dict) and isinstance(item.get("text"), str):
-                    parts.append(item["text"])
-                elif isinstance(item, str):
-                    parts.append(item)
-            if parts:
-                return ts, role, " ".join(parts)
+        text = extract_blocks(msg.get("content"))
+        if text:
+            return ts, role, text
     if isinstance(event.get("summary"), str):
         return ts, role, event["summary"]
     return ts, role, ""
@@ -61,6 +71,12 @@ def main():
     parser.add_argument("--limit", type=int, default=8, help="Max matching lines to return")
     args = parser.parse_args()
 
+    try:
+        pat = re.compile(args.query, re.I)
+    except re.error as err:
+        print(f"ask-session: invalid query regex: {err}", file=sys.stderr)
+        sys.exit(2)
+
     targets: list[Path] = [Path(f) for f in args.file]
     for d in args.dir:
         dp = Path(d)
@@ -69,7 +85,6 @@ def main():
     if not targets:
         targets = default_files()
 
-    pat = re.compile(args.query, re.I)
     matches = []
     for path in targets:
         if not path.is_file():
@@ -87,10 +102,12 @@ def main():
                     if not isinstance(event, dict):
                         continue
                     ts, role, body = extract_text(event)
-                    if not body or not pat.search(body):
+                    if not body:
                         continue
-                    snippet = redact(" ".join(body.split()))[:220]
-                    matches.append(f"{path.name}:{line_no} [{ts or '-'} {role}] {snippet}")
+                    redacted = redact(" ".join(body.split()))
+                    if not pat.search(redacted):
+                        continue
+                    matches.append(f"{path.name}:{line_no} [{ts or '-'} {role}] {redacted[:220]}")
                     if len(matches) >= args.limit:
                         break
         except OSError:
