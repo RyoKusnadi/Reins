@@ -83,6 +83,11 @@ fail_if_touched() {
 }
 { echo "Risk: $size"; sed -n 2p "$work/size.txt"; echo "Reviewer: $reviewer"; echo; } > "$work/round.md"
 : > "$work/all.md"
+budget_flags=()
+if [ -x "$here/../gates/budget" ]; then
+  budget_line=$("$here/../gates/budget" --role reviewer --failures "$fails_since_pass" --tool "$reviewer" --format flags)
+  [ -n "$budget_line" ] && read -r -a budget_flags <<< "$budget_line"
+fi
 for angle in ${size#*: }; do
   prompt=$(cat "$here/prompt.md")
   prompt=${prompt//@ANGLE@/$angle}
@@ -91,9 +96,9 @@ for angle in ${size#*: }; do
   prompt=${prompt//@DIFF@/$work/change.diff}
   prompt=${prompt//@HANDOFF@/$handoff}
   case $reviewer in
-    agy) "$here/sandbox" reviewer "$main" agy --mode plan --settings "$read_only" \
+    agy) "$here/sandbox" reviewer "$main" agy "${budget_flags[@]}" --mode plan --settings "$read_only" \
            --add-dir "$work" --add-dir "$plan_dir" --print-timeout 600s -p "$prompt" ;;
-    claude) "$here/sandbox" reviewer "$main" claude -p --permission-mode plan \
+    claude) "$here/sandbox" reviewer "$main" claude "${budget_flags[@]}" -p --permission-mode plan \
               --add-dir "$work" --add-dir "$plan_dir" -- "$prompt" ;;
   esac > "$work/$angle.md" 2> "$work/$angle.err"
   status=$?

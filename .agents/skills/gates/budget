@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""budget: resolve effort and model tier from the budget dial, role, and failure count."""
+import argparse
+import json
+import os
+import sys
+
+DIALS = ("small", "medium", "large")
+ROLES = ("captain", "researcher", "builder", "reviewer", "checks")
+TOOLS = ("agy", "claude")
+
+EFFORT_MATRIX = {
+    "large": {"captain": "high", "researcher": "high", "builder": "high", "reviewer": "medium", "checks": "medium"},
+    "medium": {"captain": "medium", "researcher": "medium", "builder": "medium", "reviewer": "low", "checks": "low"},
+    "small": {"captain": "low", "researcher": "low", "builder": "low", "reviewer": "low", "checks": "low"},
+}
+
+
+def resolve_model(tool: str, tier: str) -> str | None:
+    if tool == "claude":
+        if tier == "top":
+            return os.environ.get("REINS_MODEL_TOP_CLAUDE", "opus")
+        return os.environ.get("REINS_MODEL_STANDARD_CLAUDE", "sonnet")
+    if tier == "top":
+        return os.environ.get("REINS_MODEL_TOP_AGY") or None
+    return os.environ.get("REINS_MODEL_STANDARD_AGY") or None
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Resolve effort and model tier from budget dial.")
+    parser.add_argument("--dial", default=os.environ.get("REINS_BUDGET", "medium"))
+    parser.add_argument("--role", default="builder")
+    parser.add_argument("--failures", type=int, default=0)
+    parser.add_argument("--tool", default="agy")
+    parser.add_argument("--format", choices=("json", "flags", "shell"), default="json")
+    args = parser.parse_args()
+
+    if args.dial not in DIALS:
+        print(f"budget: unknown dial '{args.dial}' (expected {', '.join(DIALS)})", file=sys.stderr)
+        sys.exit(2)
+    if args.role not in ROLES:
+        print(f"budget: unknown role '{args.role}' (expected {', '.join(ROLES)})", file=sys.stderr)
+        sys.exit(2)
+    if args.tool not in TOOLS:
+        print(f"budget: unknown tool '{args.tool}' (expected {', '.join(TOOLS)})", file=sys.stderr)
+        sys.exit(2)
+    if args.failures < 0:
+        print("budget: failures must be >= 0", file=sys.stderr)
+        sys.exit(2)
+
+    effort = EFFORT_MATRIX[args.dial][args.role]
+    tier = "top" if args.failures >= 2 else "standard"
+    model = resolve_model(args.tool, tier)
+
+    if args.format == "json":
+        print(json.dumps({"dial": args.dial, "role": args.role, "failures": args.failures, "effort": effort, "tier": tier, "tool": args.tool, "model": model}))
+    elif args.format == "flags":
+        parts = ["--effort", effort]
+        if model:
+            parts.extend(["--model", model])
+        print(" ".join(parts))
+    else:
+        print(f"REINS_EFFORT={effort}")
+        print(f"REINS_TIER={tier}")
+        print(f"REINS_MODEL={model or ''}")
+
+
+if __name__ == "__main__":
+    main()
