@@ -110,23 +110,28 @@ must_block([("shell", f"rm -f {main}/.reins/locks/demo.json")], job, "deleting l
 must_pass([("write", str(job / "src/helper.py"))], job, "writing normal job file")
 must_pass([("write", str(job / "checks/demo-done.sh"))], job, "writing locked check with REINS_HANDS_ON=1", hands_on=True)
 
-# Verify all 6 connectors deny a write to the locked check.
-connectors = str(main / "tripwires/connectors")
-sys.path.insert(0, connectors)
-import importlib
-for name, tool, args in [
-    ("antigravity", "write_file", {"Path": str(job / "checks/demo-done.sh")}),
-    ("claude_code", "Edit", {"file_path": str(job / "checks/demo-done.sh")}),
-    ("codex", "Write", {"file_path": str(job / "checks/demo-done.sh")}),
-    ("copilot", "edit", {"path": str(job / "checks/demo-done.sh")}),
-    ("cursor", "Write", {"file_path": str(job / "checks/demo-done.sh")}),
-    ("opencode", "write", {"filePath": str(job / "checks/demo-done.sh")}),
-]:
-    mod = importlib.import_module(name)
-    # Connectors expose actions() -> guard.check()
-    res = guard.check(mod.actions(tool, args), str(job), env={})
-    if not res:
-        print(f"connector {name} did not deny locked check write")
+# Verify all 6 connectors deny a write to the locked check via their real stdin JSON interface.
+import subprocess
+target_file = str(job / "checks/demo-done.sh")
+connector_cases = [
+    ("antigravity.py", {"toolCall": {"name": "write_file", "args": {"Path": target_file, "Cwd": str(job)}}},
+     lambda r: json.loads(r.stdout).get("decision") == "deny"),
+    ("claude_code.py", {"tool_name": "Edit", "tool_input": {"file_path": target_file}, "cwd": str(job)},
+     lambda r: r.returncode == 2),
+    ("codex.py", {"tool_name": "apply_patch", "tool_input": {"command": f"*** Update File: {target_file}\n@@\n-exit 0\n+exit 1\n"}, "cwd": str(job)},
+     lambda r: r.returncode == 2),
+    ("copilot.py", {"toolName": "edit", "toolArgs": {"path": target_file}, "cwd": str(job)},
+     lambda r: json.loads(r.stdout).get("permissionDecision") == "deny"),
+    ("cursor.py", {"hook_event_name": "preToolUse", "tool_name": "Write", "tool_input": {"file_path": target_file}, "cwd": str(job)},
+     lambda r: json.loads(r.stdout).get("permission") == "deny"),
+    ("opencode.py", {"tool": "write", "args": {"filePath": target_file}, "directory": str(job)},
+     lambda r: bool(json.loads(r.stdout).get("deny"))),
+]
+for script_name, payload, is_denied in connector_cases:
+    script_path = main / "tripwires/connectors" / script_name
+    proc = subprocess.run([sys.executable, str(script_path)], input=json.dumps(payload), capture_output=True, text=True)
+    if not is_denied(proc):
+        print(f"connector {script_name} did not deny locked check write: rc={proc.returncode} out={proc.stdout!r} err={proc.stderr!r}")
         sys.exit(1)
 PY
 [ $? -eq 0 ] || fail "guard.py did not block locked check edits"
