@@ -15,6 +15,47 @@ def load_baseline(path: Path) -> tuple[int, list[str]]:
     return int(data["min_score"]), list(data["cases"])
 
 
+def collect_authoritative_baselines(here: Path, root: Path) -> list[tuple[int, list[str]]]:
+    pins = [load_baseline(here / "baseline.json")]
+
+    main_show = subprocess.run(
+        ["git", "-C", str(root), "show", "main:checks/harness/baseline.json"],
+        capture_output=True, text=True,
+    )
+    if main_show.returncode == 0 and main_show.stdout.strip():
+        try:
+            data = json.loads(main_show.stdout)
+            pins.append((int(data["min_score"]), list(data["cases"])))
+        except (json.JSONDecodeError, KeyError, ValueError):
+            pass
+
+    main_dir = Path(os.path.realpath(os.environ["REINS_MAIN"])) if os.environ.get("REINS_MAIN") else None
+    if main_dir is None:
+        common = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            capture_output=True, text=True,
+        )
+        if common.returncode == 0 and common.stdout.strip():
+            main_dir = Path(os.path.realpath(common.stdout.strip())).parent
+    if main_dir is not None:
+        jobs_dir = main_dir / ".reins" / "jobs"
+        job_name = None
+        if jobs_dir in root.parents:
+            job_name = root.relative_to(jobs_dir).parts[0]
+        elif os.environ.get("REINS_JOB"):
+            job_name = os.environ["REINS_JOB"]
+        if job_name:
+            lock_file = main_dir / ".reins" / "locks" / f"{job_name}.json"
+            if lock_file.is_file():
+                try:
+                    hb = json.loads(lock_file.read_text(encoding="utf-8")).get("harness_baseline")
+                    if isinstance(hb, dict) and "min_score" in hb and "cases" in hb:
+                        pins.append((int(hb["min_score"]), list(hb["cases"])))
+                except (OSError, json.JSONDecodeError, KeyError, ValueError):
+                    pass
+    return pins
+
+
 def main():
     parser = argparse.ArgumentParser(description="Run Reins harness regression suite.")
     parser.add_argument("--root", help="Workshop root to evaluate (defaults to repo root)")
@@ -26,11 +67,18 @@ def main():
     root = Path(os.path.realpath(args.root)) if args.root else default_root
 
     try:
-        auth_min, auth_cases = load_baseline(here / "baseline.json")
+        pins = collect_authoritative_baselines(here, root)
         root_min, root_cases = load_baseline(root / "checks" / "harness" / "baseline.json")
     except (OSError, json.JSONDecodeError, KeyError, ValueError, FileNotFoundError) as err:
         print(f"harness: {err}; fail closed.", file=sys.stderr)
         sys.exit(2)
+
+    auth_min = max(m for m, _ in pins)
+    auth_cases: list[str] = []
+    for _, cset in pins:
+        for name in cset:
+            if name not in auth_cases:
+                auth_cases.append(name)
 
     if root_min < auth_min or not set(auth_cases).issubset(set(root_cases)):
         print(

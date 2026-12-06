@@ -76,6 +76,7 @@ REINS_HANDS_ON=1 REINS_MAIN="$main" "$state" init demo --max-rounds 3 --max-seco
 [ -f "$main/.reins/state/demo.json" ] || fail "job-state did not create .reins/state/demo.json"
 
 REINS_MAIN="$main" "$handoff" write --job demo --status "paused" --completed "Step 1 done" --next "Keep this exact next step" --resume-cmd "echo resume-ok" --plan "$main/plans/demo/plan.md" >/dev/null 2>&1 || fail "handoff write failed"
+printf '\n## Files & commits\n\n- abc1234 demo commit\n' >> "$main/plans/demo/progress.md"
 
 REINS_MAIN="$main" "$state" reset demo >/dev/null 2>&1 && fail "job-state reset succeeded without REINS_HANDS_ON=1"
 REINS_MAIN="$main" "$stopc" demo --elapsed 999 >/dev/null 2>&1
@@ -91,6 +92,7 @@ printf '%s\n' "$out" | grep -q 'STOP 2' || fail "expected STOP 2 on round cap: $
 REINS_MAIN="$main" "$stopc" demo --plan "$main/plans/demo/plan.md" >/dev/null 2>&1 && fail "stop-check passed after job was stopped"
 REINS_MAIN="$main" "$state" round demo --tokens 1 >/dev/null 2>&1 && fail "job-state round succeeded on stopped job"
 grep -q 'Keep this exact next step' "$main/plans/demo/progress.md" || fail "stop-check/job-state stop overwrote Next step in progress.md"
+grep -q 'abc1234 demo commit' "$main/plans/demo/progress.md" || fail "stop-check/job-state stop dropped Files & commits section in progress.md"
 grep -q 'echo resume-ok' "$main/plans/demo/progress.md" || fail "stop-check/job-state stop overwrote Resume command in progress.md"
 grep -q 'stop-sign-2' "$main/memory/lessons.md" || fail "stop-check did not record lesson automatically"
 

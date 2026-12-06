@@ -30,7 +30,14 @@ cp "$copy/checks/harness/baseline.json.bak" "$copy/checks/harness/baseline.json"
 python3 -c 'import json, sys; d=json.load(open(sys.argv[1])); d["min_score"]=1; open(sys.argv[1],"w").write(json.dumps(d))' "$copy/checks/harness/baseline.json"
 "$runner" --root "$copy" >/dev/null 2>&1
 [ $? -eq 2 ] || fail "harness/run allowed lowering min_score in evaluated baseline.json"
-mv "$copy/checks/harness/baseline.json.bak" "$copy/checks/harness/baseline.json"
+git -C "$copy" checkout -qb feature
+git -C "$copy" -c user.name=demo -c user.email=demo@example.com -c commit.gpgsign=false commit -qam "lower baseline"
+"$copy/checks/harness/run" >/dev/null 2>&1
+[ $? -eq 2 ] || fail "branch's own harness/run allowed lowering min_score relative to main"
+git -C "$copy" checkout -q main
+git -C "$copy" branch -D -q feature
+cp "$copy/checks/harness/baseline.json.bak" "$copy/checks/harness/baseline.json"
+rm -f "$copy/checks/harness/baseline.json.bak"
 
 python3 -c 'print("\n".join(["extra rule"] * 60))' >> "$copy/AGENTS.md"
 out=$("$runner" --root "$copy" 2>&1) && fail "harness/run passed after AGENTS.md exceeded 100 lines"

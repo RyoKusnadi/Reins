@@ -208,6 +208,15 @@ def main():
         print(f"lock-job failed: {err}")
         sys.exit(1)
 
+    harness_baseline = None
+    hb_file = check_root / "checks" / "harness" / "baseline.json"
+    if hb_file.is_file():
+        try:
+            hb_data = json.loads(hb_file.read_text(encoding="utf-8"))
+            harness_baseline = {"min_score": int(hb_data["min_score"]), "cases": list(hb_data["cases"])}
+        except (OSError, json.JSONDecodeError, KeyError, ValueError):
+            harness_baseline = None
+
     payload = {
         "job": job,
         "plan_path": str(plan),
@@ -218,6 +227,7 @@ def main():
         "risk": risk,
         "allowed_always_ask": allowed,
         "caps": DEFAULT_CAPS,
+        "harness_baseline": harness_baseline,
         "locked_at": datetime.now(timezone.utc).isoformat(),
     }
     lock_dir.mkdir(parents=True, exist_ok=True)

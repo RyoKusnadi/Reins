@@ -92,6 +92,20 @@ def cmd_write(main_dir: Path, args: argparse.Namespace) -> int:
     return 0
 
 
+def parse_ordered_sections(text: str) -> tuple[str, list[tuple[str, str]]]:
+    preamble: list[str] = []
+    sections: list[tuple[str, list[str]]] = []
+    for line in text.splitlines():
+        m = re.match(r"^## (.+?)\s*$", line)
+        if m:
+            sections.append((m.group(1), []))
+        elif not sections:
+            preamble.append(line)
+        else:
+            sections[-1][1].append(line)
+    return "\n".join(preamble).strip(), [(k, "\n".join(v).strip()) for k, v in sections]
+
+
 def cmd_update_status(main_dir: Path, args: argparse.Namespace) -> int:
     prog = main_dir / "plans" / args.job / "progress.md"
     prog.parent.mkdir(parents=True, exist_ok=True)
@@ -111,20 +125,29 @@ def cmd_update_status(main_dir: Path, args: argparse.Namespace) -> int:
         return 0
 
     shutil.copy2(prog, prog.with_suffix(".md.bak"))
-    sec = parse_sections(prog.read_text(encoding="utf-8"))
-    notes = sec.get("Plan notes", "")
+    _, ordered = parse_ordered_sections(prog.read_text(encoding="utf-8"))
     new_note = f"- {ts}: {args.status} — {args.reason}"
-    notes = (notes + "\n" + new_note).strip() if notes and notes != "No plan changes." else new_note
-    content = (
-        f"# Progress: {args.job}\n\n"
-        f"Updated: {ts}\n\n"
-        f"## Status\n\n{args.status}: {args.reason}\n\n"
-        f"## Completed\n\n{sec.get('Completed', '- [ ] (see progress)')}\n\n"
-        f"## Next step\n\n{sec.get('Next step', 'Human review needed')}\n\n"
-        f"## Plan notes\n\n{notes}\n\n"
-        f"## Resume command\n\n{sec.get('Resume command', '')}\n"
-    )
-    prog.write_text(content, encoding="utf-8")
+    updated: list[tuple[str, str]] = []
+    saw_status = saw_notes = False
+    for name, body in ordered:
+        if name == "Status":
+            updated.append((name, f"{args.status}: {args.reason}"))
+            saw_status = True
+        elif name == "Plan notes":
+            merged = (body + "\n" + new_note).strip() if body and body != "No plan changes." else new_note
+            updated.append((name, merged))
+            saw_notes = True
+        else:
+            updated.append((name, body))
+    if not saw_status:
+        updated.insert(0, ("Status", f"{args.status}: {args.reason}"))
+    if not saw_notes:
+        updated.append(("Plan notes", new_note))
+
+    chunks = [f"# Progress: {args.job}", f"Updated: {ts}"]
+    for name, body in updated:
+        chunks.append(f"## {name}\n\n{body}".rstrip())
+    prog.write_text("\n\n".join(chunks) + "\n", encoding="utf-8")
     print(f"handoff updated status in {prog}")
     return 0
 

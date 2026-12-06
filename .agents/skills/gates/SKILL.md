@@ -10,9 +10,9 @@ Automated checks and hard stops that run around every build step.
 ## Tools
 
 - **Lock a plan after human approval (`lock-job`):**
-  - Lock (human only, `REINS_HANDS_ON=1`): `.agents/skills/gates/lock-job plans/<job>/plan.md`
-  - Verify (read-only): `.agents/skills/gates/lock-job --verify plans/<job>/plan.md`
-  - Unlock (human only, `REINS_HANDS_ON=1`): `.agents/skills/gates/lock-job --unlock plans/<job>/plan.md`
+  - Lock (human only, `REINS_HANDS_ON=1`): `.agents/skills/gates/lock-job --job <job> plans/<job>/plan.md`
+  - Verify (read-only): `.agents/skills/gates/lock-job --job <job> --verify plans/<job>/plan.md`
+  - Unlock (human only, `REINS_HANDS_ON=1`): `.agents/skills/gates/lock-job --job <job> --unlock plans/<job>/plan.md`
   - Only explicit `- [allow: <category>]` lines in `## Needs your yes` (or `--allow`) grant always-ask approvals.
 - **After-edit checks (`after-edit <file>`):**
   - Runs syntax, read-only formatting checks, targeted `checks/<name>.sh`, `checks/harness/run` (on `AGENTS.md`, `.agents/skills/**`, `memory/lessons.md`), and `formal-check/run` (on `.tla`/`.cfg`).

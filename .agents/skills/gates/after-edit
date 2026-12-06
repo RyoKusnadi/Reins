@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -34,12 +35,16 @@ def run_cmd(cmd: list[str], cwd: Path, timeout: int = 20) -> tuple[int, str]:
         return 1, str(err)
 
 
-def check_syntax(path: Path, root: Path) -> tuple[str, str, str] | None:
+def remaining(deadline: float) -> int:
+    return max(1, int(deadline - time.monotonic()))
+
+
+def check_syntax(path: Path, root: Path, deadline: float) -> tuple[str, str, str] | None:
     suf = path.suffix.lower()
     if suf in (".sh", ".bash") or (suf == "" and path.name in ("run", "free-checks", "review", "review-size", "check-review", "break-it", "sandbox")):
         first = path.read_text(encoding="utf-8", errors="replace").splitlines()[:1]
         if suf in (".sh", ".bash") or (first and "sh" in first[0] and "python" not in first[0]):
-            rc, out = run_cmd(["bash", "-n", str(path)], root, 15)
+            rc, out = run_cmd(["bash", "-n", str(path)], root, remaining(deadline))
             if rc != 0:
                 return ("syntax error", out, "Fix the shell syntax error reported by bash -n.")
     if suf == ".py" or (suf == "" and path.read_text(encoding="utf-8", errors="replace").startswith("#!/usr/bin/env python3")):
@@ -53,7 +58,7 @@ def check_syntax(path: Path, root: Path) -> tuple[str, str, str] | None:
         except json.JSONDecodeError as err:
             return ("invalid JSON", str(err), f"Fix the JSON syntax error near line {err.lineno}, column {err.colno}.")
     if suf in (".js", ".mjs") and shutil.which("node"):
-        rc, out = run_cmd(["node", "--check", str(path)], root, 15)
+        rc, out = run_cmd(["node", "--check", str(path)], root, remaining(deadline))
         if rc != 0:
             return ("JS syntax error", out, "Fix the JavaScript syntax error reported by node --check.")
     return None
@@ -74,22 +79,22 @@ def check_format(path: Path) -> tuple[str, str, str] | None:
     return None
 
 
-def check_targeted(path: Path, rel: str, root: Path) -> tuple[str, str, str] | None:
+def check_targeted(path: Path, rel: str, root: Path, deadline: float) -> tuple[str, str, str] | None:
     if rel.startswith("checks/") and path.suffix == ".sh" and "/harness/" not in rel and "/helpers/" not in rel:
-        rc, out = run_cmd(["bash", str(path)], root, 20)
+        rc, out = run_cmd(["bash", str(path)], root, remaining(deadline))
         if rc != 0:
             return (f"check failed ({rel})", out, f"Fix the failing assertions in {rel} or the code it tests.")
     else:
         candidate = root / "checks" / f"{path.stem}.sh"
         if candidate.is_file():
-            rc, out = run_cmd(["bash", str(candidate)], root, 20)
+            rc, out = run_cmd(["bash", str(candidate)], root, remaining(deadline))
             if rc != 0:
                 return (f"targeted check failed (checks/{path.stem}.sh)", out, f"Fix the code to satisfy checks/{path.stem}.sh.")
 
     if rel == "AGENTS.md" or rel.startswith(".agents/skills/") or rel == "memory/lessons.md":
         harness = root / "checks" / "harness" / "run"
         if harness.is_file() and os.access(harness, os.X_OK):
-            rc, out = run_cmd([str(harness), "--root", str(root)], root, 20)
+            rc, out = run_cmd([str(harness), "--root", str(root)], root, remaining(deadline))
             if rc != 0:
                 return ("harness regression", out, "Undo or fix the rule/skill/lesson change that lowered the harness score.")
 
@@ -98,7 +103,7 @@ def check_targeted(path: Path, rel: str, root: Path) -> tuple[str, str, str] | N
         runner = root / ".agents" / "skills" / "formal-check" / "run"
         if tla.is_file() and runner.is_file() and os.access(runner, os.X_OK):
             with tempfile.TemporaryDirectory() as tmp:
-                rc, out = run_cmd([str(runner), str(tla), tmp], root, 20)
+                rc, out = run_cmd([str(runner), str(tla), tmp], root, remaining(deadline))
                 if rc != 0:
                     return (f"TLA+ check failed ({tla.name})", out, f"Fix the TLA+ model/spec in {tla.name} and re-run formal-check.")
     return None
@@ -124,7 +129,8 @@ def main():
     if any(rel == p.rstrip("/") or rel.startswith(p) for p in SKIP_PREFIXES):
         sys.exit(0)
 
-    failure = check_syntax(target, root) or check_format(target) or check_targeted(target, rel, root)
+    deadline = time.monotonic() + 18
+    failure = check_syntax(target, root, deadline) or check_format(target) or check_targeted(target, rel, root, deadline)
     if not failure:
         sys.exit(0)
 
