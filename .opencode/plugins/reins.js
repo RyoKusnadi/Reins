@@ -6,9 +6,9 @@ const EDIT_TOOLS = new Set(["write", "edit", "patch"])
 
 export const ReinsTripwires = async ({ directory, worktree }) => {
   const pendingCalls = new Map()
-  const connectorPath = (name) => {
+  const connectorPath = (relPath) => {
     const shared = spawnSync("git", ["-C", worktree || directory, "rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8" })
-    return path.join(path.dirname(shared.stdout.trim()), "tripwires/connectors", name)
+    return path.join(path.dirname(shared.stdout.trim()), relPath)
   }
 
   return {
@@ -16,7 +16,7 @@ export const ReinsTripwires = async ({ directory, worktree }) => {
       if (input.callID) {
         pendingCalls.set(input.callID, { tool: input.tool, args: output.args })
       }
-      const script = connectorPath("opencode.py")
+      const script = connectorPath("tripwires/connectors/opencode.py")
       const result = spawnSync("python3", [script, "--tool", "opencode"], {
         input: JSON.stringify({ tool: input.tool, args: output.args, directory }),
         encoding: "utf8",
@@ -38,7 +38,7 @@ export const ReinsTripwires = async ({ directory, worktree }) => {
       const tool = saved?.tool || input.tool
       const args = output?.args || saved?.args
       if (!EDIT_TOOLS.has(tool) || !args) return
-      const script = connectorPath("after_edit.py")
+      const script = connectorPath("tripwires/connectors/after_edit.py")
       const result = spawnSync("python3", [script, "--tool", "opencode"], {
         input: JSON.stringify({ tool, args, directory }),
         encoding: "utf8",

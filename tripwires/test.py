@@ -334,6 +334,11 @@ def check_step5_locks_and_after_edit(env):
         (locks_dir / "tripwire-test.json").write_text("{corrupt json")
         if not guard.check([("write", str(job / "checks/locked.sh"))], str(job), env=env):
             failures.append("corrupt lock file failed open")
+        (locks_dir / "tripwire-test.json").write_text(json.dumps({
+            "job": "tripwire-test",
+            "done_checks": {"checks/locked.sh": "abc"},
+            "allowed_always_ask": [],
+        }))
 
         ae = main / "tripwires" / "connectors" / "after_edit.py"
         res = subprocess.run(
