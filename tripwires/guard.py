@@ -4,10 +4,14 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+import locks  # noqa: E402
 MAIN = HERE.parent
 JOBS = MAIN / ".reins" / "jobs"
 NOTES = {"plans", "research", "reviews", "memory", "harness-map"}
@@ -195,7 +199,11 @@ def check_change(path, verb, ctx):
     if not ctx.hands_on and any(rel == p or rel.startswith(p + "/") for p in PROTECTED):
         return f"Tripwire: tripwires and hook settings are changed by a human only: {rel}"
     if job:
-        if ctx.owner == job or (ctx.owner is None and verb == "writing"):
+        if not ctx.hands_on:
+            problem = locks.path_problem(rel, verb, job.name, MAIN)
+            if problem:
+                return problem
+        if ctx.owner == job or (ctx.owner is None and verb in ("writing", "writing_truncate")):
             return None
         if ctx.owner is None:
             return f"Tripwire: deleting in a job copy is done from inside that job copy: {path}"
@@ -342,9 +350,14 @@ def unwrap(name, rest):
     return rest[i:]
 
 
-def git_paths_for(sub, rest):
+def git_paths_for(sub, rest, cwd=None):
     if sub == "checkout" and "--" not in rest:
-        return operands(rest)[1:]
+        ops = operands(rest, ("-b", "-B", "--orphan", "--conflict"))
+        if not ops:
+            return []
+        if cwd is not None and not is_commit(ops[0], cwd):
+            return ops
+        return ops[1:]
     return operands(rest, ("-s", "--source", "-b", "-B"))
 
 
@@ -359,10 +372,17 @@ def protected_hits(names):
     return [n for n in names if any(n == p or n.startswith(p + "/") for p in PROTECTED)]
 
 
-def files_problem(names, what):
+def files_problem(names, what, ctx=None):
     hits = protected_hits(names)
     if hits:
         return f"Tripwire: {what} would change {hits[0]}. Tripwires and hook settings are changed by a human only."
+    if ctx is not None and not ctx.hands_on:
+        job = job_root(ctx.cwd)
+        if job is not None:
+            for name in names:
+                problem = locks.path_problem(name, "writing", job.name, MAIN)
+                if problem:
+                    return problem
     return None
 
 
@@ -378,14 +398,24 @@ def tree_problem(rev, sub, ctx):
     diff = None
     if head is not None and head.returncode == 0:
         diff = git(["diff", "--quiet", rev, head.stdout.strip(), "--", *PROTECTED], ctx.cwd)
-    if diff is not None and diff.returncode == 0:
-        return None
-    if diff is not None and diff.returncode == 1:
+    if diff is None:
+        return f"Tripwire: can't check what git {sub} {rev} would change. Ask a human."
+    if diff.returncode == 1:
         return (
             f"Tripwire: {rev} has different tripwires from the main copy, so git {sub} would change them. "
             "Merge main first, or ask a human."
         )
-    return f"Tripwire: can't check what git {sub} {rev} would change. Ask a human."
+    if not ctx.hands_on:
+        job = job_root(ctx.cwd)
+        if job is not None:
+            changed = git(["diff", "--name-only", rev, "HEAD"], ctx.cwd)
+            if changed is None or changed.returncode != 0:
+                return f"Tripwire: can't check what git {sub} {rev} would change. Ask a human."
+            for rel in changed.stdout.splitlines():
+                problem = locks.path_problem(rel, "writing", job.name, MAIN)
+                if problem:
+                    return problem
+    return None
 
 
 def is_commit(rev, cwd):
@@ -441,7 +471,7 @@ def check_git_in_job(sub, rest, ctx):
             shown = git(["stash", "show", "--name-only", "--include-untracked", ref], ctx.cwd)
             if shown is None or shown.returncode:
                 return "Tripwire: can't check what this stash changes. Ask a human."
-            return files_problem(shown.stdout.splitlines(), f"git stash {action}")
+            return files_problem(shown.stdout.splitlines(), f"git stash {action}", ctx)
         return "Tripwire: the stash is shared by every copy. Dropping or clearing it needs a human."
     if sub == "apply":
         patches = operands(rest)
@@ -451,12 +481,12 @@ def check_git_in_job(sub, rest, ctx):
         stat = git(["apply", "--numstat", *options, *patches], ctx.cwd)
         if stat is None or stat.returncode:
             return "Tripwire: can't read this patch to check it."
-        return files_problem([line.split("\t")[-1] for line in stat.stdout.splitlines()], "git apply")
+        return files_problem([line.split("\t")[-1] for line in stat.stdout.splitlines()], "git apply", ctx)
     if sub in ("cherry-pick", "revert"):
         names = changed_by_commits(operands(rest, ("-m", "--mainline", "-X", "--strategy-option")), ctx)
         if names is None:
             return f"Tripwire: can't check what git {sub} would change. Ask a human."
-        return files_problem(names, f"git {sub}")
+        return files_problem(names, f"git {sub}", ctx)
     if sub in ("merge", "rebase", "reset", "switch", "checkout", "restore", "read-tree"):
         return first_problem(tree_problem(rev, sub, ctx) for rev in target_revs(sub, rest, ctx))
     if sub == "pull":
@@ -517,7 +547,7 @@ def check_git(args, ctx):
         if problem:
             return problem
     if sub in GIT_PATH_WRITERS and cwd is not None:
-        problem = changes(git_paths_for(sub, rest), "writing", ctx)
+        problem = changes(git_paths_for(sub, rest, cwd), "writing", ctx)
         if problem:
             return problem
     if ctx.hands_on or git_reads_only(sub, rest):
@@ -568,6 +598,8 @@ def check_code(code, ctx, inline=True):
         secret = next((s for s in literals if s and reads_secret(s, ctx.cwd, samples=False)), None)
         if secret:
             return read_blocked(secret)
+    if inline and not ctx.hands_on and "REINS_HANDS_ON" in code:
+        return "Tripwire: REINS_HANDS_ON can only be set by a human."
     if ctx.hands_on or not WRITE_CODE.search(code):
         return None
     if ctx.cwd is None or in_main_copy(ctx.cwd):
@@ -579,7 +611,14 @@ def check_code(code, ctx, inline=True):
         return "Tripwire: code that builds paths from your home folder or settings can't be checked. Write the paths out in full."
     home = Path.home()
     for literal in literals:
-        if literal.startswith(("/", "~")) or literal == ".." or "../" in literal:
+        if (
+            not literal
+            or literal in ("r", "w", "a", "rb", "wb", "ab", "r+", "w+", "a+", "utf-8", "utf8")
+            or any(c in literal for c in "$`\n")
+            or literal.startswith(("http://", "https://", "-"))
+        ):
+            continue
+        if literal.startswith(("/", "~")) or literal == ".." or "../" in literal or "/" in literal or "." in literal:
             path = resolve(literal, ctx.cwd)
             if path is not None and (inside(path, MAIN) or inside(path, home)):
                 problem = check_change(path, "writing", ctx)
@@ -709,10 +748,17 @@ def check_command(name, rest, ctx, stdin):
     if name == "printenv":
         return "Tripwire: printing the environment can show secrets."
     if name == "env":
+        if not ctx.hands_on and any(a.startswith("REINS_HANDS_ON=") for a in rest):
+            return "Tripwire: REINS_HANDS_ON can only be set by a human."
         left = [a for a in operands(rest, ("-u", "-S", "-P")) if not ASSIGNMENT.match(a)]
         if not left:
             return "Tripwire: printing the environment can show secrets."
         return check_command(os.path.basename(left[0]), left[1:], ctx, stdin)
+    if not ctx.hands_on:
+        job = ctx.owner or (job_root(ctx.cwd) if ctx.cwd else None)
+        problem = locks.command_problem(name, rest, job.name if job else None, MAIN)
+        if problem:
+            return problem
     if name in ("source", "."):
         return script_problem(rest[0], "shell", ctx) if rest else None
     if name in SHELLS or name == "eval":
@@ -745,7 +791,14 @@ def check_command(name, rest, ctx, stdin):
             code = "\n".join(stdin) or None
         return check_code(code, ctx) if code else None
     if name in DELETERS:
-        return changes(operands(rest), "deleting", ctx)
+        ops = operands(rest)
+        if not ctx.hands_on:
+            job = ctx.owner or (job_root(ctx.cwd) if ctx.cwd else None)
+            if job is not None:
+                problem = first_problem(locks.delete_glob_problem(op, job.name, MAIN) for op in ops)
+                if problem:
+                    return problem
+        return changes(ops, "deleting", ctx)
     if name == "find":
         return check_find(rest, ctx)
     if name in SEARCHERS:
@@ -814,6 +867,8 @@ def secret_in(name, rest, writes, reads, ctx):
 
 def assign(text, variables, ctx):
     key, value = text.split("=", 1)
+    if key == "REINS_HANDS_ON" and not ctx.hands_on:
+        return "Tripwire: REINS_HANDS_ON can only be set by a human."
     if reads_secret(value, ctx.cwd, samples=False):
         return read_blocked(value)
     variables[key] = value
@@ -833,7 +888,11 @@ def check_shell(command, ctx):
     for segment in parsed:
         segment = [expand(token, variables) for token in segment]
         args, writes, reads, stdin = split_redirects(segment, bodies)
-        problem = first_problem(check_change(resolve(w, ctx.cwd), "writing", ctx) for w in writes)
+        problem = first_problem(
+            check_change(resolve(w, ctx.cwd), "writing_truncate", ctx)
+            or check_change(resolve(w, ctx.cwd), "writing", ctx)
+            for w in writes
+        )
         if problem:
             return problem
         while args and ASSIGNMENT.match(args[0]):
@@ -844,6 +903,8 @@ def check_shell(command, ctx):
             continue
         name, rest = os.path.basename(args[0]), args[1:]
         if name in ("export", "declare", "local", "readonly", "typeset"):
+            if not ctx.hands_on and any(a == "REINS_HANDS_ON" or a.startswith("REINS_HANDS_ON=") for a in rest):
+                return "Tripwire: REINS_HANDS_ON can only be set by a human."
             problem = first_problem(assign(a, variables, ctx) for a in rest if ASSIGNMENT.match(a))
             if problem:
                 return problem

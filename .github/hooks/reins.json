@@ -3,6 +3,9 @@
   "hooks": {
     "preToolUse": [
       { "type": "command", "bash": "python3 \"$(git rev-parse --path-format=absolute --git-common-dir)/../tripwires/connectors/copilot.py\"", "timeoutSec": 10 }
+    ],
+    "postToolUse": [
+      { "type": "command", "matcher": "create|edit", "bash": "python3 \"$(git rev-parse --path-format=absolute --git-common-dir)/../tripwires/connectors/after_edit.py\" --tool copilot", "timeoutSec": 30 }
     ]
   }
 }
