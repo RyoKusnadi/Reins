@@ -60,8 +60,8 @@ Low. Demo.
 EOF
 
 git -C "$main" init -q -b main
-git -C "$main" -c user.name=demo -c user.email=demo@example.com add -A
-git -C "$main" -c user.name=demo -c user.email=demo@example.com commit -qm base
+git -C "$main" -c user.name=demo -c user.email=demo@example.com -c commit.gpgsign=false add -A
+git -C "$main" -c user.name=demo -c user.email=demo@example.com -c commit.gpgsign=false commit -qm base
 
 REINS_HANDS_ON=1 REINS_MAIN="$main" "$lock" "$main/plans/demo/plan.md" >/dev/null 2>&1 || fail "lock-job failed"
 REINS_MAIN="$main" "$state" init demo --max-rounds 3 --max-seconds 100 --max-tokens 1000 >/dev/null 2>&1 || fail "job-state init failed"

@@ -36,8 +36,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
 EOF
 git -C "$main" init -q -b main
-git -C "$main" -c user.name=demo -c user.email=demo@example.com add -A
-git -C "$main" -c user.name=demo -c user.email=demo@example.com commit -qm base
+git -C "$main" -c user.name=demo -c user.email=demo@example.com -c commit.gpgsign=false add -A
+git -C "$main" -c user.name=demo -c user.email=demo@example.com -c commit.gpgsign=false commit -qm base
 
 job_a="$main/.reins/jobs/job-a"
 job_b="$main/.reins/jobs/job-b"

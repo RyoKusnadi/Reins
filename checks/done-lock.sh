@@ -59,8 +59,8 @@ Low. Demo only.
 EOF
 
 git -C "$main" init -q -b main
-git -C "$main" -c user.name=demo -c user.email=demo@example.com add -A
-git -C "$main" -c user.name=demo -c user.email=demo@example.com commit -qm base
+git -C "$main" -c user.name=demo -c user.email=demo@example.com -c commit.gpgsign=false add -A
+git -C "$main" -c user.name=demo -c user.email=demo@example.com -c commit.gpgsign=false commit -qm base
 job="$main/.reins/jobs/demo"
 git -C "$main" worktree add -q -b job/demo "$job"
 cp "$main/plans/demo/plan.md" "$job/plans/demo/plan.md"

@@ -59,8 +59,8 @@ Low. Demo.
 - None.
 EOF
 git -C "$main" init -q -b main
-git -C "$main" -c user.name=demo -c user.email=demo@example.com add -A
-git -C "$main" -c user.name=demo -c user.email=demo@example.com commit -qm base
+git -C "$main" -c user.name=demo -c user.email=demo@example.com -c commit.gpgsign=false add -A
+git -C "$main" -c user.name=demo -c user.email=demo@example.com -c commit.gpgsign=false commit -qm base
 
 # 1. record-lesson: 1st time normal, 2nd time with same tag escalates.
 out1=$(REINS_MAIN="$main" "$mem/record-lesson" --tag "relative-path" --job "demo" --text "resolve relative paths before cd" 2>&1) || fail "record-lesson failed: $out1"

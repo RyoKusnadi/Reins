@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""lock-job: lock/verify/unlock a job's Done checks, rules, risk, and explicit always-ask approvals."""
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+VALID_CATEGORIES = {"database", "add-ons", "auth", "delete-data", "publish-live", "merge-main"}
+DEFAULT_CAPS = {"max_rounds": 3, "max_seconds": 1800, "max_tokens": 200000}
+
+
+def git_root(start):
+    res = subprocess.run(
+        ["git", "-C", str(start), "rev-parse", "--show-toplevel"],
+        capture_output=True, text=True,
+    )
+    return Path(os.path.realpath(res.stdout.strip())) if res.returncode == 0 else None
+
+
+def resolve_main(start):
+    if os.environ.get("REINS_MAIN"):
+        return Path(os.path.realpath(os.environ["REINS_MAIN"]))
+    res = subprocess.run(
+        ["git", "-C", str(start), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        capture_output=True, text=True,
+    )
+    if res.returncode == 0 and res.stdout.strip():
+        return Path(os.path.realpath(res.stdout.strip())).parent
+    return start
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def parse_sections(text: str) -> dict[str, str]:
+    found, name = {}, None
+    for line in text.splitlines():
+        m = re.match(r"^## (.+?)\s*$", line)
+        if m:
+            name = m.group(1)
+            found[name] = []
+        elif name is not None:
+            found[name].append(line)
+    return {k: "\n".join(v).strip() for k, v in found.items()}
+
+
+def extract_done_checks(done_section: str) -> list[str]:
+    checks = []
+    for line in done_section.splitlines():
+        if not line.strip().startswith("|"):
+            continue
+        for match in re.findall(r"`([^`\s]+)`", line):
+            if match.startswith("checks/") and match.endswith(".sh") and "<" not in match:
+                if match not in checks:
+                    checks.append(match)
+    return checks
+
+
+def extract_risk(risk_section: str) -> str:
+    m = re.match(r"^(Low|Medium|High)\b", risk_section.strip())
+    return m.group(1) if m else ""
+
+
+def extract_allowed(needs_yes: str, extra_allows: list[str]) -> list[str]:
+    allowed = []
+    for line in needs_yes.splitlines():
+        m = re.match(r"^\s*[-*]\s*\[allow:\s*([a-zA-Z0-9._:/-]+)\]", line)
+        if m:
+            cat = m.group(1).lower() if not m.group(1).startswith("path:") else m.group(1)
+            if cat not in VALID_CATEGORIES and not cat.startswith("path:"):
+                raise ValueError(f"unknown allow category in plan: {cat}")
+            if cat not in allowed:
+                allowed.append(cat)
+    for item in extra_allows:
+        cat = item.lower() if not item.startswith("path:") else item
+        if cat not in VALID_CATEGORIES and not cat.startswith("path:"):
+            raise ValueError(f"unknown --allow category: {cat}")
+        if cat not in allowed:
+            allowed.append(cat)
+    return sorted(allowed)
+
+
+def resolve_plan(arg: str, main_dir: Path) -> tuple[Path, str]:
+    p = Path(arg)
+    if p.is_file():
+        plan = Path(os.path.realpath(p))
+    else:
+        plan = Path(os.path.realpath(main_dir / "plans" / arg / "plan.md"))
+    if not plan.is_file():
+        raise FileNotFoundError(f"plan not found: {arg}")
+    return plan, plan.parent.name
+
+
+def verify_lock(plan: Path, job: str, main_dir: Path, root_dir: Path) -> int:
+    lock_file = main_dir / ".reins" / "locks" / f"{job}.json"
+    if not lock_file.is_file():
+        print(f"lock missing: {lock_file}")
+        return 2
+    try:
+        lock = json.loads(lock_file.read_text(encoding="utf-8"))
+        sec = parse_sections(plan.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as err:
+        print(f"cannot verify lock: {err}")
+        return 2
+    drifts = []
+    for key, section_name in [("done_hash", "Done"), ("rules_hash", "Rules that always hold")]:
+        current = sha256_bytes(sec.get(section_name, "").encode("utf-8"))
+        if lock.get(key) != current:
+            drifts.append(f"## {section_name} changed after lock")
+    if lock.get("risk") != extract_risk(sec.get("Risk", "")):
+        drifts.append("## Risk changed after lock")
+    for rel, expected_hash in (lock.get("done_checks") or {}).items():
+        target = root_dir / rel
+        if not target.is_file():
+            drifts.append(f"locked done check missing: {rel}")
+        elif sha256_bytes(target.read_bytes()) != expected_hash:
+            drifts.append(f"locked done check modified: {rel}")
+    if drifts:
+        for d in drifts:
+            print(f"drift: {d}")
+        return 1
+    print(f"lock ok: {job}")
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Lock, verify, or unlock a job's plan and done checks.")
+    parser.add_argument("target", help="Job name or path to plans/<job>/plan.md")
+    parser.add_argument("--allow", action="append", default=[], help="Explicit always-ask approval category")
+    parser.add_argument("--verify", action="store_true", help="Verify plan and done checks against lock")
+    parser.add_argument("--unlock", action="store_true", help="Remove the lock (requires REINS_HANDS_ON=1)")
+    args = parser.parse_args()
+
+    cwd = Path(os.path.realpath(os.getcwd()))
+    main_dir = resolve_main(cwd)
+    root_dir = git_root(cwd) or main_dir
+
+    try:
+        plan, job = resolve_plan(args.target, main_dir)
+    except FileNotFoundError as err:
+        print(err)
+        sys.exit(2)
+
+    if args.verify:
+        sys.exit(verify_lock(plan, job, main_dir, root_dir))
+
+    if os.environ.get("REINS_HANDS_ON") != "1":
+        print("lock-job refused: locking or unlocking requires human approval (REINS_HANDS_ON=1).")
+        sys.exit(1)
+
+    lock_dir = main_dir / ".reins" / "locks"
+    lock_file = lock_dir / f"{job}.json"
+
+    if args.unlock:
+        if lock_file.exists():
+            lock_file.unlink()
+        print(f"unlocked: {job}")
+        sys.exit(0)
+
+    text = plan.read_text(encoding="utf-8")
+    sec = parse_sections(text)
+    done_checks = extract_done_checks(sec.get("Done", ""))
+    if not done_checks:
+        print("lock-job failed: no backticked checks/*.sh paths found in ## Done.")
+        sys.exit(1)
+
+    check_hashes = {}
+    check_root = root_dir if (root_dir / done_checks[0]).is_file() else main_dir
+    for rel in done_checks:
+        target = check_root / rel
+        if not target.is_file():
+            print(f"lock-job failed: done check does not exist: {rel}")
+            sys.exit(1)
+        check_hashes[rel] = sha256_bytes(target.read_bytes())
+
+    risk = extract_risk(sec.get("Risk", ""))
+    if not risk:
+        print("lock-job failed: ## Risk must start with Low, Medium, or High.")
+        sys.exit(1)
+
+    try:
+        allowed = extract_allowed(sec.get("Needs your yes", ""), args.allow)
+    except ValueError as err:
+        print(f"lock-job failed: {err}")
+        sys.exit(1)
+
+    payload = {
+        "job": job,
+        "plan_path": str(plan),
+        "done_checks": check_hashes,
+        "done_hash": sha256_bytes(sec.get("Done", "").encode("utf-8")),
+        "rules_hash": sha256_bytes(sec.get("Rules that always hold", "").encode("utf-8")),
+        "risk": risk,
+        "allowed_always_ask": allowed,
+        "caps": DEFAULT_CAPS,
+        "locked_at": datetime.now(timezone.utc).isoformat(),
+    }
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    lock_file.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    print(f"locked {job}: {len(check_hashes)} check(s), risk={risk}, allowed={allowed}")
+
+
+if __name__ == "__main__":
+    main()

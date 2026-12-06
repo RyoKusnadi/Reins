@@ -19,8 +19,8 @@ copy="$tmp/ws"
 mkdir -p "$copy"
 cp -R AGENTS.md CLAUDE.md .cursor .agents checks memory "$copy/"
 git -C "$copy" init -q -b main
-git -C "$copy" -c user.name=demo -c user.email=demo@example.com add -A
-git -C "$copy" -c user.name=demo -c user.email=demo@example.com commit -qm base
+git -C "$copy" -c user.name=demo -c user.email=demo@example.com -c commit.gpgsign=false add -A
+git -C "$copy" -c user.name=demo -c user.email=demo@example.com -c commit.gpgsign=false commit -qm base
 
 # Missing baseline fails closed (exit 2).
 mv "$copy/checks/harness/baseline.json" "$copy/checks/harness/baseline.json.bak"

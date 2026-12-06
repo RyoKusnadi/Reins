@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""after-edit <path>: fast syntax, format, targeted check, harness, and TLA+ gate after edits."""
+import ast
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+SKIP_PREFIXES = ("plans/", "research/", "reviews/", "harness-map/", ".reins/")
+FORMAT_EXTS = {".py", ".sh", ".bash", ".js", ".mjs", ".ts", ".tsx", ".rs", ".go", ".json", ".tla", ".cfg"}
+
+
+def resolve_repo(target: Path) -> tuple[Path, Path]:
+    start = target.parent if target.parent.exists() else Path.cwd()
+    top = subprocess.run(["git", "-C", str(start), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    root = Path(os.path.realpath(top.stdout.strip())) if top.returncode == 0 else Path(os.path.realpath(os.getcwd()))
+    if os.environ.get("REINS_MAIN"):
+        main = Path(os.path.realpath(os.environ["REINS_MAIN"]))
+    else:
+        common = subprocess.run(["git", "-C", str(start), "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True, text=True)
+        main = Path(os.path.realpath(common.stdout.strip())).parent if common.returncode == 0 and common.stdout.strip() else root
+    return root, main
+
+
+def run_cmd(cmd: list[str], cwd: Path, timeout: int = 120) -> tuple[int, str]:
+    try:
+        res = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, timeout=timeout)
+        return res.returncode, (res.stdout + "\n" + res.stderr).strip()
+    except (OSError, subprocess.SubprocessError) as err:
+        return 1, str(err)
+
+
+def check_syntax(path: Path, root: Path) -> tuple[str, str, str] | None:
+    suf = path.suffix.lower()
+    if suf in (".sh", ".bash") or (suf == "" and path.name in ("run", "free-checks", "review", "review-size", "check-review", "break-it", "sandbox")):
+        first = path.read_text(encoding="utf-8", errors="replace").splitlines()[:1]
+        if suf in (".sh", ".bash") or (first and "sh" in first[0] and "python" not in first[0]):
+            rc, out = run_cmd(["bash", "-n", str(path)], root, 15)
+            if rc != 0:
+                return ("syntax error", out, "Fix the shell syntax error reported by bash -n.")
+    if suf == ".py" or (suf == "" and path.read_text(encoding="utf-8", errors="replace").startswith("#!/usr/bin/env python3")):
+        try:
+            ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        except SyntaxError as err:
+            return ("python syntax error", f"{err.msg} (line {err.lineno})", f"Fix the Python syntax error on line {err.lineno}.")
+    if suf == ".json":
+        try:
+            json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as err:
+            return ("invalid JSON", str(err), f"Fix the JSON syntax error near line {err.lineno}, column {err.colno}.")
+    if suf in (".js", ".mjs") and shutil.which("node"):
+        rc, out = run_cmd(["node", "--check", str(path)], root, 15)
+        if rc != 0:
+            return ("JS syntax error", out, "Fix the JavaScript syntax error reported by node --check.")
+    return None
+
+
+def check_format(path: Path) -> tuple[str, str, str] | None:
+    if path.suffix.lower() not in FORMAT_EXTS:
+        return None
+    raw = path.read_text(encoding="utf-8", errors="replace")
+    if not raw:
+        return None
+    lines = raw.splitlines()
+    bad_ws = [i + 1 for i, line in enumerate(lines) if line != line.rstrip(" \t")]
+    if bad_ws:
+        return ("trailing whitespace", f"lines {bad_ws[:5]}", f"Remove trailing whitespace on line(s) {bad_ws[:5]}.")
+    if not raw.endswith("\n"):
+        return ("missing final newline", "file does not end with newline", "Add a trailing newline at the end of the file.")
+    return None
+
+
+def check_targeted(path: Path, rel: str, root: Path) -> tuple[str, str, str] | None:
+    if rel.startswith("checks/") and path.suffix == ".sh" and "/harness/" not in rel and "/helpers/" not in rel:
+        rc, out = run_cmd(["bash", str(path)], root, 120)
+        if rc != 0:
+            return (f"check failed ({rel})", out, f"Fix the failing assertions in {rel} or the code it tests.")
+    else:
+        candidate = root / "checks" / f"{path.stem}.sh"
+        if candidate.is_file():
+            rc, out = run_cmd(["bash", str(candidate)], root, 120)
+            if rc != 0:
+                return (f"targeted check failed (checks/{path.stem}.sh)", out, f"Fix the code to satisfy checks/{path.stem}.sh.")
+
+    if rel == "AGENTS.md" or rel.startswith(".agents/skills/") or rel == "memory/lessons.md":
+        harness = root / "checks" / "harness" / "run"
+        if harness.is_file() and os.access(harness, os.X_OK):
+            rc, out = run_cmd([str(harness), "--root", str(root)], root, 120)
+            if rc != 0:
+                return ("harness regression", out, "Undo or fix the rule/skill/lesson change that lowered the harness score.")
+
+    if path.suffix.lower() in (".tla", ".cfg"):
+        tla = path if path.suffix.lower() == ".tla" else path.with_suffix(".tla")
+        runner = root / ".agents" / "skills" / "formal-check" / "run"
+        if tla.is_file() and runner.is_file() and os.access(runner, os.X_OK):
+            with tempfile.TemporaryDirectory() as tmp:
+                rc, out = run_cmd([str(runner), str(tla), tmp], root, 120)
+                if rc != 0:
+                    return (f"TLA+ check failed ({tla.name})", out, f"Fix the TLA+ model/spec in {tla.name} and re-run formal-check.")
+    return None
+
+
+def main():
+    if len(sys.argv) != 2:
+        print("usage: after-edit <file>", file=sys.stderr)
+        sys.exit(2)
+    raw_path = sys.argv[1]
+    if not raw_path:
+        sys.exit(0)
+    target = Path(os.path.realpath(raw_path))
+    if not target.is_file():
+        sys.exit(0)
+
+    root, main_dir = resolve_repo(target)
+    try:
+        rel = target.relative_to(root).as_posix()
+    except ValueError:
+        sys.exit(0)
+
+    if any(rel == p.rstrip("/") or rel.startswith(p) for p in SKIP_PREFIXES):
+        sys.exit(0)
+
+    failure = check_syntax(target, root) or check_format(target) or check_targeted(target, rel, root)
+    if not failure:
+        sys.exit(0)
+
+    title, details, fix_hint = failure
+    log_file = main_dir / ".reins" / "logs" / "after-edit.log"
+    log_file.parent.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now(timezone.utc).isoformat()
+    with open(log_file, "a", encoding="utf-8") as fh:
+        fh.write(f"=== {ts} | {rel} | {title} ===\n{details}\n\n")
+
+    last_line = next((ln.strip() for ln in reversed(details.splitlines()) if ln.strip()), title)
+    print(f"FAIL after-edit ({rel}): {title} — {last_line[:120]}")
+    print(f"Fix: {fix_hint}")
+    print(f"Log: {log_file}")
+    sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

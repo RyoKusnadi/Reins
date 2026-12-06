@@ -39,8 +39,8 @@ cat > "$repo/research/note.md" <<'EOF'
 Just a note.
 EOF
 git -C "$repo" init -q -b main
-git -C "$repo" -c user.name=demo -c user.email=demo@example.com add -A
-git -C "$repo" -c user.name=demo -c user.email=demo@example.com commit -qm base
+git -C "$repo" -c user.name=demo -c user.email=demo@example.com -c commit.gpgsign=false add -A
+git -C "$repo" -c user.name=demo -c user.email=demo@example.com -c commit.gpgsign=false commit -qm base
 
 # Clean edits pass silently and leave git clean.
 out=$(REINS_MAIN="$repo" "$gate" "$repo/src/ok.py" 2>&1) || fail "after-edit failed clean python file: $out"
