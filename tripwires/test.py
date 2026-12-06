@@ -278,6 +278,109 @@ def git_cases(tmp):
     ]
 
 
+def check_step5_locks_and_after_edit(env):
+    failures = []
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(os.path.realpath(tmp))
+        main = Path(throwaway_workshop(root))
+        job = main / ".reins" / "jobs" / "tripwire-test"
+        locks_dir = main / ".reins" / "locks"
+        locks_dir.mkdir(parents=True, exist_ok=True)
+        (locks_dir / "tripwire-test.json").write_text(json.dumps({
+            "job": "tripwire-test",
+            "done_checks": {"checks/locked.sh": "abc"},
+            "allowed_always_ask": [],
+        }))
+
+        sys.path.insert(0, str(main / "tripwires"))
+        import importlib
+        guard = importlib.import_module("guard")
+        importlib.reload(guard)
+
+        must_block = [
+            ("locked direct write", [("write", str(job / "checks/locked.sh"))], job),
+            ("locked direct delete", [("delete", str(job / "checks/locked.sh"))], job),
+            ("locked inline python relative", [("shell", "python3 -c \"open('checks/locked.sh','w').write('x')\"")], job),
+            ("locked write from MAIN", [("write", str(job / "checks/locked.sh"))], main),
+            ("locked git checkout --", [("shell", "git checkout -- checks/locked.sh")], job),
+            ("locked git checkout without --", [("shell", "git checkout checks/locked.sh")], job),
+            ("REINS_HANDS_ON self-elevation inline", [("shell", "REINS_HANDS_ON=1 .agents/skills/gates/lock-job --unlock tripwire-test")], job),
+            ("REINS_HANDS_ON self-elevation env", [("shell", "env REINS_HANDS_ON=1 echo hi")], job),
+            ("REINS_HANDS_ON self-elevation python", [("shell", "python3 -c \"import os; os.environ['REINS_HANDS_ON']='1'\"")], job),
+            ("always-ask migration", [("write", str(job / "migrations/001.sql"))], job),
+            ("always-ask package.json", [("write", str(job / "package.json"))], job),
+            ("always-ask auth/login.js", [("write", str(job / "auth/login.js"))], job),
+            ("always-ask src/token.py", [("write", str(job / "src/token.py"))], job),
+            ("always-ask rm -rf data", [("shell", "rm -rf data")], job),
+            ("always-ask rm data/*.sqlite", [("shell", "rm data/*.sqlite")], job),
+            ("always-ask > data/app.sqlite", [("shell", "> data/app.sqlite")], job),
+            ("always-ask brew install", [("shell", "brew install jq")], job),
+            ("always-ask python3 -m pip install", [("shell", "python3 -m pip install requests")], job),
+            ("always-ask uv pip install", [("shell", "uv pip install requests")], job),
+            ("always-ask chmod u+xs", [("shell", "chmod u+xs bin/tool")], job),
+            ("always-ask gh -R release create", [("shell", "gh -R owner/repo release create v1")], job),
+        ]
+        for label, actions, cwd in must_block:
+            if not guard.check(actions, str(cwd), env=env):
+                failures.append(f"step5 guard failed to block {label}")
+
+        for safe_label, safe_path in [
+            ("ask-session", ".agents/skills/memory/ask-session"),
+            ("src/session.py", "src/session.py"),
+        ]:
+            if guard.check([("write", str(job / safe_path))], str(job), env=env):
+                failures.append(f"step5 guard false-positive on {safe_label}")
+
+        (locks_dir / "tripwire-test.json").write_text("{corrupt json")
+        if not guard.check([("write", str(job / "checks/locked.sh"))], str(job), env=env):
+            failures.append("corrupt lock file failed open")
+
+        ae = main / "tripwires" / "connectors" / "after_edit.py"
+        res = subprocess.run(
+            [sys.executable, str(ae), "--tool", "agy"],
+            input=json.dumps({"toolCall": {"name": "write_file", "args": {"Path": str(job / "src/a.py"), "Cwd": str(job)}}}),
+            capture_output=True, text=True, env=env,
+        )
+        if res.returncode != 0 or json.loads(res.stdout).get("decision") != "allow":
+            failures.append(f"after_edit.py failed bootstrap check: rc={res.returncode} out={res.stdout!r}")
+
+        fake_gate_dir = job / ".agents" / "skills" / "gates"
+        fake_gate_dir.mkdir(parents=True, exist_ok=True)
+        fake_gate = fake_gate_dir / "after-edit"
+        fake_gate.write_text("#!/usr/bin/env bash\necho 'FAIL after-edit: broken\nFix: fix it'\nexit 1\n")
+        fake_gate.chmod(0o755)
+        res_codex = subprocess.run(
+            [sys.executable, str(ae), "--tool", "codex"],
+            input=json.dumps({"hook_event_name": "PostToolUse", "tool_name": "apply_patch", "tool_input": {"command": f"*** Update File: {job / 'src/a.py'}\n@@\n-a\n+b\n"}, "cwd": str(job)}),
+            capture_output=True, text=True, env=env,
+        )
+        if res_codex.returncode != 2 or "Fix:" not in res_codex.stderr:
+            failures.append(f"after_edit.py codex apply_patch should exit 2 with Fix: on failure: rc={res_codex.returncode} err={res_codex.stderr!r}")
+
+        res_claude = subprocess.run(
+            [sys.executable, str(ae), "--tool", "claude"],
+            input=json.dumps({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_input": {"file_path": str(job / "src/a.py")}, "cwd": str(job)}),
+            capture_output=True, text=True, env=env,
+        )
+        if res_claude.returncode != 2 or "Fix:" not in res_claude.stderr:
+            failures.append(f"after_edit.py claude PostToolUse should exit 2 with Fix: on failure: rc={res_claude.returncode} err={res_claude.stderr!r}")
+
+        # N1: real checks/run and real Python gate scripts inside a job copy must remain runnable.
+        (job / "checks").mkdir(parents=True, exist_ok=True)
+        (job / "checks" / "run").write_text("#!/usr/bin/env bash\ncd \"$(dirname \"$0\")/..\" || exit 1\n: > checks/last.log\n")
+        (job / "checks" / "run").chmod(0o755)
+        (fake_gate_dir / "gate.py").write_text("import os\nx = os.environ.get('REINS_HANDS_ON')\ny = '/*'\n")
+        for n1_label, n1_cmd, n1_cwd in [
+            ("job checks/run", "checks/run", job),
+            ("job python gate", "python3 .agents/skills/gates/gate.py", job),
+            ("N2 redirect from MAIN to unlocked job file", f"echo x > {job}/src/a.txt", main),
+        ]:
+            prob = guard.check([("shell", n1_cmd)], str(n1_cwd), env=env)
+            if prob:
+                failures.append(f"{n1_label} was blocked: {prob}")
+    return failures
+
+
 def main():
     env = {k: v for k, v in os.environ.items() if k != "REINS_HANDS_ON"}
     try:
@@ -289,7 +392,7 @@ def main():
 
 def run_all(env, extra):
     cases = [(e, cwd, "shell", cmd) for e, cwd, cmd in SHELL_CASES + extra] + FILE_CASES
-    failures = check_main_lookup()
+    failures = check_main_lookup() + check_step5_locks_and_after_edit(env)
     for name, build, blocked in CONNECTORS:
         for expect, cwd, kind, value in cases:
             result = run(name, build(kind, cwd, value), env)

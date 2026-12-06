@@ -1,0 +1,25 @@
+# Lessons
+
+- 2026-12-05, agents-links: make a job copy from the main copy, and name the base branch (`git worktree add .reins/jobs/<job> -b job/<job> <base>`). From inside another job copy, the tripwire sees it as writing outside your own copy.
+- 2026-12-05, agents-links: write notes in the main copy with plain file edits. Scripts that change files can't run there, and `run` output is overwritten, never deleted first.
+- 2026-12-05, practice-job-board: a rule in the plan needs its own line in the model's `.cfg`, and a broken copy to prove it can fail. Rule 2 was in the plan but not in the model until the review caught it.
+- 2026-12-05, step 3 review: `while ... done < <(grep ...)` hides grep's failure, so a check can pass on a file it never read. Check that the input is readable first, and resolve relative paths before `cd`.
+- 2026-12-05, step 3 review: a safety pin must fail closed. A missing pin file meant "skip the check". Test the missing case, not only the wrong one.
+- 2026-12-05, step 3 review: match words, not prefixes ("Lowball" passed as "Low"), and allow `:` in Markdown table separators.
+- 2026-12-05, practice-job-board: "exclusive create" is two steps (create, then write the name). Hard-link a finished file into place for one step.
+- 2026-12-05, step 4: a headless AI that can't read files prints nothing and exits 0. Treat an empty report as a failure, never as "no findings".
+- 2026-12-05, step 4: headless `agy` throws away its whole answer when one tool call is denied. Tell it in the prompt what it can't do.
+- 2026-12-05, step 4 review: a "skip it" rule must fail closed. Read each side of a diff on its own; when unsure whether a line is code, it's code.
+- 2026-12-05, step 4 review: never let text the AI wrote decide the AI's own limits. Keep counters and verdicts in files only the script writes.
+- 2026-12-05, step 4 review: a scanner that reads config from what it scans can be switched off by that change. Pin the config.
+- 2026-12-05, step 4 review: a test of a refusal passes for free if the command never ran. Check it ran first.
+- 2026-12-05, step 4 final review: two lists of the same thing drift apart. Read one from the other, or add a check that compares them.
+- 2026-12-05, step 4: on macOS, `mktemp -d` with no template ignores `TMPDIR`. Inside a sandbox, give it a template or a shim.
+- 2026-12-05, step 4: `grep -c` prints 0 and exits 1 when nothing matches, so `grep -c ... || echo 0` prints 0 twice. Pipe into `grep -c` instead.
+- 2026-12-05, step 4: break-it must not flip lines in test files. A flipped test can still pass, and that proves nothing about the code.
+- 2026-12-05, step 4: a command's output file written inside the project makes the project dirty. Keep scratch output outside it.
+- 2026-12-07, reins-mvp-step5 [tag:bash-heredoc-comments]: In comment sweepers, skip bash heredoc bodies and multi-line quotes before matching #, and splice multi-line comments by character offset then re-parse before saving.
+- 2026-12-07, reins-mvp-step5 [tag:after-edit-hook-exit]: Claude Code and Codex post-edit hooks only surface failures to the model on exit 2, and real events include hook_event_name so connectors should pass --tool explicitly.
+- 2026-12-07, reins-mvp-step5 [tag:lock-job-worktree]: Resolve locked done_checks from .reins/jobs/<job> via --job rather than the plan folder's git root, and hash the entire Risk section.
+- 2026-12-07, reins-mvp-step5 [tag:harness-baseline-anchor]: Anchor regression baselines to main and the job lock so a branch commit cannot lower its own pass bar.
+- 2026-12-07, reins-mvp-step5 [tag:tripwire-job-scripts]: Keep job-copy scripts runnable in script_problem and enforce REINS_HANDS_ON self-elevation on inline code and shell assignments instead.

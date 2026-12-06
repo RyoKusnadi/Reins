@@ -7,6 +7,14 @@
           { "type": "command", "command": "python3 \"$(git rev-parse --path-format=absolute --git-common-dir)/../tripwires/connectors/codex.py\"", "timeout": 10 }
         ]
       }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "apply_patch|Edit|Write",
+        "hooks": [
+          { "type": "command", "command": "python3 \"$(git rev-parse --path-format=absolute --git-common-dir)/../tripwires/connectors/after_edit.py\" --tool codex", "timeout": 30 }
+        ]
+      }
     ]
   }
 }
