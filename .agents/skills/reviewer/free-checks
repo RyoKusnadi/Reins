@@ -28,7 +28,7 @@ mkdir "$work/no-ignores"
 gitleaks dir "$work/files" --config "$here/gitleaks.toml" --gitleaks-ignore-path "$work/no-ignores" \
   --ignore-gitleaks-allow --no-banner --redact -v --exit-code 3 > "$work/leaks.txt" 2>&1
 case $? in
-  0) echo "free checks pass" ;;
+  0) ;;
   3)
     grep -E '^(RuleID|File|Line):' "$work/leaks.txt" | sed "s|$work/files/||"
     echo "free checks: a secret in the change"
@@ -40,3 +40,12 @@ case $? in
     exit 1
     ;;
 esac
+
+if [ -x "$here/../gates/comment-sweep" ]; then
+  if ! "$here/../gates/comment-sweep" --check --diff "$base" "$head" --repo "$1" > "$work/comments.txt" 2>&1; then
+    tail -n 10 "$work/comments.txt"
+    echo "free checks: disallowed comments or lint suppressions in the change (run comment-sweep --apply)"
+    exit 1
+  fi
+fi
+echo "free checks pass"

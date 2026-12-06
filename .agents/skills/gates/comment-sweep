@@ -1,0 +1,366 @@
+#!/usr/bin/env python3
+"""comment-sweep: enforce the comment keep list, delete lint suppressions & workaround comments, flag reshape targets."""
+import argparse
+import ast
+import io
+import os
+import re
+import subprocess
+import sys
+import tokenize
+from dataclasses import dataclass
+from pathlib import Path
+
+PYTHON_EXTS = {".py"}
+SHELL_EXTS = {".sh", ".bash", ".zsh"}
+HASH_OTHER_EXTS = {".rb", ".yml", ".yaml", ".toml", ".cfg", ".conf", ".pl", ".mk"}
+SLASH_EXTS = {
+    ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".go", ".java",
+    ".c", ".h", ".cc", ".cpp", ".hpp", ".rs", ".swift", ".kt", ".cs", ".scala", ".css", ".scss", ".less",
+}
+
+LINT_SUPPRESSION_RE = re.compile(
+    r"(?:#\s*noqa\b|#\s*type:\s*ignore\b|#\s*pylint:\s*disable\b|#\s*pyright:\s*ignore\b"
+    r"|#\s*shellcheck\s+disable\b|eslint-disable|@ts-ignore|@ts-expect-error|@ts-nocheck"
+    r"|#!?\[allow\(|//\s*nolint\b|SuppressWarnings)",
+    re.I,
+)
+RULE_GUARD_RE = re.compile(
+    r"\b(do not remove|don't remove|never remove|do not delete|don't delete|don't touch|do not touch|must be called before)\b",
+    re.I,
+)
+LICENSE_RE = re.compile(r"\b(SPDX-License-Identifier|Copyright|Licensed under)\b", re.I)
+QUIRK_RE = re.compile(r"\bQuirk:\s+.+https?://", re.I)
+ISSUE_RE = re.compile(r"(?:\b(?:TODO|FIXME|NOTE)\s*\(#\d+\)|https?://\S+/issues/\d+)", re.I)
+DECISION_RE = re.compile(r"\bWhy:\s+.+(?:memory/)?decisions\.md(?:#[A-Za-z0-9_-]+)?", re.I)
+SYMBOL_RE = re.compile(r"^\s*(?:async\s+)?(?:def|class|function|fn|func)\s+([A-Za-z_][A-Za-z0-9_]*)")
+
+
+@dataclass
+class Comment:
+    start_line: int
+    start_col: int
+    end_line: int
+    end_col: int
+    text: str
+    is_doc: bool = False
+    is_inline: bool = False
+
+
+def lang_for(path: Path, text: str) -> str | None:
+    suf = path.suffix.lower()
+    if suf in PYTHON_EXTS:
+        return "python"
+    if suf in SHELL_EXTS or path.name in ("Makefile", "Dockerfile"):
+        return "shell"
+    if suf in HASH_OTHER_EXTS:
+        return "hash"
+    if suf in SLASH_EXTS:
+        return "slash"
+    first = text.splitlines()[:1]
+    if first and first[0].startswith("#!"):
+        if "python" in first[0]:
+            return "python"
+        if any(s in first[0] for s in ("sh", "bash", "zsh")):
+            return "shell"
+    return None
+
+
+def scan_python(text: str) -> list[Comment]:
+    lines = text.splitlines()
+    doc_lines: set[int] = set()
+    try:
+        tree = ast.parse(text)
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                if node.body and isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Constant) and isinstance(node.body[0].value.value, str):
+                    for ln in range(node.body[0].lineno, (node.body[0].end_lineno or node.body[0].lineno) + 1):
+                        doc_lines.add(ln)
+    except SyntaxError:
+        pass
+
+    comments: list[Comment] = []
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type != tokenize.COMMENT:
+                continue
+            sline, scol = tok.start
+            eline, ecol = tok.end
+            if sline == 1 and tok.string.startswith("#!"):
+                continue
+            prefix = lines[sline - 1][:scol] if sline - 1 < len(lines) else ""
+            comments.append(Comment(sline, scol, eline, ecol, tok.string, is_doc=False, is_inline=bool(prefix.strip())))
+    except tokenize.TokenError:
+        pass
+    return comments
+
+
+def scan_hash(text: str, allow_shebang: bool = True) -> list[Comment]:
+    lines = text.splitlines(keepends=True)
+    comments: list[Comment] = []
+    for idx, raw in enumerate(lines, start=1):
+        line = raw.rstrip("\r\n")
+        if idx == 1 and allow_shebang and line.startswith("#!"):
+            continue
+        quote = None
+        i = 0
+        n = len(line)
+        while i < n:
+            c = line[i]
+            if quote:
+                if c == "\\" and quote == '"' and i + 1 < n:
+                    i += 2
+                    continue
+                if c == quote:
+                    quote = None
+                i += 1
+                continue
+            if c in ("'", '"'):
+                quote = c
+                i += 1
+                continue
+            if c == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if c == "#":
+                prev = line[i - 1] if i > 0 else " "
+                if i == 0 or prev.isspace():
+                    prefix = line[:i]
+                    comments.append(Comment(idx, i, idx, len(line), line[i:], is_inline=bool(prefix.strip())))
+                    break
+            i += 1
+    return comments
+
+
+def scan_slash(text: str) -> list[Comment]:
+    comments: list[Comment] = []
+    lines = text.splitlines()
+    i, n = 0, len(text)
+    line, col = 1, 0
+    quote = None
+
+    def advance(k: int = 1):
+        nonlocal i, line, col
+        for _ in range(k):
+            if text[i] == "\n":
+                line += 1
+                col = 0
+            else:
+                col += 1
+            i += 1
+
+    while i < n:
+        c = text[i]
+        if quote:
+            if c == "\\" and quote != "`" and i + 1 < n:
+                advance(2)
+                continue
+            if c == "\\" and quote == "`" and i + 1 < n:
+                advance(2)
+                continue
+            if c == quote:
+                quote = None
+            advance(1)
+            continue
+        if c in ('"', "'", "`"):
+            quote = c
+            advance(1)
+            continue
+        if text.startswith("//", i):
+            sl, sc = line, col
+            end = text.find("\n", i)
+            end = n if end == -1 else end
+            ctxt = text[i:end]
+            prefix = lines[sl - 1][:sc] if sl - 1 < len(lines) else ""
+            is_doc = ctxt.startswith("///") or ctxt.startswith("//!")
+            comments.append(Comment(sl, sc, sl, sc + len(ctxt), ctxt, is_doc=is_doc, is_inline=bool(prefix.strip())))
+            advance(end - i)
+            continue
+        if text.startswith("/*", i):
+            sl, sc = line, col
+            end = text.find("*/", i + 2)
+            end = n if end == -1 else end + 2
+            ctxt = text[i:end]
+            advance(end - i)
+            el, ec = line, col
+            prefix = lines[sl - 1][:sc] if sl - 1 < len(lines) else ""
+            is_doc = ctxt.startswith("/**") and not ctxt.startswith("/***")
+            comments.append(Comment(sl, sc, el, ec, ctxt, is_doc=is_doc, is_inline=bool(prefix.strip())))
+            continue
+        advance(1)
+    return comments
+
+
+def scan_rust_allows(text: str) -> list[Comment]:
+    comments: list[Comment] = []
+    for idx, line in enumerate(text.splitlines(), start=1):
+        m = re.match(r"^(\s*)(#!?\[allow\([^)]+\)\])\s*$", line)
+        if m:
+            comments.append(Comment(idx, len(m.group(1)), idx, len(line), m.group(2), is_inline=False))
+    return comments
+
+
+def scan_comments(path: Path, text: str) -> list[Comment]:
+    lang = lang_for(path, text)
+    if lang == "python":
+        return scan_python(text)
+    if lang in ("shell", "hash"):
+        return scan_hash(text)
+    if lang == "slash":
+        found = scan_slash(text)
+        if path.suffix.lower() == ".rs":
+            found.extend(scan_rust_allows(text))
+            found.sort(key=lambda c: (c.start_line, c.start_col))
+        return found
+    return []
+
+
+def classify_comment(c: Comment) -> tuple[str, str] | None:
+    if LINT_SUPPRESSION_RE.search(c.text):
+        return ("lint-suppression", "remove suppression switch and fix the code")
+    if RULE_GUARD_RE.search(c.text):
+        return ("rule-guard", "convert guard comment into a test, type, or lint rule, then delete it")
+    if c.is_doc:
+        return None
+    if LICENSE_RE.search(c.text) or QUIRK_RE.search(c.text) or ISSUE_RE.search(c.text) or DECISION_RE.search(c.text):
+        return None
+    return ("comment", "delete comment and rename, split, or reshape code so it explains itself")
+
+
+def enclosing_symbol(lines: list[str], line_no: int) -> str:
+    for idx in range(min(line_no, len(lines)), 0, -1):
+        m = SYMBOL_RE.match(lines[idx - 1])
+        if m:
+            return m.group(1)
+    for idx in range(line_no, min(len(lines), line_no + 6)):
+        m = SYMBOL_RE.match(lines[idx])
+        if m:
+            return m.group(1)
+    return f"line {line_no}"
+
+
+def apply_sweep(path: Path, text: str, bad: list[Comment]) -> str:
+    lines = text.splitlines(keepends=True)
+    if not bad:
+        return text
+    bad_sorted = sorted(bad, key=lambda c: (c.start_line, c.start_col), reverse=True)
+    for c in bad_sorted:
+        if c.start_line == c.end_line:
+            idx = c.start_line - 1
+            raw = lines[idx]
+            nl = "\n" if raw.endswith("\n") else ""
+            body = raw[:-len(nl)] if nl else raw
+            before = body[:c.start_col]
+            after = body[c.end_col:]
+            combined = (before + after).rstrip(" \t")
+            if combined.strip():
+                lines[idx] = combined + nl
+            else:
+                lines.pop(idx)
+        else:
+            for idx in range(c.end_line - 1, c.start_line - 2, -1):
+                if 0 <= idx < len(lines):
+                    lines.pop(idx)
+    return "".join(lines)
+
+
+def diff_added_lines(repo: Path, base: str, head: str) -> dict[str, set[int]]:
+    res = subprocess.run(
+        ["git", "-C", str(repo), "diff", "--unified=0", "--diff-filter=d", base, head],
+        capture_output=True, text=True,
+    )
+    if res.returncode != 0:
+        raise RuntimeError(f"git diff failed: {res.stderr.strip()}")
+    added: dict[str, set[int]] = {}
+    cur = None
+    for line in res.stdout.splitlines():
+        if line.startswith("+++ b/"):
+            cur = line[6:]
+            added.setdefault(cur, set())
+        elif line.startswith("+++ "):
+            cur = None
+        elif cur and line.startswith("@@ "):
+            m = re.search(r"\+(\d+)(?:,(\d+))?", line)
+            if m:
+                start = int(m.group(1))
+                count = int(m.group(2) or "1")
+                for ln in range(start, start + count):
+                    added[cur].add(ln)
+    return added
+
+
+def check_text(path: Path, text: str, only_lines: set[int] | None = None) -> tuple[list[tuple[Comment, str, str]], list[str]]:
+    lines = text.splitlines()
+    violations: list[tuple[Comment, str, str]] = []
+    reports: list[str] = []
+    for c in scan_comments(path, text):
+        if only_lines is not None and not any(ln in only_lines for ln in range(c.start_line, c.end_line + 1)):
+            continue
+        verdict = classify_comment(c)
+        if verdict:
+            kind, hint = verdict
+            sym = enclosing_symbol(lines, c.start_line)
+            violations.append((c, kind, hint))
+            reports.append(f"{path}:{c.start_line}: {kind}: {hint} (reshape: {sym})")
+    return violations, reports
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Enforce comment keep list and sweep lint suppressions.")
+    parser.add_argument("--check", action="store_true", help="Exit 1 if disallowed comments exist")
+    parser.add_argument("--apply", action="store_true", help="Delete disallowed comments in place")
+    parser.add_argument("--diff", nargs=2, metavar=("BASE", "HEAD"), help="Check added lines between git refs")
+    parser.add_argument("--repo", default=".", help="Repo path for --diff")
+    parser.add_argument("files", nargs="*")
+    args = parser.parse_args()
+
+    if not args.check and not args.apply:
+        args.check = True
+
+    if args.diff:
+        repo = Path(os.path.realpath(args.repo))
+        base, head = args.diff
+        try:
+            added_map = diff_added_lines(repo, base, head)
+        except RuntimeError as err:
+            print(f"comment-sweep: {err}", file=sys.stderr)
+            sys.exit(2)
+        all_reports = []
+        for rel, line_set in sorted(added_map.items()):
+            if not line_set:
+                continue
+            shown = subprocess.run(["git", "-C", str(repo), "show", f"{head}:{rel}"], capture_output=True, text=True)
+            if shown.returncode != 0:
+                continue
+            _, reports = check_text(Path(rel), shown.stdout, only_lines=line_set)
+            all_reports.extend(reports)
+        for line in all_reports:
+            print(line)
+        sys.exit(1 if all_reports else 0)
+
+    if not args.files:
+        print("usage: comment-sweep [--check|--apply] <file>... | --check --diff <base> <head> --repo <dir>", file=sys.stderr)
+        sys.exit(2)
+
+    all_reports = []
+    for raw in args.files:
+        path = Path(raw)
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        violations, reports = check_text(path, text)
+        all_reports.extend(reports)
+        if args.apply and violations:
+            swept = apply_sweep(path, text, [c for c, _, _ in violations])
+            path.write_text(swept, encoding="utf-8")
+
+    for line in all_reports:
+        print(line)
+    if args.check and all_reports:
+        sys.exit(1)
+    if not all_reports:
+        print("comment-sweep: ok")
+
+
+if __name__ == "__main__":
+    main()
