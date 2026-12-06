@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "min_score": 9,
+  "total": 9,
+  "cases": [
+    "01-rulebook-integrity.sh",
+    "02-plan-shape.sh",
+    "03-formal-check-pin.sh",
+    "04-review-size-floor.sh",
+    "05-review-proof-filter.sh",
+    "06-comment-sweep.sh",
+    "07-budget-escalation.sh",
+    "08-stop-signs-caps.sh",
+    "09-skills-and-lessons.sh"
+  ]
+}

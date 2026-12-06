@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""checks/harness/run: fixed planted-bug regression suite for rules, skills, and lessons."""
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Run Reins harness regression suite.")
+    parser.add_argument("--root", help="Workshop root to evaluate (defaults to repo root)")
+    parser.add_argument("--ai", action="store_true", help="Also run opt-in AI reviewer eval")
+    args = parser.parse_args()
+
+    here = Path(__file__).resolve().parent
+    default_root = here.parent.parent
+    root = Path(os.path.realpath(args.root)) if args.root else default_root
+    baseline_file = root / "checks" / "harness" / "baseline.json"
+
+    if not baseline_file.is_file():
+        print(f"harness: missing baseline pin at {baseline_file}; fail closed.", file=sys.stderr)
+        sys.exit(2)
+    try:
+        baseline = json.loads(baseline_file.read_text(encoding="utf-8"))
+        min_score = int(baseline["min_score"])
+        cases = list(baseline["cases"])
+    except (OSError, json.JSONDecodeError, KeyError, ValueError) as err:
+        print(f"harness: invalid baseline.json ({err}); fail closed.", file=sys.stderr)
+        sys.exit(2)
+
+    cases_dir = root / "checks" / "harness" / "cases"
+    passed = 0
+    failed = []
+    for name in cases:
+        case_path = cases_dir / name
+        if not case_path.is_file():
+            failed.append((name, f"missing case {case_path}"))
+            continue
+        env = os.environ.copy()
+        env["REINS_HARNESS_ROOT"] = str(root)
+        res = subprocess.run(["bash", str(case_path)], cwd=str(root), env=env, capture_output=True, text=True, timeout=120)
+        if res.returncode == 0:
+            passed += 1
+        else:
+            out = (res.stdout + "\n" + res.stderr).strip().splitlines()
+            reason = out[-1] if out else f"exit {res.returncode}"
+            failed.append((name, reason))
+
+    if args.ai:
+        eval_bin = root / ".agents" / "skills" / "reviewer" / "eval"
+        if eval_bin.is_file():
+            for kind in ("planted", "clean"):
+                res = subprocess.run([str(eval_bin), kind], cwd=str(root), capture_output=True, text=True, timeout=600)
+                if res.returncode != 0:
+                    failed.append((f"ai-eval-{kind}", "AI eval failed"))
+
+    if failed or passed < min_score:
+        for name, reason in failed:
+            print(f"REGRESSION {name}: {reason}")
+        print(f"harness: score {passed}/{len(cases)} (baseline {min_score}). Undo the change that lowered the score.")
+        sys.exit(1)
+
+    print(f"harness: {passed}/{len(cases)} pass (baseline {min_score})")
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()

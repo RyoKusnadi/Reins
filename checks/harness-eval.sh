@@ -18,6 +18,8 @@ out=$("$runner" 2>&1) || fail "checks/harness/run failed on current workshop: $(
 copy="$tmp/ws"
 mkdir -p "$copy"
 cp -R AGENTS.md CLAUDE.md .cursor .agents checks memory "$copy/"
+main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+[ -f "$copy/memory/lessons.md" ] || cp "$main/memory/lessons.md" "$copy/memory/lessons.md"
 git -C "$copy" init -q -b main
 git -C "$copy" -c user.name=demo -c user.email=demo@example.com -c commit.gpgsign=false add -A
 git -C "$copy" -c user.name=demo -c user.email=demo@example.com -c commit.gpgsign=false commit -qm base
