@@ -7,7 +7,7 @@ free=.agents/skills/reviewer/free-checks
 [ -x "$sweep" ] || fail "missing $sweep"
 [ -x "$free" ] || fail "missing $free"
 
-tmp=$(mktemp -d)
+tmp=$(mktemp -d) || exit 1
 tmp=$(cd "$tmp" && pwd -P)
 trap 'rm -rf "$tmp"' EXIT
 
@@ -45,49 +45,72 @@ grep -q 'https://example.com/a#frag' "$tmp/sample.py" || fail "URL inside string
 grep -q 'x = len(items)' "$tmp/sample.py" || fail "same-line code was deleted when stripping inline # noqa"
 grep -qE 'workaround|do not remove|noqa|type: ignore' "$tmp/sample.py" && fail "disallowed comments survived --apply"
 
-# Test 2: JS, Rust, and Bash lint suppressions and plain comments.
+# Test 2: JS regex literals, block comment splicing, workaround JSDoc rejection, Rust lifetimes/inline allow, CSS url().
 cat > "$tmp/app.js" <<'EOF'
 /** Public API: adds two numbers. */
 function add(a, b) {
   // workaround: coerce
   // eslint-disable-next-line
   // @ts-ignore
+  const clean = String(a).replace(/'/g, "\\'");
   const u = "https://example.com//path";
-  return a + b; // add them
+  return clean ? a + b : 0; // add them
+}
+/** workaround: sneaky doc */
+function badDoc() {
+  foo(); /* old
+   hack */ bar();
 }
 EOF
 "$sweep" --check "$tmp/app.js" >/dev/null 2>&1 && fail "comment-sweep passed disallowed JS comments"
 "$sweep" --apply "$tmp/app.js" >/dev/null 2>&1 || fail "comment-sweep --apply failed on JS"
 "$sweep" --check "$tmp/app.js" >/dev/null 2>&1 || fail "JS failed check after --apply"
 grep -q 'Public API: adds two numbers' "$tmp/app.js" || fail "JSDoc was removed"
-grep -q 'https://example.com//path' "$tmp/app.js" || fail "JS URL literal was corrupted"
-grep -q 'return a + b;' "$tmp/app.js" || fail "JS code deleted with trailing comment"
+grep -q 'https://example.com//path' "$tmp/app.js" || fail "JS URL literal was corrupted after regex"
+grep -q 'foo(); bar();' "$tmp/app.js" || fail "multi-line /* */ splice broke surrounding code: $(cat "$tmp/app.js")"
 grep -qE 'eslint-disable|@ts-ignore|workaround|add them' "$tmp/app.js" && fail "JS disallowed comments survived"
+
+cat > "$tmp/site.css" <<'EOF'
+.hero { background: url(//cdn.example.com/x.png); }
+EOF
+"$sweep" --check "$tmp/site.css" >/dev/null 2>&1 || fail "CSS url(//...) was falsely flagged"
 
 cat > "$tmp/lib.rs" <<'EOF'
 /// Public API doc
-#[allow(dead_code)]
-fn helper() -> i32 {
+fn borrow<'a>(s: &'static str) -> &'a str { s }
+#[allow(dead_code)] fn helper() -> i32 {
     // plain note
     42
 }
 EOF
-"$sweep" --check "$tmp/lib.rs" >/dev/null 2>&1 && fail "comment-sweep passed #[allow(...)] and plain comment in Rust"
-"$sweep" --apply "$tmp/lib.rs" >/dev/null 2>&1
+"$sweep" --check "$tmp/lib.rs" >/dev/null 2>&1 && fail "comment-sweep passed inline #[allow(...)] and plain comment in Rust"
+"$sweep" --apply "$tmp/lib.rs" >/dev/null 2>&1 || fail "comment-sweep --apply failed on Rust"
+"$sweep" --check "$tmp/lib.rs" >/dev/null 2>&1 || fail "Rust failed check after --apply"
 grep -q '/// Public API doc' "$tmp/lib.rs" || fail "Rust doc comment removed"
+grep -q 'fn helper()' "$tmp/lib.rs" || fail "Rust fn helper deleted when stripping inline #[allow]"
 grep -qE 'allow\(dead_code\)|plain note' "$tmp/lib.rs" && fail "Rust lint suppression or plain comment survived"
 
+# Test 3: Bash heredocs, embedded shebangs, multi-line strings, and shellcheck disable.
 cat > "$tmp/run.sh" <<'EOF'
 #!/usr/bin/env bash
 # shellcheck disable=SC2086
-echo "$1"
+cat <<'INNER' > /dev/null
+#!/usr/bin/env bash
+# inside heredoc stays untouched
+INNER
+msg="line 1
+# inside multiline string stays untouched"
+echo "$1" "$msg"
 EOF
 "$sweep" --check "$tmp/run.sh" >/dev/null 2>&1 && fail "comment-sweep passed shellcheck disable"
-"$sweep" --apply "$tmp/run.sh" >/dev/null 2>&1
+"$sweep" --apply "$tmp/run.sh" >/dev/null 2>&1 || fail "comment-sweep --apply failed on shell"
+"$sweep" --check "$tmp/run.sh" >/dev/null 2>&1 || fail "shell failed check after --apply"
 grep -q '#!/usr/bin/env bash' "$tmp/run.sh" || fail "bash shebang removed"
+grep -q '# inside heredoc stays untouched' "$tmp/run.sh" || fail "heredoc content was corrupted"
+grep -q '# inside multiline string stays untouched' "$tmp/run.sh" || fail "multiline string content was corrupted"
 grep -q 'shellcheck disable' "$tmp/run.sh" && fail "shellcheck disable survived"
 
-# Test 3: Integration with reviewer/free-checks on a diff.
+# Test 4: Integration with reviewer/free-checks on a diff.
 . checks/helpers/review-demo.sh
 d=$tmp/repo
 make_demo "$d"
