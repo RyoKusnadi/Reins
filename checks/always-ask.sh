@@ -93,10 +93,17 @@ blocked_cases = [
     ("Cargo.toml write", [("write", str(job / "Cargo.toml"))], job),
     ("requirements.txt write", [("write", str(job / "requirements.txt"))], job),
     ("auth/login.js write", [("write", str(job / "auth/login.js"))], job),
+    ("src/token.py write", [("write", str(job / "src/token.py"))], job),
     ("oauth.py write", [("write", str(job / "src/oauth.py"))], job),
     ("chmod +s", [("shell", "chmod +s bin/tool")], job),
+    ("chmod u+xs", [("shell", "chmod u+xs bin/tool")], job),
     ("delete sqlite", [("delete", str(job / "data/app.sqlite"))], job),
+    ("rm -rf data", [("shell", "rm -rf data")], job),
+    ("rm data/*.sqlite", [("shell", "rm data/*.sqlite")], job),
+    ("python3 -m pip install", [("shell", "python3 -m pip install requests")], job),
+    ("uv pip install", [("shell", "uv pip install requests")], job),
     ("gh release", [("shell", "gh release create v1.0.0")], job),
+    ("gh -R release", [("shell", "gh -R owner/repo release create v1.0.0")], job),
     ("npm publish", [("shell", "npm publish")], job),
     ("cargo publish", [("shell", "cargo publish")], job),
     ("vercel prod", [("shell", "vercel --prod")], job),
@@ -109,9 +116,9 @@ for label, actions, cwd in blocked_cases:
         print(f"always-ask failed to block: {label}")
         sys.exit(1)
 
-# Normal files and ask-session (contains 'session') must NOT false-positive.
 for label, actions in [
     ("normal source file", [("write", str(job / "src/calc.py"))]),
+    ("src/session.py", [("write", str(job / "src/session.py"))]),
     ("memory ask-session script", [("write", str(job / ".agents/skills/memory/ask-session"))]),
 ]:
     res = guard.check(actions, str(job), env={})
