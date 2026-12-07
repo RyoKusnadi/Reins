@@ -259,6 +259,8 @@ def main() -> None:
     env = os.environ.copy()
     env["REINS_MAIN"] = str(main_dir)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env.setdefault("REINS_MODEL_STANDARD_AGY", "gemini-4-neon")
+    env.setdefault("REINS_MODEL_TOP_AGY", "gemini-4-hydrogen")
 
     job_dir = main_dir / ".reins" / "jobs" / job
     check_root = job_dir if job_dir.is_dir() else main_dir
