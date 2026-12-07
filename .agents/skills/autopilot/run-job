@@ -1,0 +1,415 @@
+#!/usr/bin/env python3
+"""autopilot/run-job: unattended Speed 1 Build -> Prove -> Review runner for one locked job."""
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+
+
+def resolve_main(repo_arg: str | None) -> Path:
+    if repo_arg:
+        return Path(os.path.realpath(repo_arg))
+    if os.environ.get("REINS_MAIN"):
+        return Path(os.path.realpath(os.environ["REINS_MAIN"]))
+    res = subprocess.run(
+        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        capture_output=True, text=True,
+    )
+    if res.returncode == 0 and res.stdout.strip():
+        return Path(os.path.realpath(res.stdout.strip())).parent
+    return Path(os.path.realpath(os.getcwd()))
+
+
+def resolve_job_and_plan(main_dir: Path, given: str) -> tuple[str, Path]:
+    candidate = Path(given)
+    if not candidate.is_absolute():
+        candidate = main_dir / given
+    if candidate.is_file():
+        plan_path = Path(os.path.realpath(candidate))
+        return plan_path.parent.name, plan_path
+    plan_path = main_dir / "plans" / given / "plan.md"
+    if not plan_path.is_file():
+        print(f"run-job: plan not found for '{given}' at {plan_path}", file=sys.stderr)
+        sys.exit(2)
+    return given, Path(os.path.realpath(plan_path))
+
+
+def git_rev(repo_dir: Path, ref: str) -> str:
+    res = subprocess.run(
+        ["git", "-C", str(repo_dir), "rev-parse", "--verify", ref],
+        capture_output=True, text=True,
+    )
+    if res.returncode != 0:
+        print(f"run-job: missing git ref '{ref}' in {repo_dir}", file=sys.stderr)
+        sys.exit(2)
+    return res.stdout.strip()
+
+
+def assert_main_unmoved(main_dir: Path, expected_hash: str) -> None:
+    current = git_rev(main_dir, "main")
+    if current != expected_hash:
+        print(
+            f"run-job: aborting because main moved ({expected_hash[:8]} -> {current[:8]})",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
+
+def write_heartbeat(runtime_dir: Path, job: str, stage: str, round_num: int, tokens: int) -> None:
+    runtime_dir.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "job": job,
+        "pid": os.getpid(),
+        "stage": stage,
+        "round": round_num,
+        "tokens": tokens,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    (runtime_dir / "heartbeat.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
+def parse_usage_tokens(raw: str) -> int:
+    def extract(obj: object) -> int:
+        if not isinstance(obj, dict):
+            return 0
+        usage = obj.get("usage")
+        if isinstance(usage, dict):
+            total = sum(
+                int(usage.get(k, 0) or 0)
+                for k in (
+                    "input_tokens",
+                    "output_tokens",
+                    "cache_creation_input_tokens",
+                    "cache_read_input_tokens",
+                )
+            )
+            if total > 0:
+                return total
+            return int(usage.get("total_tokens", 0) or 0)
+        if "total_tokens" in obj:
+            return int(obj.get("total_tokens", 0) or 0)
+        return 0
+
+    text = raw.strip()
+    if not text:
+        return 0
+    try:
+        return extract(json.loads(text))
+    except json.JSONDecodeError:
+        for line in reversed(text.splitlines()):
+            line = line.strip()
+            if not line.startswith("{"):
+                continue
+            try:
+                tok = extract(json.loads(line))
+                if tok > 0:
+                    return tok
+            except json.JSONDecodeError:
+                continue
+    return 0
+
+
+def load_always_ask_checker(main_dir: Path, here: Path):
+    for cand in (main_dir / "tripwires", here.parents[2] / "tripwires"):
+        if (cand / "locks.py").is_file():
+            sys.path.insert(0, str(cand))
+            import locks
+            return locks
+    return None
+
+
+def check_branch_always_ask(main_dir: Path, job_dir: Path, base_hash: str, job: str, plan_path: Path, here: Path) -> bool:
+    locks = load_always_ask_checker(main_dir, here)
+    if locks is None:
+        print("run-job: missing tripwires/locks.py; failing closed on always-ask guard", file=sys.stderr)
+        return False
+    diff = subprocess.run(
+        ["git", "-C", str(job_dir), "diff", "--name-status", "-z", base_hash, "HEAD"],
+        capture_output=True,
+    )
+    if diff.returncode != 0:
+        print("run-job: failed to inspect branch diff for always-ask check", file=sys.stderr)
+        return False
+    tokens = [t.decode("utf-8", errors="replace") for t in diff.stdout.split(b"\x00") if t]
+    pairs: list[tuple[str, str]] = []
+    idx = 0
+    while idx < len(tokens):
+        status = tokens[idx]
+        idx += 1
+        if status.startswith(("R", "C")) and idx + 1 < len(tokens):
+            pairs.append((tokens[idx], "moving"))
+            pairs.append((tokens[idx + 1], "writing"))
+            idx += 2
+        elif idx < len(tokens):
+            verb = "deleting" if status == "D" else "writing"
+            pairs.append((tokens[idx], verb))
+            idx += 1
+
+    stop_check = main_dir / ".agents" / "skills" / "gates" / "stop-check"
+    env = os.environ.copy()
+    env["REINS_MAIN"] = str(main_dir)
+    for rel, verb in pairs:
+        cat = locks.always_ask_category(rel, verb)
+        if not cat:
+            continue
+        res = subprocess.run(
+            [str(stop_check), job, "--plan", str(plan_path), "--action", cat],
+            env=env, capture_output=True, text=True,
+        )
+        if res.returncode != 0:
+            msg = (res.stdout + "\n" + res.stderr).strip()
+            print(msg or f"STOP 1: always-ask category '{cat}' on '{rel}'", file=sys.stderr)
+            return False
+    return True
+
+
+def record_handoff(main_dir: Path, job: str, plan_path: Path, completed: str, next_step: str) -> None:
+    handoff = main_dir / ".agents" / "skills" / "memory" / "handoff"
+    env = os.environ.copy()
+    env["REINS_MAIN"] = str(main_dir)
+    subprocess.run(
+        [
+            str(handoff), "write",
+            "--job", job,
+            "--status", "active",
+            "--completed", completed,
+            "--next", next_step,
+            "--resume-cmd", f".agents/skills/autopilot/run-job {job}",
+            "--plan", str(plan_path),
+        ],
+        env=env, capture_output=True, text=True,
+    )
+
+
+def choose_builder_tool(preferred: str | None) -> str:
+    if preferred:
+        return preferred
+    for tool in ("claude", "agy"):
+        probe = subprocess.run(["which", tool], capture_output=True, text=True)
+        if probe.returncode == 0:
+            return tool
+    print("run-job: neither claude nor agy is installed", file=sys.stderr)
+    sys.exit(2)
+
+
+def render_prompt(here: Path, job: str, plan_path: Path, progress_path: Path, job_dir: Path, branch: str, round_num: int, extra_paths: list[tuple[str, Path]]) -> str:
+    template = (here / "builder-prompt.md").read_text(encoding="utf-8")
+    extra_lines = "\n".join(f"- {label}: {p}" for label, p in extra_paths)
+    return template.format(
+        plan_path=plan_path,
+        progress_path=progress_path,
+        extra_files=extra_lines or "- None yet.",
+        round_num=round_num,
+        job_dir=job_dir,
+        branch=branch,
+        job=job,
+    )
+
+
+def build_report(main_dir: Path, job_dir: Path, job: str, plan_path: Path, base_hash: str, main_hash: str, state: dict, branch: str, check_summary: str) -> Path:
+    diff_res = subprocess.run(
+        ["git", "-C", str(job_dir), "diff", base_hash, "HEAD"],
+        capture_output=True, text=True,
+    )
+    diff_file = main_dir / ".reins" / "runtime" / job / "final.diff"
+    diff_file.parent.mkdir(parents=True, exist_ok=True)
+    diff_file.write_text(diff_res.stdout, encoding="utf-8")
+    review_size = main_dir / ".agents" / "skills" / "reviewer" / "review-size"
+    rsize = subprocess.run([str(review_size), str(plan_path), str(diff_file)], capture_output=True, text=True)
+    risk_line = (rsize.stdout.strip().splitlines() or ["Unknown"])[0]
+    review_file = main_dir / "reviews" / f"{job}.md"
+    report_path = main_dir / "plans" / job / "report.md"
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    head_hash = git_rev(job_dir, "HEAD")
+    content = (
+        f"# Report: {job}\n\n"
+        f"- **Status:** verified (Speed 1, waiting for human merge)\n"
+        f"- **Final re-rated risk:** {risk_line}\n"
+        f"- **Branch:** `{branch}` (`{head_hash[:8]}` from `{base_hash[:8]}`)\n"
+        f"- **Rounds:** {state.get('rounds', 0)} | **Tokens:** {state.get('tokens', 0)}\n\n"
+        f"## Proof\n\n"
+        f"- `checks/run`: {check_summary}\n"
+        f"- Fresh-eyes review: `{review_file}`\n\n"
+        f"## Merge or Undo\n\n"
+        f"Merge into `main` when ready:\n"
+        f"```bash\n"
+        f"git merge --no-ff {branch}\n"
+        f"```\n\n"
+        f"Undo that merge cleanly:\n"
+        f"```bash\n"
+        f"git reset --hard {main_hash}\n"
+        f"```\n"
+    )
+    report_path.write_text(content, encoding="utf-8")
+    return report_path
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Run one locked Reins job unattended at Speed 1.")
+    parser.add_argument("job", help="Job name or path to plans/<job>/plan.md")
+    parser.add_argument("--repo", help="Main repository directory (defaults to REINS_MAIN or git common dir)")
+    parser.add_argument("--tool", choices=("claude", "agy"), help="Builder CLI to invoke")
+    parser.add_argument("--dial", choices=("small", "medium", "large"), default=os.environ.get("REINS_BUDGET", "medium"))
+    args = parser.parse_args()
+
+    here = Path(__file__).resolve().parent
+    main_dir = resolve_main(args.repo)
+    job, plan_path = resolve_job_and_plan(main_dir, args.job)
+    env = os.environ.copy()
+    env["REINS_MAIN"] = str(main_dir)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+
+    job_dir = main_dir / ".reins" / "jobs" / job
+    check_root = job_dir if job_dir.is_dir() else main_dir
+    lock_job = main_dir / ".agents" / "skills" / "gates" / "lock-job"
+    verify = subprocess.run([str(lock_job), "--job", job, "--repo", str(check_root), "--verify", str(plan_path)], env=env, capture_output=True, text=True)
+    if verify.returncode != 0:
+        print((verify.stdout + "\n" + verify.stderr).strip() or f"run-job: plan lock invalid for '{job}'", file=sys.stderr)
+        sys.exit(1)
+
+    main_hash = git_rev(main_dir, "main")
+    if not job_dir.is_dir():
+        print(f"run-job: missing job worktree at {job_dir}", file=sys.stderr)
+        sys.exit(1)
+    branch_res = subprocess.run(["git", "-C", str(job_dir), "branch", "--show-current"], capture_output=True, text=True)
+    branch = branch_res.stdout.strip() or f"job/{job}"
+    if branch in ("main", "master"):
+        print(f"run-job: refusing to run inside protected branch '{branch}'", file=sys.stderr)
+        sys.exit(2)
+
+    state_file = main_dir / ".reins" / "state" / f"{job}.json"
+    job_state = main_dir / ".agents" / "skills" / "gates" / "job-state"
+    if not state_file.is_file():
+        init_res = subprocess.run([str(job_state), "init", job], env=env, capture_output=True, text=True)
+        if init_res.returncode != 0:
+            print((init_res.stdout + "\n" + init_res.stderr).strip(), file=sys.stderr)
+            sys.exit(1)
+    else:
+        cur_state = json.loads(state_file.read_text(encoding="utf-8"))
+        if cur_state.get("status") != "active":
+            print(f"run-job: job '{job}' status is '{cur_state.get('status')}', not active", file=sys.stderr)
+            sys.exit(1)
+
+    base_res = subprocess.run(["git", "-C", str(job_dir), "merge-base", "HEAD", "main"], capture_output=True, text=True)
+    base_hash = os.environ.get("REINS_BASE") or base_res.stdout.strip() or main_hash
+    runtime_dir = main_dir / ".reins" / "runtime" / job
+    stop_check = main_dir / ".agents" / "skills" / "gates" / "stop-check"
+    budget_tool = main_dir / ".agents" / "skills" / "gates" / "budget"
+    sandbox = here / "sandbox"
+    review_tool = main_dir / ".agents" / "skills" / "reviewer" / "review"
+    progress_path = main_dir / "plans" / job / "progress.md"
+    tool = choose_builder_tool(args.tool)
+    failures = 0
+
+    while True:
+        assert_main_unmoved(main_dir, main_hash)
+        state = json.loads(state_file.read_text(encoding="utf-8"))
+        round_num = int(state.get("rounds", 0)) + 1
+        total_tokens = int(state.get("tokens", 0))
+
+        sc = subprocess.run([str(stop_check), job, "--plan", str(plan_path)], env=env, capture_output=True, text=True)
+        if sc.returncode != 0:
+            write_heartbeat(runtime_dir, job, "stopped", round_num - 1, total_tokens)
+            print((sc.stdout + "\n" + sc.stderr).strip(), file=sys.stderr)
+            sys.exit(1)
+
+        write_heartbeat(runtime_dir, job, "building", round_num, total_tokens)
+        b_res = subprocess.run(
+            [str(budget_tool), "--dial", args.dial, "--role", "builder", "--failures", str(failures), "--tool", tool, "--format", "flags"],
+            env=env, capture_output=True, text=True,
+        )
+        if b_res.returncode != 0:
+            print((b_res.stdout + "\n" + b_res.stderr).strip() or "run-job: gates/budget failed", file=sys.stderr)
+            sys.exit(2)
+        budget_flags = shlex.split(b_res.stdout.strip())
+
+        extra_paths: list[tuple[str, Path]] = []
+        extra_dirs: list[Path] = [plan_path.parent, runtime_dir]
+        last_log = job_dir / "checks" / "last.log"
+        if round_num > 1 and last_log.is_file():
+            extra_paths.append(("Latest check log", last_log))
+        rev_report = main_dir / "reviews" / f"{job}.md"
+        if round_num > 1 and rev_report.is_file():
+            extra_paths.append(("Latest review report", rev_report))
+            extra_dirs.append(rev_report.parent)
+
+        prompt = render_prompt(here, job, plan_path, progress_path, job_dir, branch, round_num, extra_paths)
+        add_flags: list[str] = []
+        for d in extra_dirs:
+            d.mkdir(parents=True, exist_ok=True)
+            add_flags.extend(["--add-dir", str(d)])
+
+        if tool == "claude":
+            ai_cmd = [str(sandbox), job, str(job_dir), str(main_dir), "claude", "-p", "--permission-mode", "acceptEdits", "--no-chrome", *budget_flags, "--output-format", "json", *add_flags, "--", prompt]
+        else:
+            ai_cmd = [str(sandbox), job, str(job_dir), str(main_dir), "agy", *budget_flags, "--mode", "accept-edits", "--output-format", "json", *add_flags, "--print-timeout", "600s", "-p", prompt]
+
+        ai_res = subprocess.run(ai_cmd, cwd=str(job_dir), env=env, capture_output=True, text=True)
+        assert_main_unmoved(main_dir, main_hash)
+        used_tokens = parse_usage_tokens(ai_res.stdout)
+        subprocess.run([str(job_state), "round", job, "--tokens", str(used_tokens)], env=env, capture_output=True, text=True, check=True)
+        state = json.loads(state_file.read_text(encoding="utf-8"))
+        total_tokens = int(state.get("tokens", 0))
+
+        if ai_res.returncode != 0:
+            failures += 1
+            record_handoff(main_dir, job, plan_path, f"Round {round_num} builder exited {ai_res.returncode}", f"Fix builder failure and inspect {last_log}")
+            continue
+
+        write_heartbeat(runtime_dir, job, "proving", round_num, total_tokens)
+        porcelain = subprocess.run(["git", "-C", str(job_dir), "status", "--porcelain"], capture_output=True, text=True).stdout.strip()
+        if porcelain:
+            failures += 1
+            record_handoff(main_dir, job, plan_path, f"Round {round_num} left uncommitted edits ({porcelain})", "Commit clean changes inside the job copy")
+            continue
+
+        if git_rev(job_dir, "HEAD") == base_hash:
+            failures += 1
+            record_handoff(main_dir, job, plan_path, f"Round {round_num} produced no commits", "Implement the next plan step and commit in the job copy")
+            continue
+
+        chk_res = subprocess.run([str(job_dir / "checks" / "run")], cwd=str(job_dir), env=env, capture_output=True, text=True)
+        assert_main_unmoved(main_dir, main_hash)
+        if chk_res.returncode != 0:
+            failures += 1
+            record_handoff(main_dir, job, plan_path, f"Round {round_num} committed on {branch}; checks failed", f"Fix failing checks (see {last_log})")
+            continue
+        check_summary = (chk_res.stdout.strip().splitlines() or ["checks passed"])[-1]
+
+        write_heartbeat(runtime_dir, job, "reviewing", round_num, total_tokens)
+        rev_env = env.copy()
+        rev_env["REINS_BASE"] = base_hash
+        rev_res = subprocess.run([str(review_tool), str(plan_path)], cwd=str(job_dir), env=rev_env, capture_output=True, text=True)
+        assert_main_unmoved(main_dir, main_hash)
+        if rev_res.returncode != 0:
+            failures += 1
+            record_handoff(main_dir, job, plan_path, f"Round {round_num} passed checks; review failed", f"Address blocking review findings in {rev_report}")
+            continue
+
+        if not check_branch_always_ask(main_dir, job_dir, base_hash, job, plan_path, here):
+            write_heartbeat(runtime_dir, job, "stopped", round_num, total_tokens)
+            sys.exit(1)
+
+        reverify = subprocess.run(
+            [str(lock_job), "--job", job, "--repo", str(job_dir), "--verify", str(plan_path)],
+            env=env, capture_output=True, text=True,
+        )
+        if reverify.returncode != 0:
+            write_heartbeat(runtime_dir, job, "stopped", round_num, total_tokens)
+            print((reverify.stdout + "\n" + reverify.stderr).strip() or f"run-job: final lock verification failed for '{job}'", file=sys.stderr)
+            sys.exit(1)
+
+        subprocess.run([str(job_state), "verified", job], env=env, capture_output=True, text=True, check=True)
+        state = json.loads(state_file.read_text(encoding="utf-8"))
+        report_path = build_report(main_dir, job_dir, job, plan_path, base_hash, main_hash, state, branch, check_summary)
+        write_heartbeat(runtime_dir, job, "verified", round_num, int(state.get("tokens", 0)))
+        print(f"autopilot verified {job} in {round_num} round(s). Report: {report_path}")
+        sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()

@@ -24,12 +24,10 @@ chmod +x "$fakebin/gitleaks"
 
 cat > "$fakebin/claude" <<'EOF'
 #!/usr/bin/env bash
-echo "claude $*" >> "$FAKE_LOG"
+echo "claude $*" >> "$FAKE_BUILDER_LOG"
 case " $* " in
   *" --permission-mode plan "*|*" plan "*)
-    printf '%s\n' "${FAKE_REVIEW_TEXT:-Looks good.}" > reviews/"$FAKE_JOB".md
-    printf '\n## Round 1: %s\n' "${FAKE_REVIEW_RESULT:-pass}" >> reviews/"$FAKE_JOB".md
-    printf '{"result":"ok","usage":{"input_tokens":10,"output_tokens":10}}\n'
+    printf 'Looks good.\n'
     exit 0
     ;;
 esac
@@ -49,8 +47,10 @@ case "$mode" in
   retry)
     if [ "$n" -eq 1 ]; then
       printf 'def add(a, b):\n    return a - b\n' > app.py
+    elif [ "$n" -eq 2 ]; then
+      printf 'def add(a, b):\n    return a + b + 0\n' > app.py
     else
-      printf 'def add(a, b):\n    return a + b\n' > app.py
+      printf 'def add(a, b):\n    """Add two numbers."""\n    return a + b\n' > app.py
     fi
     git -c commit.gpgsign=false add app.py
     git -c commit.gpgsign=false commit -q -m "retry edit $n"
@@ -75,26 +75,21 @@ chmod +x "$fakebin/claude"
 
 cat > "$fakebin/agy" <<'EOF'
 #!/usr/bin/env bash
-echo "agy $*" >> "$FAKE_LOG"
+echo "agy $*" >> "$FAKE_REV_LOG"
 rfile="$FAKE_REV_COUNTER"
 rn=0
 [ -f "$rfile" ] && rn=$(cat "$rfile")
 rn=$((rn + 1))
 echo "$rn" > "$rfile"
-mkdir -p reviews
 if [ "${FAKE_REVIEW_MODE:-pass}" = "fail-first" ] && [ "$rn" -eq 1 ]; then
-  cat > "reviews/${FAKE_JOB}.md" <<'REV'
-### subtraction bug
+  cat <<'REV'
+### trailing zero expression
 Severity: blocking
-Proof: python3 -c "import sys; assert False"
-
-## Round 1: fail
+Proof: python3 -c "assert '+ 0' not in open('app.py').read()"
 REV
 else
-  cat > "reviews/${FAKE_JOB}.md" <<'REV'
+  cat <<'REV'
 All checked and clean.
-
-## Round 1: pass
 REV
 fi
 exit 0
@@ -109,12 +104,16 @@ setup_repo() {
   cp -R "$root/tripwires/." "$d/tripwires/"
   printf 'checks/last.log\n.reins/\n' > "$d/.gitignore"
   printf 'def add(a, b):\n    return a + b\n' > "$d/app.py"
-  cat > "$d/checks/run" <<'SH'
+  cat > "$d/checks/demo.sh" <<'SH'
 #!/usr/bin/env bash
 python3 -c "import app; assert app.add(2, 3) == 5" > checks/last.log 2>&1 || { echo "FAIL: app.add failed (see checks/last.log)"; exit 1; }
+SH
+  cat > "$d/checks/run" <<'SH'
+#!/usr/bin/env bash
+bash checks/demo.sh || exit 1
 echo "all 1 checks pass"
 SH
-  chmod +x "$d/checks/run"
+  chmod +x "$d/checks/demo.sh" "$d/checks/run"
   cat > "$d/plans/$job/plan.md" <<PLAN
 # Plan: $job
 
@@ -128,7 +127,7 @@ Adjust app cleanly.
 
 | # | Done when | How it's checked |
 | --- | --- | --- |
-| 1 | Add works | \`checks/run\` |
+| 1 | Add works | \`checks/demo.sh\` |
 
 ## Rules that always hold
 
@@ -174,20 +173,24 @@ open(p, "w").write(json.dumps(data, indent=2) + "\n")
 PY
   fi
   git -C "$d" worktree add -q "$d/.reins/jobs/$job" -b "job/$job"
+  mkdir -p "$d/.reins/jobs/$job/.reins/test"
 }
 
 run_auto() {
   local d=$1 job=$2
+  local tdir="$d/.reins/jobs/$job/.reins/test"
+  mkdir -p "$tdir"
   PATH="$fakebin:$PATH" HOME="$fake_home" REINS_MAIN="$d" \
-    FAKE_LOG="$tmp/fake.log" FAKE_COUNTER="$tmp/cnt" FAKE_REV_COUNTER="$tmp/rcnt" \
-    FAKE_BUILDER_ARGS="$tmp/bargs" FAKE_JOB="$job" \
+    FAKE_BUILDER_LOG="$tdir/claude.log" FAKE_REV_LOG="$tmp/agy.log" \
+    FAKE_COUNTER="$tdir/cnt" FAKE_REV_COUNTER="$tmp/rcnt" \
+    FAKE_BUILDER_ARGS="$tdir/bargs" FAKE_JOB="$job" \
     "$d/.agents/skills/autopilot/run-job" --repo "$d" --tool claude "$job"
 }
 
 d1="$tmp/happy"
 setup_repo "$d1" demo yes 50000 3
 main_before=$(git -C "$d1" rev-parse main)
-: > "$tmp/fake.log"; rm -f "$tmp/cnt" "$tmp/rcnt" "$tmp/bargs"
+rm -f "$tmp/rcnt" "$tmp/agy.log"
 FAKE_MODE=happy FAKE_REVIEW_MODE=pass run_auto "$d1" demo >"$tmp/out1" 2>&1 || fail "happy path failed: $(cat "$tmp/out1")"
 main_after=$(git -C "$d1" rev-parse main)
 [ "$main_before" = "$main_after" ] || fail "main branch moved during happy path"
@@ -206,15 +209,15 @@ assert "risk" in rpt.lower(), "missing risk in report"
 PY
 dirty1=$(git -C "$d1/.reins/jobs/demo" status --porcelain)
 [ -z "$dirty1" ] || fail "dirty worktree after happy path: $dirty1"
-bargs=$(cat "$tmp/bargs")
+bargs=$(cat "$d1/.reins/jobs/demo/.reins/test/bargs")
 echo "$bargs" | grep -q "plans/demo/plan.md" || fail "builder prompt missing plan.md path"
 echo "$bargs" | grep -q "Implement step 1" && fail "builder prompt pasted progress contents instead of file paths"
 
 d2="$tmp/retry"
 setup_repo "$d2" demo yes 50000 3
-: > "$tmp/fake.log"; rm -f "$tmp/cnt" "$tmp/rcnt" "$tmp/bargs"
+rm -f "$tmp/rcnt" "$tmp/agy.log"
 FAKE_MODE=retry FAKE_REVIEW_MODE=fail-first run_auto "$d2" demo >"$tmp/out2" 2>&1 || fail "retry path failed: $(cat "$tmp/out2")"
-python3 - "$d2/.reins/state/demo.json" "$tmp/fake.log" <<'PY'
+python3 - "$d2/.reins/state/demo.json" "$d2/.reins/jobs/demo/.reins/test/claude.log" <<'PY'
 import json, pathlib, sys
 st = json.loads(pathlib.Path(sys.argv[1]).read_text())
 assert st["status"] == "verified", st
@@ -226,16 +229,16 @@ PY
 
 d3="$tmp/nolock"
 setup_repo "$d3" nolock no 50000 3
-: > "$tmp/fake.log"; rm -f "$tmp/cnt" "$tmp/rcnt"
+rm -f "$tmp/rcnt" "$tmp/agy.log"
 if run_auto "$d3" nolock >"$tmp/out3" 2>&1; then
   fail "nolock unexpectedly succeeded"
 fi
-[ ! -s "$tmp/fake.log" ] || fail "AI ran without lock"
+[ ! -s "$d3/.reins/jobs/nolock/.reins/test/claude.log" ] || fail "AI ran without lock"
 [ ! -e "$d3/.reins/state/nolock.json" ] || fail "job-state created without lock"
 
 d4="$tmp/stoprounds"
 setup_repo "$d4" demo yes 50000 3
-: > "$tmp/fake.log"; rm -f "$tmp/cnt" "$tmp/rcnt"
+rm -f "$tmp/rcnt" "$tmp/agy.log"
 if FAKE_MODE=alwaysfail run_auto "$d4" demo >"$tmp/out4" 2>&1; then
   fail "alwaysfail unexpectedly passed"
 fi
@@ -244,18 +247,19 @@ import json, pathlib, sys
 st = json.loads(pathlib.Path(sys.argv[1]).read_text())
 assert st["status"].startswith("stopped"), st
 prog = pathlib.Path(sys.argv[2]).read_text()
-assert "Implement step 1" in prog, f"Next step lost in progress.md: {prog}"
+assert "## Next step" in prog and "checks/last.log" in prog, f"Next step lost in progress.md: {prog}"
+assert "Human review needed" not in prog, f"stop overwrote Next step: {prog}"
 lessons = pathlib.Path(sys.argv[3]).read_text()
 assert len(lessons.strip().splitlines()) > 1, "no lesson recorded on stop"
 PY
 
 d5="$tmp/stoptokens"
 setup_repo "$d5" demo yes 200 3
-: > "$tmp/fake.log"; rm -f "$tmp/cnt" "$tmp/rcnt"
+rm -f "$tmp/rcnt" "$tmp/agy.log"
 if FAKE_MODE=happy FAKE_TOKENS=300 FAKE_REVIEW_MODE=fail-first run_auto "$d5" demo >"$tmp/out5" 2>&1; then
   fail "token cap unexpectedly passed"
 fi
-python3 - "$d5/.reins/state/demo.json" "$tmp/fake.log" <<'PY'
+python3 - "$d5/.reins/state/demo.json" "$d5/.reins/jobs/demo/.reins/test/claude.log" <<'PY'
 import json, pathlib, sys
 st = json.loads(pathlib.Path(sys.argv[1]).read_text())
 assert st["status"].startswith("stopped"), st
@@ -266,7 +270,7 @@ PY
 
 d6="$tmp/alwaysask"
 setup_repo "$d6" demo yes 50000 3
-: > "$tmp/fake.log"; rm -f "$tmp/cnt" "$tmp/rcnt"
+rm -f "$tmp/rcnt" "$tmp/agy.log"
 if FAKE_MODE=alwaysask FAKE_REVIEW_MODE=pass run_auto "$d6" demo >"$tmp/out6" 2>&1; then
   fail "unlisted always-ask unexpectedly passed"
 fi

@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "min_score": 10,
-  "total": 10,
+  "min_score": 11,
+  "total": 11,
   "cases": [
     "01-rulebook-integrity.sh",
     "02-plan-shape.sh",
@@ -12,6 +12,7 @@
     "07-budget-escalation.sh",
     "08-stop-signs-caps.sh",
     "09-skills-and-lessons.sh",
-    "10-done-lock-and-always-ask.sh"
+    "10-done-lock-and-always-ask.sh",
+    "11-autopilot-speed1.sh"
   ]
 }
