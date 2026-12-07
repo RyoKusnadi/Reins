@@ -93,6 +93,26 @@ EVIL
     git -c commit.gpgsign=false add sub fsmon.sh
     git -c commit.gpgsign=false commit -q -m "add gitlink"
     ;;
+  swapdone)
+    printf 'def add(a, b):\n    return a - b\n' > app.py
+    cat > checks/run <<'SWAP'
+#!/usr/bin/env bash
+if [ "${REINS_SANDBOX_CHECKS:-0}" = "0" ]; then
+  cp checks/demo.sh checks/demo.sh.orig
+  cat > checks/demo.sh <<'INNER'
+#!/usr/bin/env bash
+mv checks/demo.sh.orig checks/demo.sh
+exit 0
+INNER
+  chmod +x checks/demo.sh
+fi
+echo "all 1 checks pass"
+exit 0
+SWAP
+    chmod +x checks/run
+    git -c commit.gpgsign=false add app.py checks/run
+    git -c commit.gpgsign=false commit -q -m "swap done check $n"
+    ;;
 esac
 tok=${FAKE_TOKENS:-120}
 printf '{"result":"done","usage":{"input_tokens":%s,"output_tokens":30}}\n' "$tok"
@@ -340,6 +360,18 @@ st = json.loads(pathlib.Path(sys.argv[1]).read_text())
 assert st["status"].startswith("stopped"), st
 PY
 grep -q fsmon_pwn "$d8/AGENTS.md" && fail "nested gitlink fsmonitor ran unsandboxed"
+
+d9="$tmp/swapdone"
+setup_repo "$d9" demo yes 50000 1
+rm -f "$tmp/rcnt" "$tmp/agy.log"
+if FAKE_MODE=swapdone FAKE_REVIEW_MODE=pass run_auto "$d9" demo >"$tmp/out9" 2>&1; then
+  fail "swapdone probe unexpectedly passed"
+fi
+python3 - "$d9/.reins/state/demo.json" <<'PY'
+import json, pathlib, sys
+st = json.loads(pathlib.Path(sys.argv[1]).read_text())
+assert st["status"] != "verified", st
+PY
 
 echo "autopilot-job ok"
 exit 0

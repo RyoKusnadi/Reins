@@ -8,8 +8,10 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
 
 
 def resolve_main(repo_arg: str | None) -> Path:
@@ -330,33 +332,81 @@ def build_report(main_dir: Path, job_dir: Path, job: str, plan_path: Path, base_
     return report_path
 
 
+def assert_branch_not_symref(main_dir: Path, job_dir: Path, branch: str, env: dict[str, str], job: str, runtime_dir: Path, round_num: int, tokens: int) -> None:
+    sym = run_safe_git(job_dir, "symbolic-ref", "-q", f"refs/heads/{branch}")
+    if sym.returncode == 0:
+        halt_with_stop(
+            main_dir, env, job, "1",
+            f"branch ref 'refs/heads/{branch}' is unexpectedly a symref",
+            runtime_dir, round_num, tokens,
+        )
+
+
+def write_last_log(job_dir: Path, content: str) -> None:
+    log_path = job_dir / "checks" / "last.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_path.write_text(content, encoding="utf-8")
+
+
 def run_sandboxed_checks(sandbox: Path, main_dir: Path, job_dir: Path, job: str, head_hash: str, env: dict[str, str]) -> tuple[bool, str]:
     ok_lock, lock_msg = verify_committed_done_checks(main_dir, job_dir, job, head_hash)
     if not ok_lock:
         return False, lock_msg
+    archive = run_safe_git(job_dir, "archive", head_hash, binary=True)
+    if archive.returncode != 0:
+        return False, f"git archive failed for commit {head_hash[:8]}"
     chk_timeout = int(os.environ.get("REINS_CHECK_SECONDS", "300")) + 30
-    try:
-        chk_res = subprocess.run(
-            [str(sandbox), "--check", str(job_dir), "./checks/run"],
-            cwd=str(job_dir), env=env, capture_output=True, text=True, timeout=chk_timeout,
-        )
-    except subprocess.TimeoutExpired:
-        return False, "checks/run timed out"
-    if chk_res.returncode != 0:
-        return False, (chk_res.stdout + "\n" + chk_res.stderr).strip()
-    summary = (chk_res.stdout.strip().splitlines() or ["checks passed"])[-1]
-
     lock_data = json.loads((main_dir / ".reins" / "locks" / f"{job}.json").read_text(encoding="utf-8"))
-    for rel in sorted((lock_data.get("done_checks") or {}).keys()):
+    done_checks = lock_data.get("done_checks") or {}
+    export_dir = Path(tempfile.mkdtemp(prefix="reins-chk-exp-"))
+    try:
+        tar_res = subprocess.run(["/usr/bin/tar", "-x", "-C", str(export_dir)], input=archive.stdout, capture_output=True)
+        if tar_res.returncode != 0:
+            return False, "tar extract failed for check archive"
+
+        for rel, expected_hash in sorted(done_checks.items()):
+            target = export_dir / rel
+            if target.is_symlink() or not target.is_file():
+                return False, f"locked Done check missing in export: {rel}"
+            if hashlib.sha256(target.read_bytes()).hexdigest() != expected_hash:
+                return False, f"locked Done check hash mismatch in export: {rel}"
+            try:
+                res = subprocess.run(
+                    [str(sandbox), "--check", str(export_dir), "bash", rel],
+                    cwd=str(export_dir), env=env, capture_output=True, text=True, timeout=chk_timeout,
+                )
+            except subprocess.TimeoutExpired:
+                write_last_log(job_dir, f"locked Done check {rel} timed out\n")
+                return False, f"locked Done check {rel} timed out"
+            if res.returncode != 0:
+                diag = (res.stdout + "\n" + res.stderr).strip()
+                exp_log = export_dir / "checks" / "last.log"
+                if exp_log.is_file() and not exp_log.is_symlink():
+                    diag = exp_log.read_text(encoding="utf-8", errors="replace")
+                write_last_log(job_dir, diag + "\n")
+                return False, f"locked Done check {rel} failed: {diag}"
+
         try:
-            res = subprocess.run(
-                [str(sandbox), "--check", str(job_dir), "bash", rel],
-                cwd=str(job_dir), env=env, capture_output=True, text=True, timeout=chk_timeout,
+            chk_res = subprocess.run(
+                [str(sandbox), "--check", str(export_dir), "./checks/run"],
+                cwd=str(export_dir), env=env, capture_output=True, text=True, timeout=chk_timeout,
             )
         except subprocess.TimeoutExpired:
-            return False, f"locked Done check {rel} timed out"
-        if res.returncode != 0:
-            return False, f"locked Done check {rel} failed: {(res.stdout + res.stderr).strip()}"
+            write_last_log(job_dir, "checks/run timed out\n")
+            return False, "checks/run timed out"
+        if chk_res.returncode != 0:
+            diag = (chk_res.stdout + "\n" + chk_res.stderr).strip()
+            exp_log = export_dir / "checks" / "last.log"
+            if exp_log.is_file() and not exp_log.is_symlink():
+                diag = exp_log.read_text(encoding="utf-8", errors="replace")
+            write_last_log(job_dir, diag + "\n")
+            return False, diag
+        summary = (chk_res.stdout.strip().splitlines() or ["checks passed"])[-1]
+    finally:
+        shutil.rmtree(export_dir, ignore_errors=True)
+
+    if run_safe_git(job_dir, "status", "--porcelain", "--ignore-submodules=all").stdout.strip():
+        return False, "job worktree modified during checks"
     return True, summary
 
 
@@ -466,6 +516,7 @@ def main() -> None:
         ai_res = subprocess.run(ai_cmd, cwd=str(job_dir), env=env, capture_output=True, text=True)
         assert_main_unmoved(main_dir, main_hash, env, job, runtime_dir, round_num, total_tokens)
         verify_worktree_gitfile(main_dir, job_dir)
+        assert_branch_not_symref(main_dir, job_dir, branch, env, job, runtime_dir, round_num, total_tokens)
         cur_branch = run_safe_git(job_dir, "branch", "--show-current").stdout.strip()
         if cur_branch != branch:
             halt_with_stop(
@@ -560,6 +611,7 @@ def main() -> None:
             msg = commit_lock_msg if not ok_commit_lock else ((reverify.stdout + "\n" + reverify.stderr).strip() or f"final lock verification failed for '{job}'")
             halt_with_stop(main_dir, env, job, "1", msg, runtime_dir, round_num, total_tokens)
 
+        assert_branch_not_symref(main_dir, job_dir, branch, env, job, runtime_dir, round_num, total_tokens)
         ver_res = subprocess.run([str(job_state), "verified", job], env=env, capture_output=True, text=True)
         if ver_res.returncode != 0:
             halt_with_stop(main_dir, env, job, "1", f"job-state verified failed: {(ver_res.stdout + ver_res.stderr).strip()}", runtime_dir, round_num, total_tokens)

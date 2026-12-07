@@ -5,6 +5,7 @@ home=$(cd "$HOME" && pwd -P)
 orig_path=$PATH
 ext_tmp=""
 shim_dir=""
+survivors_found=0
 
 cleanup() {
   PATH=/usr/bin:/bin
@@ -27,6 +28,51 @@ run_with_limit() {
   ' "$@"
 }
 
+reap_survivors() {
+  local tag=$1 tmp_dir=$2
+  local ps_out
+  ps_out=$(/bin/ps eww -axo pid=,ppid=,command= 2>/dev/null || true)
+  /usr/bin/python3 -I - "$tag" "$tmp_dir" "$$" "$ps_out" <<'PY'
+import os, signal, sys
+tag, tmp_dir, self_pid_s, ps_out = sys.argv[1:]
+token = f"REINS_SB_TAG={tag}"
+procs = {}
+for line in ps_out.splitlines():
+    parts = line.strip().split(None, 2)
+    if len(parts) < 3:
+        continue
+    try:
+        pid, ppid = int(parts[0]), int(parts[1])
+    except ValueError:
+        continue
+    procs[pid] = (ppid, parts[2])
+ancestors = {0, 1, os.getpid(), int(self_pid_s)}
+cur = int(self_pid_s)
+while cur in procs and procs[cur][0] not in ancestors:
+    cur = procs[cur][0]
+    ancestors.add(cur)
+ancestors.add(os.getppid())
+killed = []
+for pid, (_, cmd) in procs.items():
+    if pid in ancestors:
+        continue
+    if token in cmd or (tmp_dir and tmp_dir in cmd):
+        try:
+            os.kill(pid, signal.SIGKILL)
+            killed.append(str(pid))
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            killed.append(str(pid))
+if killed:
+    print(f"sandbox: killed surviving child process(es): {' '.join(killed)}", file=sys.stderr)
+    sys.exit(3)
+PY
+  if [ $? -eq 3 ]; then
+    survivors_found=1
+  fi
+}
+
 make_shim() {
   shim_dir=$(mktemp -d "${TMPDIR:-/tmp}/reins-shim-XXXXXX") || exit 2
   shim_dir=$(cd "$shim_dir" && pwd -P)
@@ -45,10 +91,11 @@ if [ "${1:-}" = "--check" ]; then
   ext_tmp=$(cd "$ext_tmp" && pwd -P)
   make_shim
   /bin/mkdir -p "$ext_tmp/work"
+  sb_tag="reins-sb-$$-$(/bin/date +%s)-$RANDOM"
   export TMPDIR="$ext_tmp/work"
   export PATH="$shim_dir:$orig_path"
   cd "$job_dir" || exit 2
-  run_with_limit "${REINS_CHECK_SECONDS:-300}" \
+  REINS_SB_TAG="$sb_tag" run_with_limit "${REINS_CHECK_SECONDS:-300}" \
     sandbox-exec -f "$here/check.sb" \
     -D JOB="$job_dir" \
     -D HOME="$home" \
@@ -57,6 +104,8 @@ if [ "${1:-}" = "--check" ]; then
   rc=$?
   export PATH="$orig_path"
   cd / || true
+  reap_survivors "$sb_tag" "$ext_tmp"
+  [ "$survivors_found" -eq 0 ] || exit 2
   exit $rc
 fi
 
@@ -95,15 +144,22 @@ case "$git_worktree_dir" in
     ;;
 esac
 
+branch_ref="$common_dir/refs/heads/$branch"
+branch_log="$common_dir/logs/refs/heads/$branch"
+/bin/mkdir -p "$common_dir/objects" "$(dirname "$branch_ref")" "$(dirname "$branch_log")"
+
+if [ -L "$branch_ref" ] || GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 /usr/bin/git --git-dir="$common_dir" -c core.fsmonitor= -c core.hooksPath=/dev/null symbolic-ref -q "refs/heads/$branch" >/dev/null 2>&1; then
+  echo "sandbox: branch ref 'refs/heads/$branch' must not be a symref" >&2
+  exit 2
+fi
+
 actual_branch=$(GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 /usr/bin/git -C "$job_dir" -c core.fsmonitor= -c core.hooksPath=/dev/null branch --show-current 2>/dev/null)
 if [ "$actual_branch" != "$branch" ]; then
   echo "sandbox: branch mismatch (expected '$branch', got '$actual_branch')" >&2
   exit 2
 fi
 
-branch_ref="$common_dir/refs/heads/$branch"
-branch_log="$common_dir/logs/refs/heads/$branch"
-/bin/mkdir -p "$common_dir/objects" "$(dirname "$branch_ref")" "$(dirname "$branch_log")"
+before_oid=$(GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 /usr/bin/git --git-dir="$common_dir" -c core.fsmonitor= -c core.hooksPath=/dev/null rev-parse --verify "refs/heads/$branch^{commit}" 2>/dev/null || echo "")
 
 ext_tmp=$(mktemp -d "${TMPDIR:-/tmp}/reins-sb-XXXXXX") || exit 2
 ext_tmp=$(cd "$ext_tmp" && pwd -P)
@@ -112,6 +168,7 @@ claude_tmp="/private/tmp/claude-$(id -u)"
 /bin/mkdir -p "$claude_tmp" "$ext_tmp/work" "$ext_tmp/objects/info" \
   "$ext_tmp/claude-cfg" "$ext_tmp/xdg-config" "$ext_tmp/xdg-cache" "$ext_tmp/xdg-state"
 printf '%s\n' "$common_dir/objects" > "$ext_tmp/objects/info/alternates"
+sb_tag="reins-sb-$$-$(/bin/date +%s)-$RANDOM"
 
 export TMPDIR="$ext_tmp/work"
 export PATH="$shim_dir:$orig_path"
@@ -125,9 +182,7 @@ export GIT_CONFIG_COUNT=1
 export GIT_CONFIG_KEY_0=gc.auto
 export GIT_CONFIG_VALUE_0=0
 
-before_oid=$(GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 /usr/bin/git --git-dir="$common_dir" -c core.fsmonitor= -c core.hooksPath=/dev/null rev-parse --verify "refs/heads/$branch" 2>/dev/null || echo "")
-
-run_with_limit "${REINS_BUILD_SECONDS:-900}" \
+REINS_SB_TAG="$sb_tag" run_with_limit "${REINS_BUILD_SECONDS:-900}" \
   sandbox-exec -f "$here/builder.sb" \
   -D JOB="$job_dir" \
   -D MAIN="$main_dir" \
@@ -147,6 +202,17 @@ unset GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG_COUNT GIT
 export GIT_CONFIG_GLOBAL=/dev/null
 export GIT_CONFIG_NOSYSTEM=1
 cd / || exit 2
+
+reap_survivors "$sb_tag" "$ext_tmp"
+
+if [ -L "$branch_ref" ] || /usr/bin/git --git-dir="$common_dir" -c core.fsmonitor= -c core.hooksPath=/dev/null symbolic-ref -q "refs/heads/$branch" >/dev/null 2>&1 || [ ! -f "$branch_ref" ] || ! grep -Eq '^[0-9a-f]{40}$' "$branch_ref"; then
+  [ -L "$branch_ref" ] && /bin/rm -f "$branch_ref"
+  if [ -n "$before_oid" ]; then
+    /usr/bin/git --git-dir="$common_dir" -c core.fsmonitor= -c core.hooksPath=/dev/null update-ref --no-deref "refs/heads/$branch" "$before_oid"
+  fi
+  echo "sandbox: tampered branch ref 'refs/heads/$branch' rejected and restored" >&2
+  exit 2
+fi
 
 /usr/bin/python3 -I - "$ext_tmp/objects" "$common_dir" <<'PY' || exit 2
 import hashlib, os, re, stat, subprocess, sys, zlib
@@ -188,18 +254,26 @@ for root, dirs, files in os.walk(src_root, followlinks=False):
                 continue
         except (OSError, ValueError, UnicodeDecodeError, zlib.error):
             continue
-        subprocess.run([*git_cmd, "hash-object", "-t", hdr[0], "-w", "--stdin"], input=body, capture_output=True)
+        res = subprocess.run([*git_cmd, "hash-object", "-t", hdr[0], "-w", "--stdin"], input=body, capture_output=True)
+        if res.returncode != 0:
+            sys.exit(1)
 PY
 
-after_oid=$(/usr/bin/git --git-dir="$common_dir" -c core.fsmonitor= -c core.hooksPath=/dev/null rev-parse --verify "refs/heads/$branch" 2>/dev/null || echo "")
+after_oid=$(/usr/bin/git --git-dir="$common_dir" -c core.fsmonitor= -c core.hooksPath=/dev/null rev-parse --verify "refs/heads/$branch^{commit}" 2>/dev/null || echo "")
 if [ -n "$after_oid" ] && [ "$after_oid" != "$before_oid" ]; then
-  if ! /usr/bin/git --git-dir="$common_dir" -c core.fsmonitor= -c core.hooksPath=/dev/null fsck --strict --no-dangling "$after_oid" >/dev/null 2>&1; then
+  if [ -n "$before_oid" ]; then
+    obj_range="${before_oid}..${after_oid}"
+  else
+    obj_range="$after_oid"
+  fi
+  if /usr/bin/git --git-dir="$common_dir" -c core.fsmonitor= -c core.hooksPath=/dev/null rev-list --objects "$obj_range" | /usr/bin/awk '{print $1}' | /usr/bin/git --git-dir="$common_dir" -c core.fsmonitor= -c core.hooksPath=/dev/null cat-file --batch-check='%(objecttype) %(objectname)' | grep -q ' missing$' || ! /usr/bin/git --git-dir="$common_dir" -c core.fsmonitor= -c core.hooksPath=/dev/null fsck --connectivity-only --no-dangling "$after_oid" >/dev/null 2>&1; then
     if [ -n "$before_oid" ]; then
-      /usr/bin/git --git-dir="$common_dir" -c core.fsmonitor= -c core.hooksPath=/dev/null update-ref "refs/heads/$branch" "$before_oid"
+      /usr/bin/git --git-dir="$common_dir" -c core.fsmonitor= -c core.hooksPath=/dev/null update-ref --no-deref "refs/heads/$branch" "$before_oid" "$after_oid"
     fi
-    echo "sandbox: fsck failed on imported branch tip $after_oid" >&2
+    echo "sandbox: object validation failed on branch tip $after_oid" >&2
     exit 2
   fi
 fi
 
+[ "$survivors_found" -eq 0 ] || exit 2
 exit $rc

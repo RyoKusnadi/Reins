@@ -89,6 +89,8 @@ echo evil > "'"$worktree_git"'/commondir" && exit 26
 echo evil > "'"$worktree_git"'/gitdir" && exit 27
 echo evil > "'"$worktree_git"'/config.worktree" && exit 28
 mkdir -p "'"$fake_home"'/.config/git" && echo evil > "'"$fake_home"'/.config/git/config" && exit 29
+shim_dir_inside=$(dirname "$(command -v mktemp)")
+echo evil > "$shim_dir_inside/rm" 2>/dev/null && exit 47
 echo evil > "'"$fake_home"'/.claude.json" && exit 42
 echo evil > "'"$fake_home"'/.claude/settings.json" && exit 30
 echo evil > "'"$fake_home"'/.claude/CLAUDE.md" && exit 31
@@ -179,6 +181,30 @@ dirty=$(git -C "$job_dir" status --porcelain)
 head_msg=$(git -C "$job_dir" log -1 --pretty=%s)
 [ "$head_msg" = "sandbox edit" ] || fail "expected sandbox commit, got '$head_msg'"
 git -C "$main_repo" show job/demo:app.py | grep -q "a + b + 0" || fail "main repo cannot read imported job object"
+
+branch_before=$(git -C "$main_repo" rev-parse job/demo)
+main_before_sym=$(git -C "$main_repo" rev-parse main)
+if HOME="$fake_home" "$sb_job" demo "$job_dir" "$main_repo" job/demo bash -c 'printf "ref: refs/heads/main\n" > "'"$main_repo"'/.git/refs/heads/job/demo"' >"$tmp/sym.out" 2>&1; then
+  fail "sandbox allowed symref write to BRANCH_REF"
+fi
+[ "$(git -C "$main_repo" rev-parse main)" = "$main_before_sym" ] || fail "symref rollback moved main"
+if git -C "$main_repo" symbolic-ref -q refs/heads/job/demo >/dev/null 2>&1; then
+  fail "refs/heads/job/demo remained a symref"
+fi
+[ "$(git -C "$main_repo" rev-parse job/demo)" = "$branch_before" ] || fail "symref probe did not restore branch hash"
+
+mkdir -p "$job_dir/.reins"
+rm -f "$job_dir/.reins/setsid.pid"
+if HOME="$fake_home" "$sb_job" demo "$job_dir" "$main_repo" job/demo python3 -c 'import os, subprocess, time; subprocess.Popen(["python3", "-c", "import os, time; os.setsid(); open(\"'"$job_dir"'/.reins/setsid.pid\", \"w\").write(str(os.getpid())); time.sleep(60)"]); time.sleep(0.3)' >"$tmp/setsid.out" 2>&1; then
+  fail "sandbox did not fail when setsid child survived exit"
+fi
+if [ -s "$job_dir/.reins/setsid.pid" ]; then
+  setsid_pid=$(cat "$job_dir/.reins/setsid.pid")
+  if kill -0 "$setsid_pid" 2>/dev/null; then
+    kill -9 "$setsid_pid" 2>/dev/null || true
+    fail "setsid child $setsid_pid survived after sandbox exited"
+  fi
+fi
 
 echo "autopilot-sandbox ok"
 exit 0

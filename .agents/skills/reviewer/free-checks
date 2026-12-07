@@ -8,7 +8,8 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 if [ -x checks/run ]; then
-  if [ "${REINS_SANDBOX_CHECKS:-0}" = "1" ] && [ -x "$here/../autopilot/sandbox" ]; then
+  if [ "${REINS_SANDBOX_CHECKS:-0}" = "1" ]; then
+    [ -x "$here/../autopilot/sandbox" ] || { echo "free checks: missing autopilot/sandbox" >&2; exit 2; }
     "$here/../autopilot/sandbox" --check "$1" ./checks/run > "$work/checks.txt" 2>&1
   else
     checks/run > "$work/checks.txt" 2>&1
