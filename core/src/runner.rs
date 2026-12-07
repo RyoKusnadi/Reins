@@ -8,12 +8,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use crate::board::{claim_job, safe_git, transition_job, BoardLock};
+use crate::health::kill_process_tree;
 use crate::json::{self, Value};
 
-const SIGKILL: i32 = 9;
-
 extern "C" {
-    fn kill(pid: i32, sig: i32) -> i32;
     fn setpgid(pid: i32, pgid: i32) -> i32;
 }
 
@@ -263,11 +261,18 @@ pub fn race(repo: &Path, job_id: &str, tries: usize, tool: Option<&str>) -> Resu
                 });
             }
 
+            if won_c.load(Ordering::SeqCst) {
+                return;
+            }
             let Ok(child) = cmd.spawn() else {
                 return;
             };
             let pid = child.id();
             pids_c.lock().expect("lock").push(pid);
+            if won_c.load(Ordering::SeqCst) {
+                kill_process_tree(pid as i64);
+                return;
+            }
             let Ok(out) = child.wait_with_output() else {
                 return;
             };
@@ -285,14 +290,15 @@ pub fn race(repo: &Path, job_id: &str, tries: usize, tool: Option<&str>) -> Resu
                     commit,
                     tokens,
                 });
-                for &other_pid in pids_c.lock().expect("lock").iter() {
-                    if other_pid != pid {
-                        let raw = other_pid as i32;
-                        unsafe {
-                            let _ = kill(-raw, SIGKILL);
-                            let _ = kill(raw, SIGKILL);
-                        }
-                    }
+                let to_kill: Vec<u32> = pids_c
+                    .lock()
+                    .expect("lock")
+                    .iter()
+                    .copied()
+                    .filter(|&other_pid| other_pid != pid)
+                    .collect();
+                for other_pid in to_kill {
+                    kill_process_tree(other_pid as i64);
                 }
             }
         });
@@ -308,6 +314,7 @@ pub fn race(repo: &Path, job_id: &str, tries: usize, tool: Option<&str>) -> Resu
         let reset = safe_git(&main_wt, &["reset", "--hard", &w.commit])?;
         if !reset.status.success() {
             cleanup_try_worktrees(repo, job_id, count);
+    let _ = fs::remove_dir_all(repo.join(".reins").join("runtime").join(job_id).join("tries"));
             return Err("failed to fast-forward winning try commit".to_string());
         }
         let try_rt = repo
@@ -340,6 +347,7 @@ pub fn race(repo: &Path, job_id: &str, tries: usize, tool: Option<&str>) -> Resu
             .map_err(|e| format!("job-state verified: {e}"))?;
         if !ver.status.success() {
             cleanup_try_worktrees(repo, job_id, count);
+    let _ = fs::remove_dir_all(repo.join(".reins").join("runtime").join(job_id).join("tries"));
             return Err(format!(
                 "job-state verified failed: {}",
                 String::from_utf8_lossy(&ver.stderr)
@@ -355,6 +363,7 @@ pub fn race(repo: &Path, job_id: &str, tries: usize, tool: Option<&str>) -> Resu
     }
 
     cleanup_try_worktrees(repo, job_id, count);
+    let _ = fs::remove_dir_all(repo.join(".reins").join("runtime").join(job_id).join("tries"));
 
     match win {
         Some(w) => {

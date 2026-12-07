@@ -60,17 +60,80 @@ fn is_safety_path(path: &str) -> bool {
         || p == ".opencode/plugins/reins-tripwires.ts"
 }
 
-fn review_tally_passed(repo: &Path, job: &str) -> bool {
+fn review_tally_passed(repo: &Path, job: &str, commit_hash: &str) -> bool {
     let p = repo.join("reviews").join(format!("{job}.rounds"));
-    let Ok(text) = fs::read_to_string(p) else {
+    let Ok(text) = fs::read_to_string(&p) else {
         return false;
     };
-    text.lines()
+    let last_pass = text
+        .lines()
         .rev()
         .map(str::trim)
         .find(|l| !l.is_empty())
         .map(|l| l == "pass")
-        .unwrap_or(false)
+        .unwrap_or(false);
+    if !last_pass {
+        return false;
+    }
+    let Ok(meta) = fs::metadata(&p) else {
+        return false;
+    };
+    let Ok(modified) = meta.modified() else {
+        return false;
+    };
+    let Ok(mtime_dur) = modified.duration_since(std::time::UNIX_EPOCH) else {
+        return false;
+    };
+    let Ok(ct_out) = safe_git(repo, &["show", "-s", "--format=%ct", commit_hash]) else {
+        return false;
+    };
+    if !ct_out.status.success() {
+        return false;
+    }
+    let Ok(commit_ts) = String::from_utf8_lossy(&ct_out.stdout).trim().parse::<u64>() else {
+        return false;
+    };
+    mtime_dur.as_secs() >= commit_ts
+}
+
+fn lock_verified_for_speed2(repo: &Path, job_id: &str) -> bool {
+    let lock_p = repo.join(".reins").join("locks").join(format!("{job_id}.json"));
+    let Ok(text) = fs::read_to_string(&lock_p) else {
+        return false;
+    };
+    let Ok(val) = json::parse(&text) else {
+        return false;
+    };
+    if val
+        .get("risk")
+        .and_then(|v| v.as_str())
+        .map(str::is_empty)
+        .unwrap_or(true)
+    {
+        return false;
+    }
+    let lock_job = repo.join(".agents").join("skills").join("gates").join("lock-job");
+    let plan_path = repo.join("plans").join(job_id).join("plan.md");
+    if lock_job.is_file() && plan_path.is_file() {
+        let Ok(out) = Command::new(&lock_job)
+            .env("REINS_MAIN", repo)
+            .args([
+                "--job",
+                job_id,
+                "--repo",
+                repo.to_str().unwrap_or("."),
+                "--verify",
+                plan_path.to_str().unwrap_or("."),
+            ])
+            .output()
+        else {
+            return false;
+        };
+        if !out.status.success() {
+            return false;
+        }
+    }
+    true
 }
 
 fn rerated_risk(repo: &Path, job: &Job, target_head: &str) -> String {
@@ -344,17 +407,19 @@ pub fn run_merge_queue(repo: &Path, target_branch: &str) -> Result<Value, String
         let target_head = git_rev(repo, target_branch)?;
         let rerated = rerated_risk(repo, &job_snapshot, &target_head);
         let eff_risk = max_risk(&job_snapshot.locked_risk, &rerated);
-        let rounds_ok = review_tally_passed(repo, &job_snapshot.id);
+        let rounds_ok = review_tally_passed(repo, &job_snapshot.id, &job_snapshot.commit_hash);
+        let lock_ok = lock_verified_for_speed2(repo, &job_snapshot.id);
         let safety_ok =
             job_snapshot.second_yes_checks || !touches_safety_paths(repo, &target_head, &job_snapshot.commit_hash);
         let speed2_allowed = eff_risk != "high"
             && !job_snapshot.manual
+            && lock_ok
             && safety_ok
             && rounds_ok
             && speeds.get(&eff_risk).speed == 2;
 
         if speed2_allowed {
-            if merged_count > 0 {
+            if merged_count > 0 || passed_ids.len() > 1 {
                 let mut re_p = Vec::new();
                 let mut re_f = Vec::new();
                 let mut re_d = Vec::new();

@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::fmt;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
@@ -103,12 +102,6 @@ impl Value {
                 out.push('}');
             }
         }
-    }
-}
-
-impl fmt::Display for Value {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.to_pretty_string())
     }
 }
 

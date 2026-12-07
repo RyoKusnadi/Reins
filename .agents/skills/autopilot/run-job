@@ -263,7 +263,7 @@ def check_branch_always_ask(main_dir: Path, job_dir: Path, base_hash: str, head_
         except (OSError, json.JSONDecodeError) as err:
             print(f"run-job: unreadable lock in try mode: {err}", file=sys.stderr)
             return False
-        allowed = set(lock_data.get("allowed_actions") or [])
+        allowed = set(lock_data.get("allowed_always_ask") or [])
         for rel, verb in pairs:
             cat = locks.always_ask_category(rel, verb)
             if cat and cat not in allowed:

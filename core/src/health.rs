@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -46,23 +46,22 @@ fn check_worker_pid(pid: i64, expected_lstart: Option<&str>) -> (bool, bool) {
         return (false, false);
     }
     let pid_str = pid.to_string();
-    let Ok(lstart_out) = Command::new("/bin/ps")
-        .args(["-p", &pid_str, "-o", "lstart="])
+    let Ok(out) = Command::new("/bin/ps")
+        .args(["-p", &pid_str, "-o", "lstart=,command="])
         .output()
     else {
         return (false, false);
     };
-    let Ok(cmd_out) = Command::new("/bin/ps")
-        .args(["-p", &pid_str, "-o", "command="])
-        .output()
-    else {
-        return (false, false);
-    };
-    if !lstart_out.status.success() || !cmd_out.status.success() {
+    if !out.status.success() {
         return (false, false);
     }
-    let actual_lstart = normalize_ws(&String::from_utf8_lossy(&lstart_out.stdout));
-    let cmd = String::from_utf8_lossy(&cmd_out.stdout);
+    let text = String::from_utf8_lossy(&out.stdout);
+    let toks: Vec<&str> = text.split_whitespace().collect();
+    if toks.len() < 6 {
+        return (false, false);
+    }
+    let actual_lstart = toks[..5].join(" ");
+    let cmd = toks[5..].join(" ");
     let lstart_ok = expected_lstart
         .map(normalize_ws)
         .filter(|s| !s.is_empty())
@@ -72,16 +71,81 @@ fn check_worker_pid(pid: i64, expected_lstart: Option<&str>) -> (bool, bool) {
     (true, lstart_ok && cmd_ok)
 }
 
-fn kill_worker_tree(pid: i64) {
-    if pid <= 1 {
+fn collect_tree(root: i32) -> (Vec<i32>, Vec<i32>) {
+    let self_pid = std::process::id() as i32;
+    let Ok(out) = Command::new("/bin/ps")
+        .args(["-eo", "pid=,ppid=,pgid="])
+        .output()
+    else {
+        return (vec![root], vec![root]);
+    };
+    if !out.status.success() {
+        return (vec![root], vec![root]);
+    }
+    let mut children: BTreeMap<i32, Vec<i32>> = BTreeMap::new();
+    let mut pgid_map: BTreeMap<i32, i32> = BTreeMap::new();
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        let mut cols = line.split_whitespace();
+        let (Some(p_s), Some(pp_s), Some(pg_s)) = (cols.next(), cols.next(), cols.next()) else {
+            continue;
+        };
+        let (Ok(p), Ok(pp), Ok(pg)) = (p_s.parse::<i32>(), pp_s.parse::<i32>(), pg_s.parse::<i32>())
+        else {
+            continue;
+        };
+        pgid_map.insert(p, pg);
+        children.entry(pp).or_default().push(p);
+    }
+    let self_pgid = pgid_map.get(&self_pid).copied();
+    let mut seen = BTreeSet::new();
+    let mut queue = VecDeque::new();
+    let mut pids = Vec::new();
+    let mut pgids = BTreeSet::new();
+    seen.insert(root);
+    queue.push_back(root);
+    if root > 1 && Some(root) != self_pgid {
+        pgids.insert(root);
+    }
+    while let Some(cur) = queue.pop_front() {
+        if cur > 1 && cur != self_pid {
+            pids.push(cur);
+            if let Some(&pg) = pgid_map.get(&cur) {
+                if pg > 1 && Some(pg) != self_pgid {
+                    pgids.insert(pg);
+                }
+            }
+        }
+        if let Some(kids) = children.get(&cur) {
+            for &kid in kids {
+                if seen.insert(kid) {
+                    queue.push_back(kid);
+                }
+            }
+        }
+    }
+    (pids, pgids.into_iter().collect())
+}
+
+pub fn kill_process_tree(root_pid: i64) {
+    if root_pid <= 1 {
         return;
     }
-    let raw = pid as i32;
-    unsafe {
-        let _ = kill(-raw, SIGKILL);
-        let _ = kill(raw, SIGKILL);
+    let raw = root_pid as i32;
+    for pass in 0..2 {
+        let (pids, pgids) = collect_tree(raw);
+        unsafe {
+            for pgid in pgids {
+                let _ = kill(-pgid, SIGKILL);
+            }
+            for p in pids {
+                let _ = kill(p, SIGKILL);
+            }
+        }
+        if pass == 0 {
+            std::thread::sleep(Duration::from_millis(80));
+        }
     }
-    std::thread::sleep(Duration::from_millis(80));
 }
 
 fn clean_dirty_worktree(repo: &Path, job: &str) {
@@ -145,7 +209,7 @@ pub fn run_health(repo: &Path, stale_seconds: u64) -> Result<Value, String> {
         }
 
         if alive && matches_worker {
-            kill_worker_tree(pid);
+            kill_process_tree(pid);
         }
 
         let state_path = repo.join(".reins").join("state").join(format!("{}.json", job.id));
@@ -159,15 +223,6 @@ pub fn run_health(repo: &Path, stale_seconds: u64) -> Result<Value, String> {
                 job.status = "verified".to_string();
                 job.owner = None;
                 job.updated_at = now_epoch();
-                continue;
-            }
-            Some(s) if s.starts_with("stopped") => {
-                clean_dirty_worktree(repo, &job.id);
-                job.status = "parked".to_string();
-                job.owner = None;
-                job.note = s.to_string();
-                job.updated_at = now_epoch();
-                parked.push(Value::Str(job.id.clone()));
                 continue;
             }
             Some("active") => {
@@ -205,15 +260,22 @@ pub fn run_health(repo: &Path, stale_seconds: u64) -> Result<Value, String> {
                     parked.push(Value::Str(job.id.clone()));
                     continue;
                 }
-            }
-            _ => {}
-        }
 
-        clean_dirty_worktree(repo, &job.id);
-        job.status = "ready".to_string();
-        job.owner = None;
-        job.updated_at = now_epoch();
-        restarted.push(Value::Str(job.id.clone()));
+                clean_dirty_worktree(repo, &job.id);
+                job.status = "ready".to_string();
+                job.owner = None;
+                job.updated_at = now_epoch();
+                restarted.push(Value::Str(job.id.clone()));
+            }
+            other => {
+                clean_dirty_worktree(repo, &job.id);
+                job.status = "parked".to_string();
+                job.owner = None;
+                job.note = other.unwrap_or("missing job state").to_string();
+                job.updated_at = now_epoch();
+                parked.push(Value::Str(job.id.clone()));
+            }
+        }
     }
 
     save_board(repo, &board)?;

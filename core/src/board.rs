@@ -367,6 +367,9 @@ pub fn normalize_area(raw: &str) -> String {
     while let Some(rest) = s.strip_prefix("./") {
         s = rest.to_string();
     }
+    if s == "." {
+        return String::new();
+    }
     while s.ends_with("/**") {
         s.truncate(s.len() - 3);
     }
@@ -376,33 +379,10 @@ pub fn normalize_area(raw: &str) -> String {
     while s.ends_with('/') && s.len() > 1 {
         s.pop();
     }
+    if s == "." {
+        return String::new();
+    }
     s
-}
-
-fn glob_match(pat: &str, text: &str) -> bool {
-    let pb = pat.as_bytes();
-    let tb = text.as_bytes();
-    let (mut pi, mut ti, mut star_pi, mut star_ti) = (0usize, 0usize, None, 0usize);
-    while ti < tb.len() {
-        if pi < pb.len() && pb[pi] == tb[ti] {
-            pi += 1;
-            ti += 1;
-        } else if pi < pb.len() && pb[pi] == b'*' {
-            star_pi = Some(pi);
-            star_ti = ti;
-            pi += 1;
-        } else if let Some(sp) = star_pi {
-            pi = sp + 1;
-            star_ti += 1;
-            ti = star_ti;
-        } else {
-            return false;
-        }
-    }
-    while pi < pb.len() && pb[pi] == b'*' {
-        pi += 1;
-    }
-    pi == pb.len()
 }
 
 fn globs_intersect(a: &str, b: &str) -> bool {
@@ -437,7 +417,10 @@ pub fn areas_overlap(a: &str, b: &str) -> bool {
     if na.is_empty() || nb.is_empty() || na == "*" || nb == "*" {
         return true;
     }
-    if na == nb || glob_match(&na, &nb) || glob_match(&nb, &na) || globs_intersect(&na, &nb) {
+    if na == nb {
+        return true;
+    }
+    if (na.contains('*') || nb.contains('*')) && globs_intersect(&na, &nb) {
         return true;
     }
     let a_dir = format!("{na}/");
@@ -773,5 +756,11 @@ mod tests {
             s.record_clean("unknown");
         }
         assert_eq!(s.high.speed, 1);
+    }
+
+    #[test]
+    fn area_overlap_repo_root_dot() {
+        assert!(areas_overlap(".", "src/a.rs"));
+        assert!(areas_overlap("./", "src/a.rs"));
     }
 }
