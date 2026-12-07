@@ -5,6 +5,7 @@
 (allow file-write*
   (subpath (param "JOB"))
   (subpath (param "EXT_TMP"))
+  (subpath (param "CLAUDE_TMP"))
   (subpath (param "GIT_WORKTREE_DIR"))
   (subpath (param "GIT_OBJECTS"))
   (literal (param "BRANCH_REF"))

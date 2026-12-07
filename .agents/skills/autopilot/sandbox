@@ -26,6 +26,8 @@ mkdir -p "$git_objects" "$(dirname "$branch_ref")" "$(dirname "$branch_log")"
 
 ext_tmp=$(mktemp -d "${TMPDIR:-/tmp}/reins-sb-XXXXXX") || exit 2
 ext_tmp=$(cd "$ext_tmp" && pwd -P)
+claude_tmp="/private/tmp/claude-$(id -u)"
+mkdir -p "$claude_tmp"
 trap 'rm -rf "$ext_tmp"' EXIT
 mkdir -p "$ext_tmp/bin" "$ext_tmp/work"
 printf '#!/bin/bash\nfor a; do case $a in -*) ;; *) exec /usr/bin/mktemp "$@";; esac; done\nexec /usr/bin/mktemp "$@" "$TMPDIR/tmp.XXXXXXXX"\n' > "$ext_tmp/bin/mktemp"
@@ -52,6 +54,7 @@ run_with_limit "${REINS_BUILD_SECONDS:-900}" \
   -D MAIN="$main_dir" \
   -D HOME="$home" \
   -D EXT_TMP="$ext_tmp" \
+  -D CLAUDE_TMP="$claude_tmp" \
   -D GIT_WORKTREE_DIR="$git_worktree_dir" \
   -D GIT_OBJECTS="$git_objects" \
   -D BRANCH_REF="$branch_ref" \
