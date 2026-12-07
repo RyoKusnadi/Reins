@@ -133,9 +133,6 @@ PY
 "$bin" --repo "$repo" claim w-a2-2 --job a2 >/dev/null || fail "reclaim a2 after restart"
 "$bin" --repo "$repo" transition a2 building >/dev/null || fail "transition a2 building"
 "$bin" --repo "$repo" health --stale-seconds 1 >/dev/null || fail "health watch pass 2 failed"
-"$bin" --repo "$repo" claim w-a2-3 --job a2 >/dev/null || fail "reclaim a2 before cap"
-"$bin" --repo "$repo" transition a2 building >/dev/null || fail "transition a2 building 2"
-"$bin" --repo "$repo" health --stale-seconds 1 >/dev/null || fail "health watch pass 3 failed"
 python3 - "$repo/.reins/board/board.json" "$repo/.reins/state/a2.json" <<'PY' || fail "Stop 2 park check failed"
 import json, pathlib, sys
 bd = json.loads(pathlib.Path(sys.argv[1]).read_text())
@@ -144,6 +141,19 @@ assert job["status"] == "parked", f"expected parked on Stop 2, got {job}"
 st = json.loads(pathlib.Path(sys.argv[2]).read_text())
 assert st["status"].startswith("stopped"), st
 PY
+
+/bin/sleep 30 &
+sleep_pid=$!
+"$bin" --repo "$repo" add pidj --risk low --areas "pid/reuse.txt" >/dev/null || fail "add pidj"
+"$bin" --repo "$repo" claim w-pidj --job pidj >/dev/null || fail "claim pidj"
+mkdir -p "$repo/.reins/runtime/pidj"
+printf '{"job":"pidj","pid":%s,"stage":"building","round":1,"tokens":0,"updated_at":"2020-01-01T00:00:00Z"}\n' "$sleep_pid" > "$repo/.reins/runtime/pidj/heartbeat.json"
+"$bin" --repo "$repo" health --stale-seconds 1 >/dev/null || fail "health watch pid reuse failed"
+if ! kill -0 "$sleep_pid" 2>/dev/null; then
+  fail "health watch killed unrelated process without matching lstart"
+fi
+kill "$sleep_pid" 2>/dev/null || true
+wait "$sleep_pid" 2>/dev/null || true
 
 echo "board-concurrency ok"
 exit 0

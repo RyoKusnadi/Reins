@@ -1,12 +1,12 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::board::{
-    load_board, load_speeds, now_epoch, parse_risk, read_locked_risk, safe_git, save_board,
-    save_speeds, BoardLock, Job,
+    job_areas_overlap, load_board, load_speeds, now_epoch, parse_risk, read_locked_risk, safe_git,
+    save_board, save_speeds, BoardLock, Job,
 };
 use crate::json::{self, Value};
 
@@ -129,26 +129,30 @@ fn run_batch_checks(repo: &Path, wt: &Path, batch: &[Job]) -> Result<(), String>
             ));
         }
     }
+    let mut done_set = BTreeSet::new();
     for job in batch {
         let lock_p = repo.join(".reins").join("locks").join(format!("{}.json", job.id));
         if let Ok(text) = fs::read_to_string(lock_p) {
             if let Ok(val) = json::parse(&text) {
                 if let Some(done_checks) = val.get("done_checks").and_then(|x| x.as_object()) {
                     for rel in done_checks.keys() {
-                        let res = Command::new(&sandbox)
-                            .env("REINS_MAIN", repo)
-                            .arg("--check")
-                            .arg(wt)
-                            .arg("bash")
-                            .arg(rel)
-                            .output()
-                            .map_err(|e| format!("sandbox {rel}: {e}"))?;
-                        if !res.status.success() {
-                            return Err(format!("locked done check {rel} failed"));
-                        }
+                        done_set.insert(rel.clone());
                     }
                 }
             }
+        }
+    }
+    for rel in done_set {
+        let res = Command::new(&sandbox)
+            .env("REINS_MAIN", repo)
+            .arg("--check")
+            .arg(wt)
+            .arg("bash")
+            .arg(&rel)
+            .output()
+            .map_err(|e| format!("sandbox {rel}: {e}"))?;
+        if !res.status.success() {
+            return Err(format!("locked done check {rel} failed"));
         }
     }
     Ok(())
@@ -240,6 +244,25 @@ pub fn enqueue_job(
 ) -> Result<Job, String> {
     let _lock = BoardLock::acquire(repo)?;
     let mut board = load_board(repo)?;
+    let target_areas = board
+        .find(job_id)
+        .ok_or_else(|| format!("job '{job_id}' not found on board"))?
+        .areas
+        .clone();
+    for other in &board.jobs {
+        if other.id != job_id
+            && matches!(
+                other.status.as_str(),
+                "claimed" | "building" | "checking" | "review" | "merge_queue"
+            )
+            && job_areas_overlap(&target_areas, &other.areas)
+        {
+            return Err(format!(
+                "cannot enqueue '{job_id}': areas overlap with active/queued job '{}'",
+                other.id
+            ));
+        }
+    }
     let job = board
         .find_mut(job_id)
         .ok_or_else(|| format!("job '{job_id}' not found on board"))?;
@@ -279,15 +302,26 @@ pub fn run_merge_queue(repo: &Path, target_branch: &str) -> Result<Value, String
     let mut failed_ids = Vec::new();
     let mut pending = queue;
     while !pending.is_empty() {
+        let mut batch: Vec<Job> = Vec::new();
+        let mut overflow: Vec<Job> = Vec::new();
+        for candidate in pending {
+            if batch.iter().any(|b| job_areas_overlap(&b.areas, &candidate.areas)) {
+                overflow.push(candidate);
+            } else {
+                batch.push(candidate);
+            }
+        }
         let mut deferred = Vec::new();
-        test_batch(repo, target_branch, &pending, &mut passed_ids, &mut failed_ids, &mut deferred)?;
-        if deferred.len() == pending.len() {
+        test_batch(repo, target_branch, &batch, &mut passed_ids, &mut failed_ids, &mut deferred)?;
+        if deferred.len() == batch.len() {
             for j in deferred {
                 failed_ids.push(j.id);
             }
-            break;
+            pending = overflow;
+        } else {
+            deferred.extend(overflow);
+            pending = deferred;
         }
-        pending = deferred;
     }
 
     for fid in &failed_ids {
@@ -435,7 +469,7 @@ pub fn record_merge(
         let p2 = String::from_utf8_lossy(&p2_out.stdout).trim().to_string();
         !job_snap.commit_hash.is_empty() && p2 == job_snap.commit_hash
     } else {
-        !job_snap.commit_hash.is_empty() && git_rev(repo, merge_commit)? == job_snap.commit_hash
+        false
     };
 
     let p1_out = safe_git(repo, &["rev-parse", "--verify", &format!("{merge_commit}^1")])?;

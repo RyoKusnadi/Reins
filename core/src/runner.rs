@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,6 +14,7 @@ const SIGKILL: i32 = 9;
 
 extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
+    fn setpgid(pid: i32, pgid: i32) -> i32;
 }
 
 fn ensure_worktree(repo: &Path, job_id: &str) -> Result<PathBuf, String> {
@@ -76,6 +78,12 @@ pub fn dispatch(repo: &Path, max_workers: usize, tool: Option<&str>) -> Result<V
                 cmd.args(["--tool", t]);
             }
             cmd.arg(&job_id);
+            unsafe {
+                cmd.pre_exec(|| {
+                    let _ = setpgid(0, 0);
+                    Ok(())
+                });
+            }
             let run_out = cmd.output();
             match run_out {
                 Ok(out) if out.status.success() => {
@@ -248,6 +256,12 @@ pub fn race(repo: &Path, job_id: &str, tries: usize, tool: Option<&str>) -> Resu
                 cmd.args(["--tool", t]);
             }
             cmd.arg(&job_s).stdout(Stdio::piped()).stderr(Stdio::piped());
+            unsafe {
+                cmd.pre_exec(|| {
+                    let _ = setpgid(0, 0);
+                    Ok(())
+                });
+            }
 
             let Ok(child) = cmd.spawn() else {
                 return;

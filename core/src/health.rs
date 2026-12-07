@@ -37,27 +37,39 @@ pub fn parse_iso_utc_epoch(raw: &str) -> Option<u64> {
     u64::try_from(secs).ok()
 }
 
-fn check_worker_pid(pid: i64) -> (bool, bool) {
+fn normalize_ws(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn check_worker_pid(pid: i64, expected_lstart: Option<&str>) -> (bool, bool) {
     if pid <= 1 {
         return (false, false);
     }
     let pid_str = pid.to_string();
-    let Ok(out) = Command::new("/bin/ps")
-        .args(["-p", &pid_str, "-o", "lstart=,command="])
+    let Ok(lstart_out) = Command::new("/bin/ps")
+        .args(["-p", &pid_str, "-o", "lstart="])
         .output()
     else {
         return (false, false);
     };
-    if !out.status.success() {
+    let Ok(cmd_out) = Command::new("/bin/ps")
+        .args(["-p", &pid_str, "-o", "command="])
+        .output()
+    else {
+        return (false, false);
+    };
+    if !lstart_out.status.success() || !cmd_out.status.success() {
         return (false, false);
     }
-    let cmd = String::from_utf8_lossy(&out.stdout);
-    let matches_worker = cmd.contains("run-job")
-        || cmd.contains("reins-board")
-        || cmd.contains("claude")
-        || cmd.contains("agy")
-        || cmd.contains("sleep");
-    (true, matches_worker)
+    let actual_lstart = normalize_ws(&String::from_utf8_lossy(&lstart_out.stdout));
+    let cmd = String::from_utf8_lossy(&cmd_out.stdout);
+    let lstart_ok = expected_lstart
+        .map(normalize_ws)
+        .filter(|s| !s.is_empty())
+        .map(|exp| exp == actual_lstart)
+        .unwrap_or(false);
+    let cmd_ok = cmd.contains("run-job") || cmd.contains("reins-board");
+    (true, lstart_ok && cmd_ok)
 }
 
 fn kill_worker_tree(pid: i64) {
@@ -104,7 +116,7 @@ pub fn run_health(repo: &Path, stale_seconds: u64) -> Result<Value, String> {
             .ok()
             .and_then(|t| json::parse(&t).ok());
 
-        let (pid, stage, hb_epoch) = match &hb_val {
+        let (pid, stage, hb_epoch, hb_lstart) = match &hb_val {
             Some(v) => (
                 v.get("pid").and_then(|x| x.as_i64()).unwrap_or(0),
                 v.get("stage").and_then(|x| x.as_str()).unwrap_or("").to_string(),
@@ -112,15 +124,16 @@ pub fn run_health(repo: &Path, stale_seconds: u64) -> Result<Value, String> {
                     .and_then(|x| x.as_str())
                     .and_then(parse_iso_utc_epoch)
                     .unwrap_or(0),
+                v.get("lstart").and_then(|x| x.as_str()).map(str::to_string),
             ),
-            None => (0, String::new(), job.updated_at),
+            None => (0, String::new(), job.updated_at, None),
         };
 
         if matches!(stage.as_str(), "verified" | "stopped") {
             continue;
         }
 
-        let (alive, matches_worker) = check_worker_pid(pid);
+        let (alive, matches_worker) = check_worker_pid(pid, hb_lstart.as_deref());
         let fresh = hb_epoch > 0 && now.saturating_sub(hb_epoch) <= stale_seconds;
         if alive && matches_worker && fresh {
             working.push(Value::Str(job.id.clone()));
@@ -136,48 +149,64 @@ pub fn run_health(repo: &Path, stale_seconds: u64) -> Result<Value, String> {
         }
 
         let state_path = repo.join(".reins").join("state").join(format!("{}.json", job.id));
-        let is_active = fs::read_to_string(&state_path)
+        let state_status = fs::read_to_string(&state_path)
             .ok()
             .and_then(|t| json::parse(&t).ok())
-            .and_then(|v| v.get("status").and_then(|s| s.as_str().map(str::to_string)))
-            .map(|s| s == "active")
-            .unwrap_or(false);
+            .and_then(|v| v.get("status").and_then(|s| s.as_str().map(str::to_string)));
 
-        if is_active {
-            let stop_check = repo.join(".agents").join("skills").join("gates").join("stop-check");
-            let plan_path = repo.join("plans").join(&job.id).join("plan.md");
-            let sc_out = Command::new(&stop_check)
-                .env("REINS_MAIN", repo)
-                .arg(&job.id)
-                .arg("--plan")
-                .arg(&plan_path)
-                .output()
-                .map_err(|e| format!("run stop-check: {e}"))?;
-
-            if !sc_out.status.success() {
+        match state_status.as_deref() {
+            Some("verified") => {
+                job.status = "verified".to_string();
+                job.owner = None;
+                job.updated_at = now_epoch();
+                continue;
+            }
+            Some(s) if s.starts_with("stopped") => {
                 clean_dirty_worktree(repo, &job.id);
                 job.status = "parked".to_string();
                 job.owner = None;
-                job.note = String::from_utf8_lossy(&sc_out.stdout).trim().to_string();
+                job.note = s.to_string();
                 job.updated_at = now_epoch();
                 parked.push(Value::Str(job.id.clone()));
                 continue;
             }
+            Some("active") => {
+                let job_state = repo.join(".agents").join("skills").join("gates").join("job-state");
+                let rs_out = Command::new(&job_state)
+                    .env("REINS_MAIN", repo)
+                    .args(["restart", &job.id])
+                    .output()
+                    .map_err(|e| format!("run job-state restart: {e}"))?;
+                if !rs_out.status.success() {
+                    clean_dirty_worktree(repo, &job.id);
+                    job.status = "parked".to_string();
+                    job.owner = None;
+                    job.note = String::from_utf8_lossy(&rs_out.stderr).trim().to_string();
+                    job.updated_at = now_epoch();
+                    parked.push(Value::Str(job.id.clone()));
+                    continue;
+                }
 
-            let job_state = repo.join(".agents").join("skills").join("gates").join("job-state");
-            let rs_out = Command::new(&job_state)
-                .env("REINS_MAIN", repo)
-                .args(["restart", &job.id])
-                .output()
-                .map_err(|e| format!("run job-state restart: {e}"))?;
-            if !rs_out.status.success() {
-                job.status = "parked".to_string();
-                job.owner = None;
-                job.note = String::from_utf8_lossy(&rs_out.stderr).trim().to_string();
-                job.updated_at = now_epoch();
-                parked.push(Value::Str(job.id.clone()));
-                continue;
+                let stop_check = repo.join(".agents").join("skills").join("gates").join("stop-check");
+                let plan_path = repo.join("plans").join(&job.id).join("plan.md");
+                let sc_out = Command::new(&stop_check)
+                    .env("REINS_MAIN", repo)
+                    .arg(&job.id)
+                    .arg("--plan")
+                    .arg(&plan_path)
+                    .output()
+                    .map_err(|e| format!("run stop-check: {e}"))?;
+                if !sc_out.status.success() {
+                    clean_dirty_worktree(repo, &job.id);
+                    job.status = "parked".to_string();
+                    job.owner = None;
+                    job.note = String::from_utf8_lossy(&sc_out.stdout).trim().to_string();
+                    job.updated_at = now_epoch();
+                    parked.push(Value::Str(job.id.clone()));
+                    continue;
+                }
             }
+            _ => {}
         }
 
         clean_dirty_worktree(repo, &job.id);
@@ -203,5 +232,13 @@ mod tests {
     fn iso_timestamp_parses_accurately() {
         assert_eq!(parse_iso_utc_epoch("1970-01-01T00:00:00Z"), Some(0));
         assert_eq!(parse_iso_utc_epoch("2020-01-01T00:00:00+00:00"), Some(1577836800));
+    }
+
+    #[test]
+    fn normalize_lstart_collapses_spaces() {
+        assert_eq!(
+            normalize_ws("Mon  Dec  7 12:00:00 2026\n"),
+            "Mon Dec 7 12:00:00 2026"
+        );
     }
 }

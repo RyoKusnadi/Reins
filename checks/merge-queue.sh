@@ -145,6 +145,10 @@ for pair in "g1:$c_g1" "bad:$c_bad" "g2:$c_g2" "g3:$c_g3" "c1:$c_c1" "c2:$c_c2";
   cm=${pair##*:}
   "$bin" --repo "$r1" enqueue "$jn" --commit "$cm" --base "$main_before" >/dev/null || fail "enqueue $jn"
 done
+add_and_lock "$r1" ov1 Low "src/"
+if "$bin" --repo "$r1" enqueue ov1 --commit "$c_g1" --base "$main_before" >/dev/null 2>&1; then
+  fail "enqueued overlapping-area job ov1 alongside queued g1"
+fi
 
 PATH="$fakebin:$PATH" HOME="$fake_home" REINS_MAIN="$r1" "$bin" --repo "$r1" merge-queue run >/dev/null || fail "merge-queue bisect run failed"
 [ "$(git -C "$r1" rev-parse main)" = "$main_before" ] || fail "Speed 1 batch moved main"

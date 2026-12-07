@@ -237,15 +237,23 @@ impl Speeds {
     }
 
     pub fn record_clean(&mut self, risk: &str) {
-        if risk == "high" {
-            self.high.streak = self.high.streak.saturating_add(1);
-            self.high.speed = 1;
-            return;
-        }
-        let rs = self.get_mut(risk);
-        rs.streak = rs.streak.saturating_add(1);
-        if rs.streak >= 20 {
-            rs.speed = 2;
+        match risk {
+            "low" => {
+                self.low.streak = self.low.streak.saturating_add(1);
+                if self.low.streak >= 20 {
+                    self.low.speed = 2;
+                }
+            }
+            "medium" => {
+                self.medium.streak = self.medium.streak.saturating_add(1);
+                if self.medium.streak >= 20 {
+                    self.medium.speed = 2;
+                }
+            }
+            _ => {
+                self.high.streak = self.high.streak.saturating_add(1);
+                self.high.speed = 1;
+            }
         }
     }
 
@@ -397,13 +405,39 @@ fn glob_match(pat: &str, text: &str) -> bool {
     pi == pb.len()
 }
 
+fn globs_intersect(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    let (m, n) = (ab.len(), bb.len());
+    let mut dp = vec![vec![false; n + 1]; m + 1];
+    dp[0][0] = true;
+    for i in 1..=m {
+        dp[i][0] = dp[i - 1][0] && ab[i - 1] == b'*';
+    }
+    for j in 1..=n {
+        dp[0][j] = dp[0][j - 1] && bb[j - 1] == b'*';
+    }
+    for i in 1..=m {
+        for j in 1..=n {
+            if ab[i - 1] == b'*' {
+                dp[i][j] = dp[i - 1][j] || dp[i][j - 1];
+            } else if bb[j - 1] == b'*' {
+                dp[i][j] = dp[i][j - 1] || dp[i - 1][j];
+            } else {
+                dp[i][j] = ab[i - 1] == bb[j - 1] && dp[i - 1][j - 1];
+            }
+        }
+    }
+    dp[m][n]
+}
+
 pub fn areas_overlap(a: &str, b: &str) -> bool {
     let na = normalize_area(a);
     let nb = normalize_area(b);
     if na.is_empty() || nb.is_empty() || na == "*" || nb == "*" {
         return true;
     }
-    if na == nb || glob_match(&na, &nb) || glob_match(&nb, &na) {
+    if na == nb || glob_match(&na, &nb) || glob_match(&nb, &na) || globs_intersect(&na, &nb) {
         return true;
     }
     let a_dir = format!("{na}/");
@@ -724,5 +758,20 @@ mod tests {
         s.demote("low");
         assert_eq!(s.low.speed, 1);
         assert_eq!(s.low.streak, 0);
+    }
+
+    #[test]
+    fn area_overlap_wildcard_vs_wildcard() {
+        assert!(areas_overlap("src/*.rs", "src/api.*"));
+        assert!(!areas_overlap("src/*.rs", "src/*.py"));
+    }
+
+    #[test]
+    fn speeds_unknown_risk_never_promotes() {
+        let mut s = Speeds::default();
+        for _ in 0..25 {
+            s.record_clean("unknown");
+        }
+        assert_eq!(s.high.speed, 1);
     }
 }

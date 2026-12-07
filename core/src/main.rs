@@ -32,7 +32,7 @@ fn run_cli() -> Result<String, String> {
         i += 1;
     }
     if rest.is_empty() {
-        return Err("usage: reins-board [--repo DIR] <init|add|promote|claim|transition|list|status|health|enqueue|merge-queue|record-merge|undo|dispatch|race> ...".to_string());
+        return Err("usage: reins-board [--repo DIR] <init|add|promote|claim|transition|list|status|show|health|watch|enqueue|merge-queue|record-merge|undo|dispatch|race> ...".to_string());
     }
     let repo = resolve_main_repo(repo_arg)?;
     let cmd = rest[0].as_str();
@@ -115,14 +115,14 @@ fn run_cli() -> Result<String, String> {
                 .to_value()
                 .to_pretty_string())
         }
-        "list" | "status" => {
+        "list" | "status" | "show" => {
             let board = load_board(&repo)?;
             if let Some(id) = sub.first() {
                 let job = board
                     .find(id)
                     .ok_or_else(|| format!("job '{id}' not found"))?;
                 Ok(job.to_value().to_pretty_string())
-            } else if cmd == "status" {
+            } else if cmd == "status" || cmd == "show" {
                 let speeds = load_speeds(&repo)?;
                 let mut m = std::collections::BTreeMap::new();
                 m.insert("board".to_string(), board.to_value());
@@ -132,7 +132,7 @@ fn run_cli() -> Result<String, String> {
                 Ok(board.to_value().to_pretty_string())
             }
         }
-        "health" => {
+        "health" | "watch" => {
             let mut stale = 120u64;
             let mut k = 0;
             while k < sub.len() {

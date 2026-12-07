@@ -138,6 +138,7 @@ fn write_escaped_str(out: &mut String, s: &str) {
 
 pub fn parse(input: &str) -> Result<Value, String> {
     let mut parser = Parser {
+        src: input,
         bytes: input.as_bytes(),
         pos: 0,
     };
@@ -151,6 +152,7 @@ pub fn parse(input: &str) -> Result<Value, String> {
 }
 
 struct Parser<'a> {
+    src: &'a str,
     bytes: &'a [u8],
     pos: usize,
 }
@@ -245,8 +247,10 @@ impl<'a> Parser<'a> {
     }
 
     fn next_char(&mut self) -> Result<char, String> {
-        let rest = std::str::from_utf8(&self.bytes[self.pos..]).map_err(|e| e.to_string())?;
-        let c = rest.chars().next().ok_or_else(|| "unexpected EOF".to_string())?;
+        let c = self.src[self.pos..]
+            .chars()
+            .next()
+            .ok_or_else(|| "unexpected EOF".to_string())?;
         self.pos += c.len_utf8();
         Ok(c)
     }

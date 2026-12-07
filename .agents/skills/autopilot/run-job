@@ -92,6 +92,21 @@ def verify_worktree_gitfile(main_dir: Path, job_dir: Path) -> None:
 
 
 HEARTBEAT_LOCK = threading.Lock()
+PROCESS_LSTART: str | None = None
+
+
+def get_process_lstart() -> str:
+    global PROCESS_LSTART
+    if PROCESS_LSTART is None:
+        try:
+            res = subprocess.run(
+                ["/bin/ps", "-p", str(os.getpid()), "-o", "lstart="],
+                capture_output=True, text=True, check=False,
+            )
+            PROCESS_LSTART = " ".join(res.stdout.split()) if res.returncode == 0 else ""
+        except OSError:
+            PROCESS_LSTART = ""
+    return PROCESS_LSTART
 
 
 def write_heartbeat(runtime_dir: Path, job: str, stage: str, round_num: int, tokens: int) -> None:
@@ -99,6 +114,7 @@ def write_heartbeat(runtime_dir: Path, job: str, stage: str, round_num: int, tok
     payload = {
         "job": job,
         "pid": os.getpid(),
+        "lstart": get_process_lstart(),
         "stage": stage,
         "round": round_num,
         "tokens": tokens,
@@ -216,7 +232,7 @@ def load_always_ask_checker(main_dir: Path, here: Path):
     return None
 
 
-def check_branch_always_ask(main_dir: Path, job_dir: Path, base_hash: str, head_hash: str, job: str, plan_path: Path, here: Path) -> bool:
+def check_branch_always_ask(main_dir: Path, job_dir: Path, base_hash: str, head_hash: str, job: str, plan_path: Path, here: Path, try_mode: bool = False) -> bool:
     locks = load_always_ask_checker(main_dir, here)
     if locks is None:
         print("run-job: missing tripwires/locks.py; failing closed on always-ask guard", file=sys.stderr)
@@ -239,6 +255,21 @@ def check_branch_always_ask(main_dir: Path, job_dir: Path, base_hash: str, head_
             verb = "deleting" if status == "D" else "writing"
             pairs.append((tokens[idx], verb))
             idx += 1
+
+    if try_mode:
+        lock_file = main_dir / ".reins" / "locks" / f"{job}.json"
+        try:
+            lock_data = json.loads(lock_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as err:
+            print(f"run-job: unreadable lock in try mode: {err}", file=sys.stderr)
+            return False
+        allowed = set(lock_data.get("allowed_actions") or [])
+        for rel, verb in pairs:
+            cat = locks.always_ask_category(rel, verb)
+            if cat and cat not in allowed:
+                print(f"STOP 1: always-ask category '{cat}' on '{rel}' (try mode)", file=sys.stderr)
+                return False
+        return True
 
     stop_check = main_dir / ".agents" / "skills" / "gates" / "stop-check"
     env = os.environ.copy()
@@ -718,7 +749,7 @@ def main() -> None:
                 record_handoff(main_dir, job, plan_path, f"Round {round_num} passed checks; review failed", f"Address blocking review findings in {rev_report}")
             continue
 
-        if not check_branch_always_ask(main_dir, job_dir, base_hash, head_hash, job, plan_path, here):
+        if not check_branch_always_ask(main_dir, job_dir, base_hash, head_hash, job, plan_path, here, try_mode=try_mode):
             write_heartbeat(runtime_dir, job, "stopped", round_num, total_tokens)
             sys.exit(1)
 
