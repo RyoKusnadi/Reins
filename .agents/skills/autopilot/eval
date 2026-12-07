@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+set -u
+root=$(cd "$(dirname "$0")/../../.." && pwd -P)
+common=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || echo "$root/.git")
+main_ws=$(dirname "$common")
+out_file="${REINS_EVAL_OUT:-$main_ws/reviews/reins-mvp-step6a-eval.md}"
+if [ "${1:-}" = "--out" ] && [ -n "${2:-}" ]; then
+  out_file=$2
+fi
+
+tmp=$(mktemp -d) || exit 1
+tmp=$(cd "$tmp" && pwd -P)
+trap 'rm -rf "$tmp"' EXIT
+
+repo="$tmp/demo-repo"
+mkdir -p "$repo/.agents/skills" "$repo/tripwires" "$repo/checks" "$repo/plans/demo" "$repo/memory"
+cp -R "$root/.agents/skills/." "$repo/.agents/skills/"
+cp -R "$root/tripwires/." "$repo/tripwires/"
+
+printf 'checks/last.log\n.reins/\n__pycache__/\n' > "$repo/.gitignore"
+printf 'def multiply(a, b):\n    return a + b\n' > "$repo/calc.py"
+cat > "$repo/checks/calc.sh" <<'SH'
+#!/usr/bin/env bash
+python3 -c "import calc; assert calc.multiply(3, 4) == 12; assert calc.multiply(-2, 5) == -10" > checks/last.log 2>&1 || { echo "FAIL: calc.multiply failed (see checks/last.log)"; exit 1; }
+SH
+cat > "$repo/checks/run" <<'SH'
+#!/usr/bin/env bash
+bash checks/calc.sh || exit 1
+echo "all 1 checks pass"
+SH
+chmod +x "$repo/checks/calc.sh" "$repo/checks/run"
+
+cat > "$repo/plans/demo/plan.md" <<'PLAN'
+# Plan: demo
+
+Approved by human for Speed 1 live eval.
+
+## Ask
+
+Fix multiply in calc.py so multiplication works accurately.
+
+## Done
+
+| # | Done when | How it's checked |
+| --- | --- | --- |
+| 1 | calc.multiply multiplies integers | `checks/calc.sh` |
+
+## Rules that always hold
+
+- Only modify `calc.py`.
+- Keep `calc.py` free of plain comments.
+
+## TLA+ check
+
+Not needed.
+
+## Steps
+
+1. Fix `calc.multiply` in `calc.py`, verify `checks/run`, and commit cleanly on `job/demo`.
+
+## Risk
+
+Low. Tiny isolated multiplication fix in a throwaway demo repo.
+
+## Areas it touches
+
+`calc.py`
+
+## Needs your yes
+
+- Zero new add-ons.
+PLAN
+
+printf '# Lessons\n' > "$repo/memory/lessons.md"
+printf '# Progress: demo\n\n## Done so far\n- Locked plan.\n\n## Next step\nFix multiply in calc.py.\n' > "$repo/plans/demo/progress.md"
+
+git -C "$repo" init -q -b main
+git -C "$repo" config user.email "reins-eval@example.com"
+git -C "$repo" config user.name "Reins Eval"
+git -C "$repo" config commit.gpgsign false
+git -C "$repo" add -A
+git -C "$repo" commit -q -m "base"
+
+REINS_HANDS_ON=1 REINS_MAIN="$repo" "$repo/.agents/skills/gates/lock-job" --repo "$repo" --job demo "$repo/plans/demo/plan.md" >/dev/null || exit 1
+git -C "$repo" worktree add -q "$repo/.reins/jobs/demo" -b job/demo
+
+main_before=$(git -C "$repo" rev-parse main)
+run_log="$tmp/run.log"
+REINS_MAIN="$repo" "$repo/.agents/skills/autopilot/run-job" --repo "$repo" --tool claude --dial small demo >"$run_log" 2>&1
+rc=$?
+main_after=$(git -C "$repo" rev-parse main)
+
+mkdir -p "$(dirname "$out_file")"
+python3 - "$out_file" "$rc" "$main_before" "$main_after" "$repo" "$run_log" <<'PY'
+import json, pathlib, sys
+out, rc, mb, ma, repo_s, log_s = sys.argv[1:]
+repo = pathlib.Path(repo_s)
+def read_opt(p: pathlib.Path) -> str:
+    return p.read_text(encoding="utf-8").strip() if p.is_file() else "(missing)"
+content = (
+    f"# Step 6a Live Autopilot Eval\n\n"
+    f"- **Exit code:** {rc}\n"
+    f"- **`main` before:** `{mb}`\n"
+    f"- **`main` after:** `{ma}`\n"
+    f"- **`main` unchanged:** {'yes' if mb == ma else 'NO'}\n\n"
+    f"## Runner Output\n\n```text\n{read_opt(pathlib.Path(log_s))}\n```\n\n"
+    f"## Job State (`demo.json`)\n\n```json\n{read_opt(repo / '.reins' / 'state' / 'demo.json')}\n```\n\n"
+    f"## Final Heartbeat (`heartbeat.json`)\n\n```json\n{read_opt(repo / '.reins' / 'runtime' / 'demo' / 'heartbeat.json')}\n```\n\n"
+    f"## Report (`plans/demo/report.md`)\n\n{read_opt(repo / 'plans' / 'demo' / 'report.md')}\n\n"
+    f"## Fresh-Eyes Review (`reviews/demo.md`)\n\n{read_opt(repo / 'reviews' / 'demo.md')}\n"
+)
+pathlib.Path(out).write_text(content, encoding="utf-8")
+PY
+
+[ "$rc" -eq 0 ] || { echo "eval failed (see $out_file)"; exit 1; }
+[ "$main_before" = "$main_after" ] || { echo "eval failed: main moved"; exit 1; }
+grep -q '"status": "verified"' "$repo/.reins/state/demo.json" || { echo "eval failed: status not verified"; exit 1; }
+echo "autopilot eval ok: $out_file"
+exit 0
