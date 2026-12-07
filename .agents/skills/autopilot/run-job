@@ -135,7 +135,7 @@ def write_heartbeat(runtime_dir: Path, job: str, stage: str, round_num: int, tok
             raise
 
 
-def start_heartbeat_ticker(runtime_dir: Path, job: str, stage: str, round_num: int, tokens: int) -> threading.Event:
+def start_heartbeat_ticker(runtime_dir: Path, job: str, stage: str, round_num: int, tokens: int):
     stop_evt = threading.Event()
     interval = float(os.environ.get("REINS_HEARTBEAT_SECONDS", "15"))
 
@@ -148,7 +148,12 @@ def start_heartbeat_ticker(runtime_dir: Path, job: str, stage: str, round_num: i
 
     t = threading.Thread(target=beat, daemon=True)
     t.start()
-    return stop_evt
+
+    def stop_and_join() -> None:
+        stop_evt.set()
+        t.join(timeout=2.0)
+
+    return stop_and_join
 
 
 def halt_with_stop(main_dir: Path, env: dict[str, str], job: str, sign: str, reason: str, runtime_dir: Path, round_num: int, tokens: int, try_mode: bool = False) -> None:
@@ -182,24 +187,55 @@ def assert_main_unmoved(main_dir: Path, expected_hash: str, env: dict[str, str],
         )
 
 
-def parse_usage_tokens(raw: str) -> int | None:
-    def extract(obj: object) -> int | None:
+def parse_usage_details(raw: str, context_window: int = 200000) -> dict | None:
+    def extract(obj: object) -> dict | None:
         if not isinstance(obj, dict):
             return None
         usage = obj.get("usage")
         if isinstance(usage, dict):
-            total = (
-                int(usage.get("input_tokens", 0) or 0)
-                + int(usage.get("output_tokens", 0) or 0)
-                + int(usage.get("cache_creation_input_tokens", 0) or 0)
-                + (int(usage.get("cache_read_input_tokens", 0) or 0) // 10)
-            )
+            inp = int(usage.get("input_tokens", 0) or 0)
+            out = int(usage.get("output_tokens", 0) or 0)
+            cc = int(usage.get("cache_creation_input_tokens", 0) or 0)
+            cr = int(usage.get("cache_read_input_tokens", 0) or 0)
+            total = inp + out + cc + (cr // 10)
             if total > 0 or any(k in usage for k in ("input_tokens", "output_tokens")):
-                return total
+                mem_tok = inp + cc + cr
+                mem_pct = round(100.0 * mem_tok / max(1, context_window), 2)
+                reuse_pct = round(100.0 * cr / mem_tok, 2) if mem_tok > 0 else 0.0
+                return {
+                    "input_tokens": inp,
+                    "output_tokens": out,
+                    "cache_creation_tokens": cc,
+                    "cache_read_tokens": cr,
+                    "total_tokens": total,
+                    "memory_tokens": mem_tok,
+                    "memory_pct": mem_pct,
+                    "reuse_pct": reuse_pct,
+                }
             if "total_tokens" in usage:
-                return int(usage.get("total_tokens", 0) or 0)
+                t = int(usage.get("total_tokens", 0) or 0)
+                return {
+                    "input_tokens": t,
+                    "output_tokens": 0,
+                    "cache_creation_tokens": 0,
+                    "cache_read_tokens": 0,
+                    "total_tokens": t,
+                    "memory_tokens": t,
+                    "memory_pct": round(100.0 * t / max(1, context_window), 2),
+                    "reuse_pct": 0.0,
+                }
         if "total_tokens" in obj:
-            return int(obj.get("total_tokens", 0) or 0)
+            t = int(obj.get("total_tokens", 0) or 0)
+            return {
+                "input_tokens": t,
+                "output_tokens": 0,
+                "cache_creation_tokens": 0,
+                "cache_read_tokens": 0,
+                "total_tokens": t,
+                "memory_tokens": t,
+                "memory_pct": round(100.0 * t / max(1, context_window), 2),
+                "reuse_pct": 0.0,
+            }
         return None
 
     text = raw.strip()
@@ -217,10 +253,34 @@ def parse_usage_tokens(raw: str) -> int | None:
             except json.JSONDecodeError:
                 continue
             if isinstance(parsed, dict) and parsed.get("type") == "result":
-                tok = extract(parsed)
-                if tok is not None:
-                    return tok
+                det = extract(parsed)
+                if det is not None:
+                    return det
     return None
+
+
+def parse_usage_tokens(raw: str) -> int | None:
+    det = parse_usage_details(raw)
+    return int(det["total_tokens"]) if det is not None else None
+
+
+def append_usage_record(runtime_dir: Path, job: str, helper: str, tool: str, round_num: int, details: dict) -> None:
+    runtime_dir.mkdir(parents=True, exist_ok=True)
+    record = {
+        "job": job,
+        "helper": helper,
+        "round": round_num,
+        "tool": tool,
+        **details,
+        "recorded_at": datetime.now(timezone.utc).isoformat(),
+    }
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(runtime_dir / "usage.jsonl"), flags, 0o600)
+    try:
+        with os.fdopen(fd, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, separators=(",", ":")) + "\n")
+    except Exception:
+        raise
 
 
 def load_always_ask_checker(main_dir: Path, here: Path):
@@ -580,6 +640,7 @@ def main() -> None:
     review_tool = main_dir / ".agents" / "skills" / "reviewer" / "review"
     progress_path = main_dir / "plans" / job / "progress.md"
     tool = choose_builder_tool(args.tool)
+    build_seconds = int(os.environ.get("REINS_BUILD_SECONDS", "1800"))
     rev_timeout = int(os.environ.get("REINS_REVIEW_SECONDS", "900")) + 60
     try_tokens = 0
     try_round = 0
@@ -637,11 +698,19 @@ def main() -> None:
         else:
             ai_cmd = [str(sandbox), job, str(job_dir), str(main_dir), branch, "agy", *budget_flags, "--mode", "accept-edits", "--output-format", "json", *add_flags, "--print-timeout", "600s", "-p", prompt]
 
-        ticker = start_heartbeat_ticker(runtime_dir, job, "building", round_num, total_tokens)
+        build_env = env.copy()
+        build_env["REINS_BUILD_SECONDS"] = str(build_seconds)
+        stop_ticker = start_heartbeat_ticker(runtime_dir, job, "building", round_num, total_tokens)
         try:
-            ai_res = subprocess.run(ai_cmd, cwd=str(job_dir), env=env, capture_output=True, text=True)
+            ai_res = subprocess.run(ai_cmd, cwd=str(job_dir), env=build_env, capture_output=True, text=True, timeout=build_seconds + 60)
+            ai_rc = ai_res.returncode
+            ai_stdout = ai_res.stdout
+        except subprocess.TimeoutExpired as exc:
+            ai_rc = 124
+            raw_out = exc.stdout or ""
+            ai_stdout = raw_out.decode("utf-8", errors="replace") if isinstance(raw_out, bytes) else raw_out
         finally:
-            ticker.set()
+            stop_ticker()
         assert_main_unmoved(main_dir, main_hash, env, job, runtime_dir, round_num, total_tokens, allow_advance=allow_main, try_mode=try_mode)
         verify_worktree_gitfile(main_dir, job_dir)
         assert_branch_not_symref(main_dir, job_dir, branch, env, job, runtime_dir, round_num, total_tokens, try_mode=try_mode)
@@ -653,14 +722,26 @@ def main() -> None:
                 runtime_dir, round_num, total_tokens, try_mode=try_mode,
             )
 
-        parsed_tokens = parse_usage_tokens(ai_res.stdout)
-        if parsed_tokens is None:
+        parsed_details = parse_usage_details(ai_stdout)
+        if parsed_details is None:
             caps = state.get("caps") or {}
             max_tok = int(caps.get("max_tokens", 200000))
             max_rnd = max(1, int(caps.get("max_rounds", 3)))
             used_tokens = max(1, max_tok // max_rnd)
+            usage_rec = {
+                "input_tokens": used_tokens,
+                "output_tokens": 0,
+                "cache_creation_tokens": 0,
+                "cache_read_tokens": 0,
+                "total_tokens": used_tokens,
+                "memory_tokens": used_tokens,
+                "memory_pct": round(100.0 * used_tokens / max(1, max_tok), 2),
+                "reuse_pct": 0.0,
+            }
         else:
-            used_tokens = parsed_tokens
+            used_tokens = int(parsed_details["total_tokens"])
+            usage_rec = parsed_details
+        append_usage_record(runtime_dir, job, "builder", tool, round_num, usage_rec)
 
         if try_mode:
             try_round += 1
@@ -674,13 +755,13 @@ def main() -> None:
             state = json.loads(state_file.read_text(encoding="utf-8"))
             total_tokens = int(state.get("tokens", 0))
 
-        if ai_res.returncode == 2:
+        if ai_rc == 2:
             halt_with_stop(main_dir, env, job, "1", "sandbox integrity violation (exit 2)", runtime_dir, round_num, total_tokens, try_mode=try_mode)
 
-        if ai_res.returncode != 0:
+        if ai_rc != 0:
             failures += 1
             if not try_mode:
-                record_handoff(main_dir, job, plan_path, f"Round {round_num} builder exited {ai_res.returncode}", f"Fix builder failure and inspect {last_log}")
+                record_handoff(main_dir, job, plan_path, f"Round {round_num} builder exited {ai_rc}", f"Fix builder failure and inspect {last_log}")
             continue
 
         write_heartbeat(runtime_dir, job, "proving", round_num, total_tokens)
@@ -701,11 +782,11 @@ def main() -> None:
         if has_gitlink_change(job_dir, base_hash, head_hash):
             halt_with_stop(main_dir, env, job, "1", "unapproved gitlink/submodule (mode 160000) in branch diff", runtime_dir, round_num, total_tokens, try_mode=try_mode)
 
-        ticker_chk = start_heartbeat_ticker(runtime_dir, job, "proving", round_num, total_tokens)
+        stop_chk = start_heartbeat_ticker(runtime_dir, job, "proving", round_num, total_tokens)
         try:
             chk_ok, check_summary = run_sandboxed_checks(sandbox, main_dir, job_dir, runtime_dir, job, head_hash, env)
         finally:
-            ticker_chk.set()
+            stop_chk()
         assert_main_unmoved(main_dir, main_hash, env, job, runtime_dir, round_num, total_tokens, allow_advance=allow_main, try_mode=try_mode)
         if git_rev(job_dir, "HEAD") != head_hash:
             halt_with_stop(main_dir, env, job, "1", "branch HEAD changed during checks", runtime_dir, round_num, total_tokens, try_mode=try_mode)
@@ -732,14 +813,14 @@ def main() -> None:
         rev_env["GIT_CONFIG_VALUE_2"] = "cat"
         rev_env["GIT_CONFIG_KEY_3"] = "protocol.file.allow"
         rev_env["GIT_CONFIG_VALUE_3"] = "never"
-        ticker_rev = start_heartbeat_ticker(runtime_dir, job, "reviewing", round_num, total_tokens)
+        stop_rev = start_heartbeat_ticker(runtime_dir, job, "reviewing", round_num, total_tokens)
         try:
             rev_res = subprocess.run([str(review_tool), str(plan_path)], cwd=str(job_dir), env=rev_env, capture_output=True, text=True, timeout=rev_timeout)
             rev_rc = rev_res.returncode
         except subprocess.TimeoutExpired:
             rev_rc = 124
         finally:
-            ticker_rev.set()
+            stop_rev()
         assert_main_unmoved(main_dir, main_hash, env, job, runtime_dir, round_num, total_tokens, allow_advance=allow_main, try_mode=try_mode)
         if git_rev(job_dir, "HEAD") != head_hash:
             halt_with_stop(main_dir, env, job, "1", "branch HEAD changed during review", runtime_dir, round_num, total_tokens, try_mode=try_mode)

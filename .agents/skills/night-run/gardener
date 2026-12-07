@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import os
+import plistlib
+import re
+import subprocess
+import sys
+import tempfile
+from datetime import date, datetime
+from pathlib import Path
+
+LESSON_DATE_RE = re.compile(r"^\s*[-*]\s*(\d{4}-\d{2}-\d{2})\b")
+TAG_RE = re.compile(r"\[tag:([a-zA-Z0-9._-]+)\]", re.I)
+BACKTICK_DIR_RE = re.compile(r"`([^`\s]+/)`")
+
+
+def resolve_repo(repo_arg: str | None) -> Path:
+    if repo_arg:
+        return Path(os.path.realpath(repo_arg))
+    if os.environ.get("REINS_MAIN"):
+        return Path(os.path.realpath(os.environ["REINS_MAIN"]))
+    res = subprocess.run(
+        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode == 0 and res.stdout.strip():
+        return Path(os.path.realpath(res.stdout.strip())).parent
+    return Path(os.path.realpath(os.getcwd()))
+
+
+def atomic_write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".gardener.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
+
+
+def audit_lessons(repo: Path, stale_days: int, today_date: date) -> tuple[list[dict], list[str]]:
+    lessons_file = repo / "memory" / "lessons.md"
+    if not lessons_file.is_file():
+        return [], []
+    stale: list[dict] = []
+    tag_counts: dict[str, int] = {}
+    for line in lessons_file.read_text(encoding="utf-8").splitlines():
+        m_date = LESSON_DATE_RE.match(line)
+        if m_date:
+            try:
+                entry_date = datetime.strptime(m_date.group(1), "%Y-%m-%d").date()
+                age = (today_date - entry_date).days
+                if age > stale_days:
+                    m_tag = TAG_RE.search(line)
+                    stale.append(
+                        {
+                            "date": m_date.group(1),
+                            "age_days": age,
+                            "tag": m_tag.group(1).lower() if m_tag else "untagged",
+                            "text": line.strip(),
+                        }
+                    )
+            except ValueError:
+                pass
+        for t in TAG_RE.findall(line):
+            key = t.lower()
+            tag_counts[key] = tag_counts.get(key, 0) + 1
+    escalations = sorted(k for k, cnt in tag_counts.items() if cnt >= 2)
+    return stale, escalations
+
+
+def score_to_grade(done_n: int, problem_n: int) -> str:
+    if problem_n == 0:
+        return "A"
+    if problem_n == 1 and done_n >= 1:
+        return "B"
+    if done_n > 0 or problem_n == 1:
+        return "C"
+    return "D"
+
+
+def compute_area_grades(repo: Path) -> dict[str, str]:
+    stats: dict[str, list[int]] = {}
+    board_file = repo / ".reins" / "board" / "board.json"
+    if board_file.is_file():
+        try:
+            bd = json.loads(board_file.read_text(encoding="utf-8"))
+            for job in bd.get("jobs") or []:
+                status = str(job.get("status") or "")
+                areas = job.get("areas") or ["general"]
+                for area in areas:
+                    rec = stats.setdefault(str(area), [0, 0])
+                    if status in ("done", "verified"):
+                        rec[0] += 1
+                    elif status == "parked" or status.startswith("stopped"):
+                        rec[1] += 1
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    last_log = repo / "checks" / "last.log"
+    if last_log.is_file():
+        try:
+            txt = last_log.read_text(encoding="utf-8", errors="replace")
+            fail_lines = [l for l in txt.splitlines() if l.startswith("FAIL ")]
+            if fail_lines:
+                rec = stats.setdefault("checks/", [0, 0])
+                rec[1] += len(fail_lines)
+        except OSError:
+            pass
+
+    reviews_dir = repo / "reviews"
+    if reviews_dir.is_dir():
+        for rf in sorted(reviews_dir.glob("*.rounds")):
+            try:
+                lines = [l.strip() for l in rf.read_text(encoding="utf-8").splitlines() if l.strip()]
+            except OSError:
+                continue
+            if lines:
+                rec = stats.setdefault(f"reviews/{rf.stem}", [0, 0])
+                if lines[-1] == "pass":
+                    rec[0] += 1
+                else:
+                    rec[1] += 1
+
+    return {area: score_to_grade(v[0], v[1]) for area, v in sorted(stats.items())}
+
+
+def check_agents_md(repo: Path) -> tuple[bool, int, list[str]]:
+    agents_file = repo / "AGENTS.md"
+    if not agents_file.is_file():
+        return False, 0, ["missing AGENTS.md"]
+    text = agents_file.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    problems: list[str] = []
+    if len(lines) > 100:
+        problems.append(f"AGENTS.md has {len(lines)} lines (limit 100)")
+    for rel in sorted(set(BACKTICK_DIR_RE.findall(text))):
+        if rel.startswith(".") and rel in (".reins/jobs/<job>/",):
+            continue
+        clean = rel.split("<", 1)[0].rstrip("/")
+        if clean and not (repo / clean).exists():
+            problems.append(f"AGENTS.md references missing path: {rel}")
+    return len(problems) == 0, len(lines), problems
+
+
+def render_markdown(report: dict) -> str:
+    lines = [
+        f"# Gardener Report ({report['today']})",
+        "",
+        f"- **AGENTS.md:** {'OK' if report['agents_ok'] else 'PROBLEM'} ({report['agents_lines']}/100 lines)",
+        f"- **Stale lessons (>{report['stale_days']}d):** {len(report['stale_lessons'])}",
+        f"- **Escalation candidates (2x+ tag):** {', '.join(report['escalations']) if report['escalations'] else 'none'}",
+        "",
+        "## Area grades",
+        "",
+    ]
+    if report["area_grades"]:
+        lines.extend(["| Area | Grade |", "| --- | --- |"])
+        for area, grade in sorted(report["area_grades"].items()):
+            lines.append(f"| `{area}` | {grade} |")
+    else:
+        lines.append("- No board or review activity recorded yet.")
+    lines.append("")
+    if report["stale_lessons"]:
+        lines.extend(["## Stale lessons to refresh", ""])
+        for item in report["stale_lessons"]:
+            lines.append(f"- `{item['date']}` ({item['age_days']}d, tag `{item['tag']}`): {item['text']}")
+        lines.append("")
+    if report["agents_problems"]:
+        lines.extend(["## AGENTS.md issues", ""])
+        for p in report["agents_problems"]:
+            lines.append(f"- {p}")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def build_plist(repo: Path) -> str:
+    home = str(Path.home())
+    script = str(repo / ".agents" / "skills" / "night-run" / "gardener")
+    payload = {
+        "Label": "com.reins.gardener",
+        "ProgramArguments": ["/opt/homebrew/bin/python3", script, "--repo", str(repo), "--check-agents"],
+        "StartCalendarInterval": [{"Hour": 5, "Minute": 30}],
+        "EnvironmentVariables": {
+            "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+            "REINS_MAIN": str(repo),
+        },
+        "WorkingDirectory": str(repo),
+        "StandardOutPath": f"{home}/Library/Logs/com.reins.gardener.out.log",
+        "StandardErrorPath": f"{home}/Library/Logs/com.reins.gardener.err.log",
+        "ThrottleInterval": 60,
+    }
+    return plistlib.dumps(payload, sort_keys=False).decode("utf-8")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Plain-code Gardener: audit lessons, grade areas, check AGENTS.md.")
+    parser.add_argument("--repo", help="Main repo root")
+    parser.add_argument("--stale-days", type=int, default=30)
+    parser.add_argument("--today", default=date.today().isoformat())
+    parser.add_argument("--check-agents", action="store_true")
+    parser.add_argument("--render-plist", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+
+    repo = resolve_repo(args.repo)
+    if args.render_plist:
+        sys.stdout.write(build_plist(repo))
+        return
+
+    today_date = datetime.strptime(args.today, "%Y-%m-%d").date()
+    stale, escalations = audit_lessons(repo, args.stale_days, today_date)
+    grades = compute_area_grades(repo)
+    agents_ok, agents_lines, agents_problems = check_agents_md(repo)
+
+    report = {
+        "today": args.today,
+        "stale_days": args.stale_days,
+        "stale_lessons": stale,
+        "escalations": escalations,
+        "area_grades": grades,
+        "agents_ok": agents_ok,
+        "agents_lines": agents_lines,
+        "agents_problems": agents_problems,
+    }
+    atomic_write(repo / "memory" / "gardener.md", render_markdown(report))
+
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(
+            f"gardener: agents={'ok' if agents_ok else 'fail'} ({agents_lines} lines), "
+            f"stale={len(stale)}, escalations={len(escalations)}, areas={len(grades)}"
+        )
+
+    if args.check_agents and not agents_ok:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

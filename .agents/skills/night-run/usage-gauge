@@ -1,0 +1,318 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+
+def resolve_repo(repo_arg: str | None) -> Path:
+    if repo_arg:
+        return Path(os.path.realpath(repo_arg))
+    if os.environ.get("REINS_MAIN"):
+        return Path(os.path.realpath(os.environ["REINS_MAIN"]))
+    res = subprocess.run(
+        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode == 0 and res.stdout.strip():
+        return Path(os.path.realpath(res.stdout.strip())).parent
+    return Path(os.path.realpath(os.getcwd()))
+
+
+def memory_zone(pct: float) -> str:
+    if pct < 40.0:
+        return "sharp"
+    if pct < 60.0:
+        return "wrap-up"
+    return "foggy"
+
+
+def extract_json_payload(raw: str) -> dict | None:
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        obj = json.loads(text)
+        if isinstance(obj, dict):
+            return obj
+    except json.JSONDecodeError:
+        pass
+    for line in reversed(text.splitlines()):
+        s = line.strip()
+        if not s.startswith("{"):
+            continue
+        try:
+            obj = json.loads(s)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and ("command" in obj or "groups" in obj):
+            return obj
+    return None
+
+
+def read_quota(quota_file: str | None) -> tuple[float | None, float | None, list[dict], str | None]:
+    if quota_file:
+        try:
+            raw = Path(quota_file).read_text(encoding="utf-8")
+        except OSError as err:
+            return None, None, [], f"quota file unreadable: {err}"
+    else:
+        try:
+            res = subprocess.run(
+                ["agy", "usage", "--json"],
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+        except (OSError, subprocess.SubprocessError) as err:
+            return None, None, [], f"agy usage failed: {err}"
+        if res.returncode != 0:
+            return None, None, [], f"agy usage exited {res.returncode}"
+        raw = res.stdout
+
+    payload = extract_json_payload(raw)
+    if not payload:
+        return None, None, [], "invalid quota json"
+
+    groups = payload.get("groups")
+    if groups is None:
+        groups = (payload.get("command") or {}).get("data", {}).get("groups")
+    if not isinstance(groups, list) or not groups:
+        return None, None, [], "missing groups in quota json"
+
+    weekly_vals: list[float] = []
+    five_h_vals: list[float] = []
+    summary_groups: list[dict] = []
+    for grp in groups:
+        if not isinstance(grp, dict):
+            continue
+        buckets = grp.get("buckets") or []
+        g_entry = {"name": grp.get("name", "unknown"), "weekly_pct": None, "five_hour_pct": None}
+        for b in buckets:
+            if not isinstance(b, dict):
+                continue
+            win = b.get("window")
+            frac = b.get("remaining_fraction")
+            if not isinstance(frac, (int, float)):
+                continue
+            pct = round(max(0.0, min(1.0, float(frac))) * 100.0, 1)
+            if win == "weekly":
+                weekly_vals.append(pct)
+                g_entry["weekly_pct"] = pct
+            elif win == "5h":
+                five_h_vals.append(pct)
+                g_entry["five_hour_pct"] = pct
+        summary_groups.append(g_entry)
+
+    w_min = min(weekly_vals) if weekly_vals else None
+    h5_min = min(five_h_vals) if five_h_vals else None
+    if w_min is None or h5_min is None:
+        return w_min, h5_min, summary_groups, "missing weekly or 5h bucket"
+    return w_min, h5_min, summary_groups, None
+
+
+def add_bucket(target: dict, key: str, rec: dict) -> None:
+    b = target.setdefault(
+        key,
+        {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cache_read_tokens": 0,
+            "cache_creation_tokens": 0,
+            "total_tokens": 0,
+            "rounds": 0,
+            "memory_tokens": 0,
+            "memory_pct": 0.0,
+            "memory_zone": "sharp",
+            "reuse_pct": 0.0,
+        },
+    )
+    b["input_tokens"] += int(rec.get("input_tokens", 0) or 0)
+    b["output_tokens"] += int(rec.get("output_tokens", 0) or 0)
+    b["cache_read_tokens"] += int(rec.get("cache_read_tokens", 0) or 0)
+    b["cache_creation_tokens"] += int(rec.get("cache_creation_tokens", 0) or 0)
+    b["total_tokens"] += int(rec.get("total_tokens", 0) or 0)
+    b["rounds"] += 1
+
+
+def finalize_bucket(b: dict, context_window: int) -> None:
+    mem = b["input_tokens"] + b["cache_creation_tokens"] + b["cache_read_tokens"]
+    if mem > 0:
+        b["reuse_pct"] = round(100.0 * b["cache_read_tokens"] / mem, 2)
+    else:
+        b["reuse_pct"] = 0.0
+    if "memory_pct" not in b or b["memory_pct"] == 0.0:
+        last_mem = int(b.get("memory_tokens", 0) or 0)
+        b["memory_pct"] = round(100.0 * last_mem / max(1, context_window), 2) if last_mem > 0 else 0.0
+    b["memory_zone"] = memory_zone(float(b["memory_pct"]))
+
+
+def collect_telemetry(repo: Path, context_window: int) -> dict:
+    runtime = repo / ".reins" / "runtime"
+    files: list[Path] = []
+    if runtime.is_dir():
+        files.extend(sorted(runtime.glob("*/usage.jsonl")))
+        files.extend(sorted(runtime.glob("*/tries/*/usage.jsonl")))
+
+    by_job: dict[str, dict] = {}
+    by_helper: dict[str, dict] = {}
+    by_tool: dict[str, dict] = {}
+    job_round_reuse: dict[str, list[tuple[float, int]]] = {}
+    alarm_reasons: list[str] = []
+
+    for f in files:
+        try:
+            lines = f.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            s = line.strip()
+            if not s:
+                continue
+            try:
+                rec = json.loads(s)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(rec, dict):
+                continue
+            job = str(rec.get("job") or f.parent.name)
+            helper = str(rec.get("helper") or "builder")
+            tool = str(rec.get("tool") or "unknown")
+            add_bucket(by_job, job, rec)
+            add_bucket(by_helper, helper, rec)
+            add_bucket(by_tool, tool, rec)
+            mem_tok = int(
+                rec.get("memory_tokens")
+                or (int(rec.get("input_tokens", 0) or 0) + int(rec.get("cache_creation_tokens", 0) or 0) + int(rec.get("cache_read_tokens", 0) or 0))
+            )
+            mem_pct = float(rec.get("memory_pct") if rec.get("memory_pct") is not None else round(100.0 * mem_tok / max(1, context_window), 2))
+            reuse_pct = float(rec.get("reuse_pct") if rec.get("reuse_pct") is not None else (round(100.0 * int(rec.get("cache_read_tokens", 0) or 0) / mem_tok, 2) if mem_tok > 0 else 0.0))
+            for b in (by_job[job], by_helper[helper], by_tool[tool]):
+                b["memory_tokens"] = mem_tok
+                b["memory_pct"] = mem_pct
+            job_round_reuse.setdefault(job, []).append((reuse_pct, mem_tok))
+
+    state_dir = repo / ".reins" / "state"
+    if state_dir.is_dir():
+        for sf in sorted(state_dir.glob("*.json")):
+            try:
+                st = json.loads(sf.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            job = str(st.get("job") or sf.stem)
+            if job not in by_job:
+                tok = int(st.get("tokens", 0) or 0)
+                rec = {
+                    "input_tokens": tok,
+                    "output_tokens": 0,
+                    "cache_read_tokens": 0,
+                    "cache_creation_tokens": 0,
+                    "total_tokens": tok,
+                }
+                add_bucket(by_job, job, rec)
+                add_bucket(by_helper, "builder", rec)
+                add_bucket(by_tool, "unknown", rec)
+
+    for b in [*by_job.values(), *by_helper.values(), *by_tool.values()]:
+        finalize_bucket(b, context_window)
+
+    for job, entries in job_round_reuse.items():
+        if len(entries) >= 2:
+            prior_peak = max(r for r, _ in entries[:-1])
+            latest_reuse, latest_mem = entries[-1]
+            if prior_peak - latest_reuse >= 15.0 or (latest_mem >= 5000 and latest_reuse < 20.0 and prior_peak > latest_reuse):
+                alarm_reasons.append(f"{job}: cache reuse dropped from {prior_peak:.1f}% to {latest_reuse:.1f}%")
+
+    total_mem_num = sum(b["cache_read_tokens"] for b in by_job.values())
+    total_mem_den = sum(b["input_tokens"] + b["cache_creation_tokens"] + b["cache_read_tokens"] for b in by_job.values())
+    overall_reuse = round(100.0 * total_mem_num / total_mem_den, 2) if total_mem_den > 0 else 0.0
+    max_mem_pct = max((float(b["memory_pct"]) for b in by_job.values()), default=0.0)
+    total_tokens = sum(int(b["total_tokens"]) for b in by_job.values())
+
+    return {
+        "total_tokens": total_tokens,
+        "overall_reuse_pct": overall_reuse,
+        "max_memory_pct": max_mem_pct,
+        "max_memory_zone": memory_zone(max_mem_pct),
+        "reuse_drop_alarm": bool(alarm_reasons),
+        "alarm_reasons": alarm_reasons,
+        "by_job": by_job,
+        "by_helper": by_helper,
+        "by_tool": by_tool,
+    }
+
+
+def format_text(report: dict) -> str:
+    w = report["weekly_remaining_pct"]
+    h5 = report["five_hour_remaining_pct"]
+    lines = [
+        "Usage Gauge",
+        f"Weekly remaining: {w if w is not None else 'unknown'}% (reserve {report['weekly_reserve_pct']}%)",
+        f"5-hour remaining: {h5 if h5 is not None else 'unknown'}% (reserve {report['five_hour_reserve_pct']}%)",
+        f"Headroom ok: {report['headroom_ok']} (stop_reason={report['stop_reason']})",
+        f"Total tokens: {report['total_tokens']}, max memory %: {report['max_memory_pct']}% ({report['max_memory_zone']}), overall reuse %: {report['overall_reuse_pct']}%",
+    ]
+    if report["reuse_drop_alarm"]:
+        lines.append("ALARM: " + "; ".join(report["alarm_reasons"]))
+    for j, b in sorted(report["by_job"].items()):
+        lines.append(
+            f"  job {j}: total={b['total_tokens']} memory={b['memory_pct']}% ({b['memory_zone']}) reuse={b['reuse_pct']}%"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Plain-code usage gauge and quota headroom guard.")
+    parser.add_argument("--repo", help="Main repo root")
+    parser.add_argument("--quota-file", help="Read quota JSON from file instead of invoking agy")
+    parser.add_argument("--check-headroom", action="store_true", help="Exit 1 when headroom is at/below reserve")
+    parser.add_argument("--strict", action="store_true", help="Fail closed if quota cannot be read")
+    parser.add_argument("--weekly-reserve", type=float, default=20.0)
+    parser.add_argument("--five-hour-reserve", type=float, default=10.0)
+    parser.add_argument("--context-window", type=int, default=200000)
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+
+    repo = resolve_repo(args.repo)
+    w_pct, h5_pct, groups, q_err = read_quota(args.quota_file)
+    telemetry = collect_telemetry(repo, args.context_window)
+
+    headroom_ok = True
+    stop_reason = "none"
+    if q_err is not None or w_pct is None or h5_pct is None:
+        if args.strict:
+            headroom_ok = False
+            stop_reason = "quota_unreadable"
+    elif w_pct <= args.weekly_reserve:
+        headroom_ok = False
+        stop_reason = "weekly_reserve"
+    elif h5_pct <= args.five_hour_reserve:
+        headroom_ok = False
+        stop_reason = "five_hour_reserve"
+
+    report = {
+        "weekly_remaining_pct": w_pct,
+        "five_hour_remaining_pct": h5_pct,
+        "weekly_reserve_pct": args.weekly_reserve,
+        "five_hour_reserve_pct": args.five_hour_reserve,
+        "headroom_ok": headroom_ok,
+        "stop_reason": stop_reason,
+        "quota_error": q_err,
+        "quota_groups": groups,
+        **telemetry,
+    }
+
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        sys.stdout.write(format_text(report))
+
+    if args.check_headroom and not headroom_ok:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

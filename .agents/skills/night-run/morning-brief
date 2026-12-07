@@ -1,0 +1,423 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from datetime import date
+from pathlib import Path
+
+FONT_5X7 = {
+    " ": (0, 0, 0, 0, 0, 0, 0),
+    "A": (14, 17, 17, 31, 17, 17, 17),
+    "B": (30, 17, 17, 30, 17, 17, 30),
+    "C": (14, 17, 16, 16, 16, 17, 14),
+    "D": (30, 17, 17, 17, 17, 17, 30),
+    "E": (31, 16, 16, 30, 16, 16, 31),
+    "F": (31, 16, 16, 30, 16, 16, 16),
+    "G": (14, 17, 16, 23, 17, 17, 15),
+    "H": (17, 17, 17, 31, 17, 17, 17),
+    "I": (14, 4, 4, 4, 4, 4, 14),
+    "J": (7, 2, 2, 2, 2, 18, 12),
+    "K": (17, 18, 20, 24, 20, 18, 17),
+    "L": (16, 16, 16, 16, 16, 16, 31),
+    "M": (17, 27, 21, 21, 17, 17, 17),
+    "N": (17, 25, 21, 19, 17, 17, 17),
+    "O": (14, 17, 17, 17, 17, 17, 14),
+    "P": (30, 17, 17, 30, 16, 16, 16),
+    "Q": (14, 17, 17, 17, 21, 18, 13),
+    "R": (30, 17, 17, 30, 20, 18, 17),
+    "S": (15, 16, 16, 14, 1, 1, 30),
+    "T": (31, 4, 4, 4, 4, 4, 4),
+    "U": (17, 17, 17, 17, 17, 17, 14),
+    "V": (17, 17, 17, 17, 17, 10, 4),
+    "W": (17, 17, 17, 21, 21, 27, 17),
+    "X": (17, 17, 10, 4, 10, 17, 17),
+    "Y": (17, 17, 10, 4, 4, 4, 4),
+    "Z": (31, 1, 2, 4, 8, 16, 31),
+    "0": (14, 17, 19, 21, 25, 17, 14),
+    "1": (4, 12, 4, 4, 4, 4, 14),
+    "2": (14, 17, 1, 2, 4, 8, 31),
+    "3": (30, 1, 1, 14, 1, 1, 30),
+    "4": (2, 6, 10, 18, 31, 2, 2),
+    "5": (31, 16, 30, 1, 1, 17, 14),
+    "6": (14, 16, 30, 17, 17, 17, 14),
+    "7": (31, 1, 2, 4, 8, 8, 8),
+    "8": (14, 17, 17, 14, 17, 17, 14),
+    "9": (14, 17, 17, 15, 1, 1, 14),
+    ":": (0, 12, 12, 0, 12, 12, 0),
+    "-": (0, 0, 0, 31, 0, 0, 0),
+    ".": (0, 0, 0, 0, 0, 12, 12),
+    ",": (0, 0, 0, 0, 12, 4, 8),
+    "%": (25, 25, 2, 4, 8, 19, 19),
+    "/": (1, 2, 2, 4, 8, 8, 16),
+    "(": (2, 4, 8, 8, 8, 4, 2),
+    ")": (8, 4, 2, 2, 2, 4, 8),
+    "_": (0, 0, 0, 0, 0, 0, 31),
+    "=": (0, 0, 31, 0, 31, 0, 0),
+}
+
+
+def resolve_repo(repo_arg: str | None) -> Path:
+    if repo_arg:
+        return Path(os.path.realpath(repo_arg))
+    if os.environ.get("REINS_MAIN"):
+        return Path(os.path.realpath(os.environ["REINS_MAIN"]))
+    res = subprocess.run(
+        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode == 0 and res.stdout.strip():
+        return Path(os.path.realpath(res.stdout.strip())).parent
+    return Path(os.path.realpath(os.getcwd()))
+
+
+def atomic_write_bytes(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".brief.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
+
+
+def collect_jobs(repo: Path) -> tuple[list[dict], list[dict]]:
+    by_id: dict[str, dict] = {}
+    board_file = repo / ".reins" / "board" / "board.json"
+    if board_file.is_file():
+        try:
+            bd = json.loads(board_file.read_text(encoding="utf-8"))
+            for job in bd.get("jobs") or []:
+                jid = str(job.get("id") or "")
+                if jid:
+                    by_id[jid] = {
+                        "id": jid,
+                        "status": str(job.get("status") or ""),
+                        "risk": str(job.get("effective_risk") or job.get("risk") or "low"),
+                        "note": str(job.get("note") or ""),
+                        "merge_commit": str(job.get("merge_commit") or ""),
+                        "auto_merged": bool(job.get("auto_merged", False)),
+                    }
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    state_dir = repo / ".reins" / "state"
+    if state_dir.is_dir():
+        for sf in sorted(state_dir.glob("*.json")):
+            try:
+                st = json.loads(sf.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            jid = str(st.get("job") or sf.stem)
+            st_status = str(st.get("status") or "")
+            st_reason = str(st.get("stop_reason") or "")
+            if jid not in by_id:
+                by_id[jid] = {
+                    "id": jid,
+                    "status": st_status,
+                    "risk": "unknown",
+                    "note": st_reason,
+                    "merge_commit": "",
+                    "auto_merged": False,
+                }
+            elif not by_id[jid]["note"] and st_reason:
+                by_id[jid]["note"] = st_reason
+
+    needs_human: list[dict] = []
+    shipped: list[dict] = []
+    for jid in sorted(by_id):
+        item = by_id[jid]
+        st = item["status"]
+        if st == "verified" or st == "parked" or st.startswith("stopped"):
+            needs_human.append(item)
+        elif st == "done":
+            shipped.append(item)
+    return needs_human, shipped
+
+
+def collect_decisions(repo: Path, since_date: str) -> list[dict]:
+    dec_file = repo / "memory" / "decisions.md"
+    if not dec_file.is_file():
+        return []
+    out: list[dict] = []
+    for line in dec_file.read_text(encoding="utf-8").splitlines():
+        if not line.strip().startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) < 6:
+            continue
+        dec_id = cells[0].strip("`")
+        dt = cells[1]
+        if dec_id in ("ID", "---") or not re.match(r"^\d{4}-\d{2}-\d{2}$", dt):
+            continue
+        if dt >= since_date:
+            out.append({"id": dec_id, "date": dt, "job": cells[2], "what": cells[3], "why": cells[4]})
+    return out
+
+
+def load_usage(here: Path, repo: Path, quota_file: str | None) -> dict:
+    ug = here / "usage-gauge"
+    cmd = [str(ug), "--repo", str(repo), "--json"]
+    if quota_file:
+        cmd.extend(["--quota-file", quota_file])
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.stdout.strip():
+        try:
+            return json.loads(res.stdout)
+        except json.JSONDecodeError:
+            pass
+    return {
+        "weekly_remaining_pct": None,
+        "five_hour_remaining_pct": None,
+        "headroom_ok": False,
+        "stop_reason": "quota_unreadable",
+        "total_tokens": 0,
+        "max_memory_pct": 0.0,
+        "max_memory_zone": "sharp",
+        "overall_reuse_pct": 0.0,
+        "reuse_drop_alarm": False,
+        "alarm_reasons": [],
+        "by_job": {},
+    }
+
+
+def load_gardener(here: Path, repo: Path, today_str: str) -> str:
+    gf = repo / "memory" / "gardener.md"
+    if not gf.is_file():
+        gd = here / "gardener"
+        if gd.is_file():
+            subprocess.run([str(gd), "--repo", str(repo), "--today", today_str], capture_output=True, text=True)
+    if gf.is_file():
+        return gf.read_text(encoding="utf-8").strip()
+    return "- No Gardener report available."
+
+
+def render_markdown(
+    target_date: str,
+    stop_reason: str,
+    waves_run: int,
+    needs_human: list[dict],
+    shipped: list[dict],
+    decisions: list[dict],
+    usage: dict,
+    gardener_md: str,
+) -> str:
+    w_pct = usage.get("weekly_remaining_pct")
+    h5_pct = usage.get("five_hour_remaining_pct")
+    lines = [
+        f"# Morning Brief ({target_date})",
+        "",
+        f"- **Waves run:** {waves_run}",
+        f"- **Stop reason:** `{stop_reason}`",
+        "",
+        "## Needs your yes",
+        "",
+    ]
+    if needs_human:
+        for item in needs_human:
+            note = f" — {item['note']}" if item["note"] else ""
+            lines.append(f"- `{item['id']}` ({item['status']}, {item['risk']} risk){note}")
+    else:
+        lines.append("- Nothing waiting for your approval.")
+    lines.extend(["", "## Shipped overnight", ""])
+    if shipped:
+        for item in shipped:
+            mode = "auto-merged" if item["auto_merged"] else "human-merged"
+            lines.append(f"- `{item['id']}` ({mode}, `{item['merge_commit'][:8] or 'n/a'}`)")
+    else:
+        lines.append("- No merges completed overnight (main stays clean).")
+    lines.extend(["", "## Decisions made", ""])
+    if decisions:
+        for d in decisions:
+            lines.append(f"- `{d['id']}` ({d['job']}): {d['what']} — {d['why']}")
+    else:
+        lines.append("- No new entries in `memory/decisions.md`.")
+    lines.extend(
+        [
+            "",
+            "## Usage & headroom",
+            "",
+            f"- **Weekly remaining:** {w_pct if w_pct is not None else 'unknown'}%",
+            f"- **5-hour remaining:** {h5_pct if h5_pct is not None else 'unknown'}%",
+            f"- **Total tokens:** {usage.get('total_tokens', 0)}",
+            f"- **Max memory %:** {usage.get('max_memory_pct', 0.0)}% ({usage.get('max_memory_zone', 'sharp')})",
+            f"- **Overall reuse %:** {usage.get('overall_reuse_pct', 0.0)}%",
+            f"- **Reuse drop alarm:** {'YES (' + '; '.join(usage.get('alarm_reasons') or []) + ')' if usage.get('reuse_drop_alarm') else 'no'}",
+            "",
+            "## Gardener summary",
+            "",
+            gardener_md,
+            "",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def draw_rect(buf: bytearray, w: int, h: int, x0: int, y0: int, rw: int, rh: int, rgb: tuple[int, int, int]) -> None:
+    r, g, b = rgb
+    x1 = min(w, max(0, x0 + rw))
+    y1 = min(h, max(0, y0 + rh))
+    x0 = max(0, x0)
+    y0 = max(0, y0)
+    row_bytes = bytes([r, g, b]) * max(0, x1 - x0)
+    if not row_bytes:
+        return
+    stride = w * 3
+    for y in range(y0, y1):
+        off = y * stride + x0 * 3
+        buf[off : off + len(row_bytes)] = row_bytes
+
+
+def draw_text(buf: bytearray, w: int, h: int, x: int, y: int, text: str, scale: int, rgb: tuple[int, int, int]) -> None:
+    cx = x
+    for ch in text.upper():
+        glyph = FONT_5X7.get(ch, FONT_5X7[" "])
+        for row_idx, bits in enumerate(glyph):
+            for col_idx in range(5):
+                if bits & (1 << (4 - col_idx)):
+                    draw_rect(buf, w, h, cx + col_idx * scale, y + row_idx * scale, scale, scale, rgb)
+        cx += 6 * scale
+
+
+def render_slide_ppm(title: str, subtitle: str, lines: list[str]) -> bytes:
+    w, h = 1280, 720
+    bg = (26, 15, 31)
+    card = (36, 22, 43)
+    rose = (255, 143, 163)
+    text_rgb = (255, 255, 255)
+    muted = (214, 201, 220)
+    buf = bytearray(bytes(bg) * (w * h))
+    draw_rect(buf, w, h, 48, 48, w - 96, h - 96, card)
+    draw_rect(buf, w, h, 48, 48, w - 96, 8, rose)
+    draw_text(buf, w, h, 84, 96, title[:34], 6, rose)
+    draw_text(buf, w, h, 84, 162, subtitle[:56], 3, muted)
+    y = 240
+    for ln in lines[:8]:
+        draw_text(buf, w, h, 84, y, ln[:52], 3, text_rgb)
+        y += 50
+    header = f"P6\n{w} {h}\n255\n".encode("ascii")
+    return header + bytes(buf)
+
+
+def build_video(
+    out_mp4: Path,
+    target_date: str,
+    stop_reason: str,
+    needs_human: list[dict],
+    shipped: list[dict],
+    usage: dict,
+    gardener_lines: int,
+) -> bool:
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return False
+    slides = [
+        ("REINS MORNING BRIEF", f"DATE {target_date}  STOP {stop_reason}", [f"WAIT HUMAN: {len(needs_human)}", f"SHIPPED: {len(shipped)}"]),
+        ("NEEDS YOUR YES", "VERIFIED AND PARKED JOBS", [f"{x['id']}  {x['status']}" for x in needs_human[:6]] or ["NONE"]),
+        ("SHIPPED OVERNIGHT", "COMPLETED MERGES", [f"{x['id']}  {x['merge_commit'][:8]}" for x in shipped[:6]] or ["NO AUTO MERGES"]),
+        (
+            "USAGE AND HEADROOM",
+            "5H AND WEEKLY RESERVES",
+            [
+                f"WEEKLY LEFT: {usage.get('weekly_remaining_pct')}%",
+                f"5H LEFT: {usage.get('five_hour_remaining_pct')}%",
+                f"MAX MEMORY: {usage.get('max_memory_pct')}%",
+                f"REUSE RATE: {usage.get('overall_reuse_pct')}%",
+            ],
+        ),
+        ("GARDENER SUMMARY", "HYGIENE AND LENGTH", [f"AGENTS LINES: {gardener_lines} / 100", f"TOTAL TOKENS: {usage.get('total_tokens', 0)}"]),
+    ]
+    tmp_dir = Path(tempfile.mkdtemp(prefix="reins-brief-vid-"))
+    try:
+        for idx, (t, sub, body) in enumerate(slides, start=1):
+            (tmp_dir / f"slide_{idx:02d}.ppm").write_bytes(render_slide_ppm(t, sub, body))
+        tmp_mp4 = tmp_dir / "brief.mp4"
+        res = subprocess.run(
+            [
+                ffmpeg,
+                "-y",
+                "-framerate",
+                "1/4",
+                "-i",
+                str(tmp_dir / "slide_%02d.ppm"),
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+                str(tmp_mp4),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if res.returncode != 0 or not tmp_mp4.is_file() or tmp_mp4.stat().st_size == 0:
+            return False
+        atomic_write_bytes(out_mp4, tmp_mp4.read_bytes())
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Plain-code morning brief and optional video generator.")
+    parser.add_argument("--repo", help="Main repo root")
+    parser.add_argument("--date", default=date.today().isoformat())
+    parser.add_argument("--since")
+    parser.add_argument("--quota-file")
+    parser.add_argument("--stop-reason", default="done")
+    parser.add_argument("--waves-run", type=int, default=0)
+    parser.add_argument("--no-video", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+
+    here = Path(os.path.realpath(__file__)).parent
+    repo = resolve_repo(args.repo)
+    since_date = args.since or args.date
+
+    needs_human, shipped = collect_jobs(repo)
+    decisions = collect_decisions(repo, since_date)
+    usage = load_usage(here, repo, args.quota_file)
+    gardener_md = load_gardener(here, repo, args.date)
+    agents_lines = len((repo / "AGENTS.md").read_text(encoding="utf-8").splitlines()) if (repo / "AGENTS.md").is_file() else 0
+
+    md_text = render_markdown(args.date, args.stop_reason, args.waves_run, needs_human, shipped, decisions, usage, gardener_md)
+    briefs_dir = repo / "memory" / "briefs"
+    brief_md = briefs_dir / f"{args.date}.md"
+    latest_md = briefs_dir / "latest.md"
+    atomic_write_bytes(brief_md, md_text.encode("utf-8"))
+    atomic_write_bytes(latest_md, md_text.encode("utf-8"))
+
+    video_path = briefs_dir / f"{args.date}.mp4"
+    video_created = False if args.no_video else build_video(video_path, args.date, args.stop_reason, needs_human, shipped, usage, agents_lines)
+
+    out = {
+        "date": args.date,
+        "brief_md": str(brief_md),
+        "latest_md": str(latest_md),
+        "brief_mp4": str(video_path) if video_created else None,
+        "needs_human_count": len(needs_human),
+        "shipped_count": len(shipped),
+        "stop_reason": args.stop_reason,
+    }
+    if args.json:
+        print(json.dumps(out, indent=2))
+    else:
+        print(f"morning-brief: {brief_md} (needs_human={len(needs_human)}, shipped={len(shipped)}, video={'yes' if video_created else 'no'})")
+
+
+if __name__ == "__main__":
+    main()

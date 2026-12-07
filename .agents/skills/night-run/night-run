@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import os
+import plistlib
+import shutil
+import subprocess
+import sys
+from datetime import date
+from pathlib import Path
+
+
+def resolve_repo(repo_arg: str | None) -> Path:
+    if repo_arg:
+        return Path(os.path.realpath(repo_arg))
+    if os.environ.get("REINS_MAIN"):
+        return Path(os.path.realpath(os.environ["REINS_MAIN"]))
+    res = subprocess.run(
+        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode == 0 and res.stdout.strip():
+        return Path(os.path.realpath(res.stdout.strip())).parent
+    return Path(os.path.realpath(os.getcwd()))
+
+
+def find_reins_board(repo: Path, explicit: str | None) -> list[str]:
+    for cand in (explicit, os.environ.get("REINS_BOARD")):
+        if cand and Path(cand).is_file():
+            return [str(Path(cand))]
+    built = repo / "core" / "target" / "debug" / "reins-board"
+    if built.is_file():
+        return [str(built)]
+    which = shutil.which("reins-board")
+    if which:
+        return [which]
+    return ["cargo", "run", "--offline", "--manifest-path", str(repo / "core" / "Cargo.toml"), "--"]
+
+
+def run_board(rb_prefix: list[str], repo: Path, args: list[str], check: bool = True) -> subprocess.CompletedProcess:
+    env = os.environ.copy()
+    env["REINS_MAIN"] = str(repo)
+    res = subprocess.run([*rb_prefix, "--repo", str(repo), *args], env=env, capture_output=True, text=True)
+    if check and res.returncode != 0:
+        raise RuntimeError(f"reins-board {' '.join(args)} failed: {(res.stdout + res.stderr).strip()}")
+    return res
+
+
+def load_board_jobs(repo: Path) -> list[dict]:
+    bf = repo / ".reins" / "board" / "board.json"
+    if not bf.is_file():
+        return []
+    try:
+        return list(json.loads(bf.read_text(encoding="utf-8")).get("jobs") or [])
+    except (OSError, json.JSONDecodeError):
+        return []
+
+
+def resolve_job_commit(rb_prefix: list[str], repo: Path, jid: str) -> str:
+    res = run_board(rb_prefix, repo, ["show", jid], check=False)
+    if res.returncode == 0 and res.stdout.strip():
+        try:
+            sha = str(json.loads(res.stdout).get("commit_hash") or "").strip()
+            if sha:
+                return sha
+        except json.JSONDecodeError:
+            pass
+    wt = repo / ".reins" / "jobs" / jid
+    if wt.is_dir():
+        g = subprocess.run(["git", "-C", str(wt), "rev-parse", "HEAD"], capture_output=True, text=True)
+        if g.returncode == 0 and g.stdout.strip():
+            return g.stdout.strip()
+    return ""
+
+
+def check_headroom(here: Path, repo: Path, weekly_res: float, h5_res: float, quota_file: str | None) -> tuple[bool, str, dict]:
+    ug = here / "usage-gauge"
+    cmd = [
+        str(ug),
+        "--repo",
+        str(repo),
+        "--check-headroom",
+        "--strict",
+        "--weekly-reserve",
+        str(weekly_res),
+        "--five-hour-reserve",
+        str(h5_res),
+        "--json",
+    ]
+    if quota_file:
+        cmd.extend(["--quota-file", quota_file])
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    data = {}
+    if res.stdout.strip():
+        try:
+            data = json.loads(res.stdout)
+        except json.JSONDecodeError:
+            data = {}
+    ok = res.returncode == 0 and bool(data.get("headroom_ok", False))
+    reason = str(data.get("stop_reason") or ("none" if ok else "quota_unreadable"))
+    return ok, reason, data
+
+
+def build_plist(repo: Path) -> str:
+    home = str(Path.home())
+    script = str(repo / ".agents" / "skills" / "night-run" / "night-run")
+    payload = {
+        "Label": "com.reins.night-run",
+        "ProgramArguments": ["/opt/homebrew/bin/python3", script, "--repo", str(repo)],
+        "StartCalendarInterval": [{"Hour": 22, "Minute": 0}],
+        "EnvironmentVariables": {
+            "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+            "REINS_MAIN": str(repo),
+        },
+        "WorkingDirectory": str(repo),
+        "StandardOutPath": f"{home}/Library/Logs/com.reins.night-run.out.log",
+        "StandardErrorPath": f"{home}/Library/Logs/com.reins.night-run.err.log",
+        "ThrottleInterval": 60,
+    }
+    return plistlib.dumps(payload, sort_keys=False).decode("utf-8")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Plain-code unattended night loop orchestrator.")
+    parser.add_argument("--repo")
+    parser.add_argument("--reins-board")
+    parser.add_argument("--max-waves", type=int, default=3)
+    parser.add_argument("--max-workers", type=int, default=2)
+    parser.add_argument("--tool", choices=("claude", "agy"))
+    parser.add_argument("--weekly-reserve", type=float, default=20.0)
+    parser.add_argument("--five-hour-reserve", type=float, default=10.0)
+    parser.add_argument("--quota-file")
+    parser.add_argument("--date", default=date.today().isoformat())
+    parser.add_argument("--evening", action="store_true")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--no-video", action="store_true")
+    parser.add_argument("--render-plist", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+
+    here = Path(os.path.realpath(__file__)).parent
+    repo = resolve_repo(args.repo)
+
+    if args.render_plist:
+        sys.stdout.write(build_plist(repo))
+        return
+
+    rb_prefix = find_reins_board(repo, args.reins_board)
+    prom_res = run_board(rb_prefix, repo, ["promote"], check=False)
+    health_res = run_board(rb_prefix, repo, ["health"], check=False)
+
+    if args.evening:
+        summary = {
+            "mode": "evening",
+            "promote": prom_res.stdout.strip(),
+            "health": health_res.stdout.strip(),
+        }
+        print(json.dumps(summary, indent=2) if args.json else f"night-run evening ok: {args.date}")
+        return
+
+    if args.dry_run:
+        ok, reason, usage = check_headroom(here, repo, args.weekly_reserve, args.five_hour_reserve, args.quota_file)
+        ready_jobs = [j["id"] for j in load_board_jobs(repo) if j.get("status") == "ready"]
+        out = {"mode": "dry-run", "headroom_ok": ok, "stop_reason": reason, "ready_jobs": ready_jobs, "usage": usage}
+        print(json.dumps(out, indent=2) if args.json else f"dry-run: ready={len(ready_jobs)}, headroom_ok={ok}, stop_reason={reason}")
+        return
+
+    waves_run = 0
+    stop_reason = "none"
+    for _wave in range(1, max(1, args.max_waves) + 1):
+        jobs_now = load_board_jobs(repo)
+        ready_now = [j for j in jobs_now if j.get("status") == "ready"]
+        if not ready_now:
+            stop_reason = "done"
+            break
+
+        ok, reason, _usage = check_headroom(here, repo, args.weekly_reserve, args.five_hour_reserve, args.quota_file)
+        if not ok:
+            stop_reason = reason
+            break
+
+        pre_verified = {str(j["id"]) for j in jobs_now if j.get("status") == "verified"}
+        disp_args = ["dispatch", "--max-workers", str(args.max_workers)]
+        if args.tool:
+            disp_args.extend(["--tool", args.tool])
+        disp_res = run_board(rb_prefix, repo, disp_args, check=False)
+
+        dispatched_verified: list[str] = []
+        if disp_res.returncode == 0 and disp_res.stdout.strip():
+            try:
+                dispatched_verified = list(json.loads(disp_res.stdout).get("verified") or [])
+            except json.JSONDecodeError:
+                dispatched_verified = []
+
+        after_jobs = load_board_jobs(repo)
+        newly_verified = set(dispatched_verified) | {
+            str(j["id"]) for j in after_jobs if j.get("status") == "verified" and str(j["id"]) not in pre_verified
+        }
+
+        enqueued_any = any(j.get("status") == "merge_queue" for j in after_jobs)
+        for jid in sorted(newly_verified):
+            sha = resolve_job_commit(rb_prefix, repo, jid)
+            if sha:
+                eq = run_board(rb_prefix, repo, ["enqueue", jid, "--commit", sha], check=False)
+                if eq.returncode == 0:
+                    enqueued_any = True
+
+        if enqueued_any:
+            run_board(rb_prefix, repo, ["merge-queue", "run"], check=False)
+
+        waves_run += 1
+
+    if stop_reason == "none":
+        remaining_ready = [j for j in load_board_jobs(repo) if j.get("status") == "ready"]
+        stop_reason = "max_waves" if remaining_ready else "done"
+
+    gd = here / "gardener"
+    if gd.is_file():
+        subprocess.run([str(gd), "--repo", str(repo), "--today", args.date, "--check-agents"], capture_output=True, text=True)
+
+    mb = here / "morning-brief"
+    mb_cmd = [
+        str(mb),
+        "--repo",
+        str(repo),
+        "--date",
+        args.date,
+        "--stop-reason",
+        stop_reason,
+        "--waves-run",
+        str(waves_run),
+        "--json",
+    ]
+    if args.quota_file:
+        mb_cmd.extend(["--quota-file", args.quota_file])
+    if args.no_video:
+        mb_cmd.append("--no-video")
+    mb_res = subprocess.run(mb_cmd, capture_output=True, text=True)
+    brief_info = {}
+    if mb_res.stdout.strip():
+        try:
+            brief_info = json.loads(mb_res.stdout)
+        except json.JSONDecodeError:
+            brief_info = {}
+
+    summary = {
+        "date": args.date,
+        "waves_run": waves_run,
+        "stop_reason": stop_reason,
+        "brief": brief_info,
+    }
+    if args.json:
+        print(json.dumps(summary, indent=2))
+    else:
+        print(f"night-run: waves={waves_run}, stop_reason={stop_reason}, brief={brief_info.get('brief_md', 'n/a')}")
+
+
+if __name__ == "__main__":
+    main()
