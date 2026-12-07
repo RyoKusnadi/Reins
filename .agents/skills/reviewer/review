@@ -14,8 +14,9 @@ job=$(basename "$plan_dir")
 root=$(git rev-parse --show-toplevel) || exit 2
 cd "$root" || exit 2
 mkdir -p "$main/reviews"
-report=$main/reviews/$job.md
-tally=$main/reviews/$job.rounds
+report=${REINS_REVIEW_REPORT:-$main/reviews/$job.md}
+tally=${REINS_REVIEW_TALLY:-$main/reviews/$job.rounds}
+mkdir -p "$(dirname "$report")" "$(dirname "$tally")"
 work=$(mktemp -d)
 work=$(cd "$work" && pwd -P)
 trap 'rm -rf "$work"' EXIT

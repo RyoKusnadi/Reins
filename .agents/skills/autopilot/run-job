@@ -13,6 +13,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 
 def resolve_main(repo_arg: str | None) -> Path:
@@ -89,6 +91,9 @@ def verify_worktree_gitfile(main_dir: Path, job_dir: Path) -> None:
         sys.exit(2)
 
 
+HEARTBEAT_LOCK = threading.Lock()
+
+
 def write_heartbeat(runtime_dir: Path, job: str, stage: str, round_num: int, tokens: int) -> None:
     runtime_dir.mkdir(parents=True, exist_ok=True)
     payload = {
@@ -99,34 +104,65 @@ def write_heartbeat(runtime_dir: Path, job: str, stage: str, round_num: int, tok
         "tokens": tokens,
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
-    (runtime_dir / "heartbeat.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-
-
-def halt_with_stop(main_dir: Path, env: dict[str, str], job: str, sign: str, reason: str, runtime_dir: Path, round_num: int, tokens: int) -> None:
-    state_file = main_dir / ".reins" / "state" / f"{job}.json"
-    if state_file.is_file():
+    target = runtime_dir / "heartbeat.json"
+    with HEARTBEAT_LOCK:
+        fd, tmp_name = tempfile.mkstemp(prefix=".heartbeat.", dir=str(runtime_dir))
         try:
-            cur = json.loads(state_file.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            cur = {}
-        if cur.get("status") == "active":
-            job_state = main_dir / ".agents" / "skills" / "gates" / "job-state"
-            subprocess.run(
-                [str(job_state), "stop", job, "--sign", sign, "--reason", reason, "--tag", f"stop-sign-{sign}"],
-                env=env, capture_output=True, text=True, check=False,
-            )
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(payload, indent=2) + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_name, target)
+        except Exception:
+            if os.path.exists(tmp_name):
+                os.unlink(tmp_name)
+            raise
+
+
+def start_heartbeat_ticker(runtime_dir: Path, job: str, stage: str, round_num: int, tokens: int) -> threading.Event:
+    stop_evt = threading.Event()
+    interval = float(os.environ.get("REINS_HEARTBEAT_SECONDS", "15"))
+
+    def beat() -> None:
+        while not stop_evt.wait(interval):
+            try:
+                write_heartbeat(runtime_dir, job, stage, round_num, tokens)
+            except OSError:
+                pass
+
+    t = threading.Thread(target=beat, daemon=True)
+    t.start()
+    return stop_evt
+
+
+def halt_with_stop(main_dir: Path, env: dict[str, str], job: str, sign: str, reason: str, runtime_dir: Path, round_num: int, tokens: int, try_mode: bool = False) -> None:
+    if not try_mode:
+        state_file = main_dir / ".reins" / "state" / f"{job}.json"
+        if state_file.is_file():
+            try:
+                cur = json.loads(state_file.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                cur = {}
+            if cur.get("status") == "active":
+                job_state = main_dir / ".agents" / "skills" / "gates" / "job-state"
+                subprocess.run(
+                    [str(job_state), "stop", job, "--sign", sign, "--reason", reason, "--tag", f"stop-sign-{sign}"],
+                    env=env, capture_output=True, text=True, check=False,
+                )
     write_heartbeat(runtime_dir, job, "stopped", round_num, tokens)
     print(f"STOP {sign}: {reason}", file=sys.stderr)
     sys.exit(1)
 
 
-def assert_main_unmoved(main_dir: Path, expected_hash: str, env: dict[str, str], job: str, runtime_dir: Path, round_num: int, tokens: int) -> None:
+def assert_main_unmoved(main_dir: Path, expected_hash: str, env: dict[str, str], job: str, runtime_dir: Path, round_num: int, tokens: int, allow_advance: bool = False, try_mode: bool = False) -> None:
+    if allow_advance:
+        return
     current = git_rev(main_dir, "main")
     if current != expected_hash:
         halt_with_stop(
             main_dir, env, job, "1",
             f"main moved during Speed 1 run ({expected_hash[:8]} -> {current[:8]})",
-            runtime_dir, round_num, tokens,
+            runtime_dir, round_num, tokens, try_mode=try_mode,
         )
 
 
@@ -295,16 +331,16 @@ def render_prompt(here: Path, job: str, plan_path: Path, progress_path: Path, jo
     )
 
 
-def build_report(main_dir: Path, job_dir: Path, job: str, plan_path: Path, base_hash: str, head_hash: str, main_hash: str, state: dict, branch: str, check_summary: str) -> Path:
+def build_report(main_dir: Path, job_dir: Path, job: str, plan_path: Path, base_hash: str, head_hash: str, main_hash: str, state: dict, branch: str, check_summary: str, report_out: Path | None = None, review_out: Path | None = None) -> Path:
     diff_res = run_safe_git(job_dir, "diff", base_hash, head_hash)
-    diff_file = main_dir / ".reins" / "runtime" / job / "final.diff"
+    diff_file = (report_out.parent if report_out else (main_dir / ".reins" / "runtime" / job)) / "final.diff"
     diff_file.parent.mkdir(parents=True, exist_ok=True)
     diff_file.write_text(diff_res.stdout, encoding="utf-8")
     review_size = main_dir / ".agents" / "skills" / "reviewer" / "review-size"
     rsize = subprocess.run([str(review_size), str(plan_path), str(diff_file)], capture_output=True, text=True)
     risk_line = (rsize.stdout.strip().splitlines() or ["Unknown"])[0]
-    review_file = main_dir / "reviews" / f"{job}.md"
-    report_path = main_dir / "plans" / job / "report.md"
+    review_file = review_out or (main_dir / "reviews" / f"{job}.md")
+    report_path = report_out or (main_dir / "plans" / job / "report.md")
     report_path.parent.mkdir(parents=True, exist_ok=True)
     content = (
         f"# Report: {job}\n\n"
@@ -333,13 +369,13 @@ def build_report(main_dir: Path, job_dir: Path, job: str, plan_path: Path, base_
     return report_path
 
 
-def assert_branch_not_symref(main_dir: Path, job_dir: Path, branch: str, env: dict[str, str], job: str, runtime_dir: Path, round_num: int, tokens: int) -> None:
+def assert_branch_not_symref(main_dir: Path, job_dir: Path, branch: str, env: dict[str, str], job: str, runtime_dir: Path, round_num: int, tokens: int, try_mode: bool = False) -> None:
     sym = run_safe_git(job_dir, "symbolic-ref", "-q", f"refs/heads/{branch}")
     if sym.returncode == 0:
         halt_with_stop(
             main_dir, env, job, "1",
             f"branch ref 'refs/heads/{branch}' is unexpectedly a symref",
-            runtime_dir, round_num, tokens,
+            runtime_dir, round_num, tokens, try_mode=try_mode,
         )
 
 
@@ -450,6 +486,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run one locked Reins job unattended at Speed 1.")
     parser.add_argument("job", help="Job name or path to plans/<job>/plan.md")
     parser.add_argument("--repo", help="Main repository directory (defaults to REINS_MAIN or git common dir)")
+    parser.add_argument("--worktree", help="Explicit worktree directory for racing/custom runs")
+    parser.add_argument("--branch", help="Explicit branch name for racing/custom runs")
+    parser.add_argument("--try-id", help="Isolated retry attempt identifier (skips global state mutation)")
+    parser.add_argument("--allow-main-advance", action="store_true", help="Allow concurrent merges advancing main")
     parser.add_argument("--tool", choices=("claude", "agy"), help="Builder CLI to invoke")
     parser.add_argument("--dial", choices=("small", "medium", "large"), default=os.environ.get("REINS_BUDGET", "medium"))
     args = parser.parse_args()
@@ -457,13 +497,15 @@ def main() -> None:
     here = Path(__file__).resolve().parent
     main_dir = resolve_main(args.repo)
     job, plan_path = resolve_job_and_plan(main_dir, args.job)
+    try_mode = bool(args.try_id)
+    allow_main = bool(args.allow_main_advance)
     env = os.environ.copy()
     env["REINS_MAIN"] = str(main_dir)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env.setdefault("REINS_MODEL_STANDARD_AGY", "gemini-4-neon")
     env.setdefault("REINS_MODEL_TOP_AGY", "gemini-4-hydrogen")
 
-    job_dir = main_dir / ".reins" / "jobs" / job
+    job_dir = Path(os.path.realpath(args.worktree)) if args.worktree else (main_dir / ".reins" / "jobs" / job)
     check_root = job_dir if job_dir.is_dir() else main_dir
     lock_job = main_dir / ".agents" / "skills" / "gates" / "lock-job"
     verify = subprocess.run([str(lock_job), "--job", job, "--repo", str(check_root), "--verify", str(plan_path)], env=env, capture_output=True, text=True)
@@ -476,7 +518,7 @@ def main() -> None:
         print(f"run-job: missing job worktree at {job_dir}", file=sys.stderr)
         sys.exit(1)
     verify_worktree_gitfile(main_dir, job_dir)
-    branch = run_safe_git(job_dir, "branch", "--show-current").stdout.strip() or f"job/{job}"
+    branch = args.branch or run_safe_git(job_dir, "branch", "--show-current").stdout.strip() or f"job/{job}"
     if branch in ("main", "master", "HEAD"):
         print(f"run-job: refusing to run inside protected branch '{branch}'", file=sys.stderr)
         sys.exit(2)
@@ -484,20 +526,23 @@ def main() -> None:
     state_file = main_dir / ".reins" / "state" / f"{job}.json"
     job_state = main_dir / ".agents" / "skills" / "gates" / "job-state"
     failures = 0
-    if not state_file.is_file():
-        init_res = subprocess.run([str(job_state), "init", job], env=env, capture_output=True, text=True)
-        if init_res.returncode != 0:
-            print((init_res.stdout + "\n" + init_res.stderr).strip(), file=sys.stderr)
-            sys.exit(1)
+    if not try_mode:
+        if not state_file.is_file():
+            init_res = subprocess.run([str(job_state), "init", job], env=env, capture_output=True, text=True)
+            if init_res.returncode != 0:
+                print((init_res.stdout + "\n" + init_res.stderr).strip(), file=sys.stderr)
+                sys.exit(1)
+        else:
+            cur_state = json.loads(state_file.read_text(encoding="utf-8"))
+            if cur_state.get("status") != "active":
+                print(f"run-job: job '{job}' status is '{cur_state.get('status')}', not active", file=sys.stderr)
+                sys.exit(1)
+            failures = int(cur_state.get("rounds", 0))
     else:
-        cur_state = json.loads(state_file.read_text(encoding="utf-8"))
-        if cur_state.get("status") != "active":
-            print(f"run-job: job '{job}' status is '{cur_state.get('status')}', not active", file=sys.stderr)
-            sys.exit(1)
-        failures = int(cur_state.get("rounds", 0))
+        failures = 1
 
     base_hash = run_safe_git(job_dir, "merge-base", "HEAD", "main").stdout.strip() or main_hash
-    runtime_dir = main_dir / ".reins" / "runtime" / job
+    runtime_dir = (main_dir / ".reins" / "runtime" / job / "tries" / str(args.try_id)) if try_mode else (main_dir / ".reins" / "runtime" / job)
     stop_check = main_dir / ".agents" / "skills" / "gates" / "stop-check"
     budget_tool = main_dir / ".agents" / "skills" / "gates" / "budget"
     sandbox = here / "sandbox"
@@ -505,18 +550,29 @@ def main() -> None:
     progress_path = main_dir / "plans" / job / "progress.md"
     tool = choose_builder_tool(args.tool)
     rev_timeout = int(os.environ.get("REINS_REVIEW_SECONDS", "900")) + 60
+    try_tokens = 0
+    try_round = 0
 
     while True:
-        state = json.loads(state_file.read_text(encoding="utf-8"))
-        round_num = int(state.get("rounds", 0)) + 1
-        total_tokens = int(state.get("tokens", 0))
-        assert_main_unmoved(main_dir, main_hash, env, job, runtime_dir, round_num - 1, total_tokens)
+        if try_mode:
+            if try_round >= 1:
+                write_heartbeat(runtime_dir, job, "stopped", try_round, try_tokens)
+                sys.exit(1)
+            round_num = 1
+            total_tokens = try_tokens
+            state = {"rounds": 0, "tokens": try_tokens, "caps": {"max_rounds": 3, "max_tokens": 200000}}
+        else:
+            state = json.loads(state_file.read_text(encoding="utf-8"))
+            round_num = int(state.get("rounds", 0)) + 1
+            total_tokens = int(state.get("tokens", 0))
+        assert_main_unmoved(main_dir, main_hash, env, job, runtime_dir, round_num - 1, total_tokens, allow_advance=allow_main, try_mode=try_mode)
 
-        sc = subprocess.run([str(stop_check), job, "--plan", str(plan_path)], env=env, capture_output=True, text=True)
-        if sc.returncode != 0:
-            write_heartbeat(runtime_dir, job, "stopped", round_num - 1, total_tokens)
-            print((sc.stdout + "\n" + sc.stderr).strip(), file=sys.stderr)
-            sys.exit(1)
+        if not try_mode:
+            sc = subprocess.run([str(stop_check), job, "--plan", str(plan_path)], env=env, capture_output=True, text=True)
+            if sc.returncode != 0:
+                write_heartbeat(runtime_dir, job, "stopped", round_num - 1, total_tokens)
+                print((sc.stdout + "\n" + sc.stderr).strip(), file=sys.stderr)
+                sys.exit(1)
 
         write_heartbeat(runtime_dir, job, "building", round_num, total_tokens)
         b_res = subprocess.run(
@@ -525,7 +581,7 @@ def main() -> None:
         )
         if b_res.returncode != 0:
             reason = (b_res.stdout + "\n" + b_res.stderr).strip() or "gates/budget failed"
-            halt_with_stop(main_dir, env, job, "2", reason, runtime_dir, round_num - 1, total_tokens)
+            halt_with_stop(main_dir, env, job, "2", reason, runtime_dir, round_num - 1, total_tokens, try_mode=try_mode)
         budget_flags = shlex.split(b_res.stdout.strip())
 
         extra_paths: list[tuple[str, Path]] = []
@@ -533,7 +589,8 @@ def main() -> None:
         last_log = runtime_dir / "last.log"
         if round_num > 1 and last_log.is_file():
             extra_paths.append(("Latest check log", last_log))
-        rev_report = main_dir / "reviews" / f"{job}.md"
+        rev_report = (runtime_dir / "review.md") if try_mode else (main_dir / "reviews" / f"{job}.md")
+        rev_tally = (runtime_dir / "review.rounds") if try_mode else (main_dir / "reviews" / f"{job}.rounds")
         if round_num > 1 and rev_report.is_file():
             extra_paths.append(("Latest review report", rev_report))
             extra_dirs.append(rev_report.parent)
@@ -549,16 +606,20 @@ def main() -> None:
         else:
             ai_cmd = [str(sandbox), job, str(job_dir), str(main_dir), branch, "agy", *budget_flags, "--mode", "accept-edits", "--output-format", "json", *add_flags, "--print-timeout", "600s", "-p", prompt]
 
-        ai_res = subprocess.run(ai_cmd, cwd=str(job_dir), env=env, capture_output=True, text=True)
-        assert_main_unmoved(main_dir, main_hash, env, job, runtime_dir, round_num, total_tokens)
+        ticker = start_heartbeat_ticker(runtime_dir, job, "building", round_num, total_tokens)
+        try:
+            ai_res = subprocess.run(ai_cmd, cwd=str(job_dir), env=env, capture_output=True, text=True)
+        finally:
+            ticker.set()
+        assert_main_unmoved(main_dir, main_hash, env, job, runtime_dir, round_num, total_tokens, allow_advance=allow_main, try_mode=try_mode)
         verify_worktree_gitfile(main_dir, job_dir)
-        assert_branch_not_symref(main_dir, job_dir, branch, env, job, runtime_dir, round_num, total_tokens)
+        assert_branch_not_symref(main_dir, job_dir, branch, env, job, runtime_dir, round_num, total_tokens, try_mode=try_mode)
         cur_branch = run_safe_git(job_dir, "branch", "--show-current").stdout.strip()
         if cur_branch != branch:
             halt_with_stop(
                 main_dir, env, job, "1",
                 f"job branch changed from '{branch}' to '{cur_branch}'",
-                runtime_dir, round_num, total_tokens,
+                runtime_dir, round_num, total_tokens, try_mode=try_mode,
             )
 
         parsed_tokens = parse_usage_tokens(ai_res.stdout)
@@ -570,49 +631,65 @@ def main() -> None:
         else:
             used_tokens = parsed_tokens
 
-        rnd_res = subprocess.run([str(job_state), "round", job, "--tokens", str(used_tokens)], env=env, capture_output=True, text=True)
-        if rnd_res.returncode != 0:
-            halt_with_stop(main_dir, env, job, "2", f"job-state round failed: {rnd_res.stderr.strip()}", runtime_dir, round_num, total_tokens)
-        state = json.loads(state_file.read_text(encoding="utf-8"))
-        total_tokens = int(state.get("tokens", 0))
+        if try_mode:
+            try_round += 1
+            try_tokens += used_tokens
+            total_tokens = try_tokens
+            state = {"rounds": try_round, "tokens": total_tokens, "caps": {"max_rounds": 3, "max_tokens": 200000}}
+        else:
+            rnd_res = subprocess.run([str(job_state), "round", job, "--tokens", str(used_tokens)], env=env, capture_output=True, text=True)
+            if rnd_res.returncode != 0:
+                halt_with_stop(main_dir, env, job, "2", f"job-state round failed: {rnd_res.stderr.strip()}", runtime_dir, round_num, total_tokens)
+            state = json.loads(state_file.read_text(encoding="utf-8"))
+            total_tokens = int(state.get("tokens", 0))
 
         if ai_res.returncode == 2:
-            halt_with_stop(main_dir, env, job, "1", "sandbox integrity violation (exit 2)", runtime_dir, round_num, total_tokens)
+            halt_with_stop(main_dir, env, job, "1", "sandbox integrity violation (exit 2)", runtime_dir, round_num, total_tokens, try_mode=try_mode)
 
         if ai_res.returncode != 0:
             failures += 1
-            record_handoff(main_dir, job, plan_path, f"Round {round_num} builder exited {ai_res.returncode}", f"Fix builder failure and inspect {last_log}")
+            if not try_mode:
+                record_handoff(main_dir, job, plan_path, f"Round {round_num} builder exited {ai_res.returncode}", f"Fix builder failure and inspect {last_log}")
             continue
 
         write_heartbeat(runtime_dir, job, "proving", round_num, total_tokens)
         porcelain = run_safe_git(job_dir, "status", "--porcelain", "--ignore-submodules=all").stdout.strip()
         if porcelain:
             failures += 1
-            record_handoff(main_dir, job, plan_path, f"Round {round_num} left uncommitted edits ({porcelain})", "Commit clean changes inside the job copy")
+            if not try_mode:
+                record_handoff(main_dir, job, plan_path, f"Round {round_num} left uncommitted edits ({porcelain})", "Commit clean changes inside the job copy")
             continue
 
         head_hash = git_rev(job_dir, "HEAD")
         if head_hash == base_hash:
             failures += 1
-            record_handoff(main_dir, job, plan_path, f"Round {round_num} produced no commits", "Implement the next plan step and commit in the job copy")
+            if not try_mode:
+                record_handoff(main_dir, job, plan_path, f"Round {round_num} produced no commits", "Implement the next plan step and commit in the job copy")
             continue
 
         if has_gitlink_change(job_dir, base_hash, head_hash):
-            halt_with_stop(main_dir, env, job, "1", "unapproved gitlink/submodule (mode 160000) in branch diff", runtime_dir, round_num, total_tokens)
+            halt_with_stop(main_dir, env, job, "1", "unapproved gitlink/submodule (mode 160000) in branch diff", runtime_dir, round_num, total_tokens, try_mode=try_mode)
 
-        chk_ok, check_summary = run_sandboxed_checks(sandbox, main_dir, job_dir, runtime_dir, job, head_hash, env)
-        assert_main_unmoved(main_dir, main_hash, env, job, runtime_dir, round_num, total_tokens)
+        ticker_chk = start_heartbeat_ticker(runtime_dir, job, "proving", round_num, total_tokens)
+        try:
+            chk_ok, check_summary = run_sandboxed_checks(sandbox, main_dir, job_dir, runtime_dir, job, head_hash, env)
+        finally:
+            ticker_chk.set()
+        assert_main_unmoved(main_dir, main_hash, env, job, runtime_dir, round_num, total_tokens, allow_advance=allow_main, try_mode=try_mode)
         if git_rev(job_dir, "HEAD") != head_hash:
-            halt_with_stop(main_dir, env, job, "1", "branch HEAD changed during checks", runtime_dir, round_num, total_tokens)
+            halt_with_stop(main_dir, env, job, "1", "branch HEAD changed during checks", runtime_dir, round_num, total_tokens, try_mode=try_mode)
         if not chk_ok:
             failures += 1
-            record_handoff(main_dir, job, plan_path, f"Round {round_num} committed on {branch}; checks failed", f"Fix failing checks (see {last_log})")
+            if not try_mode:
+                record_handoff(main_dir, job, plan_path, f"Round {round_num} committed on {branch}; checks failed", f"Fix failing checks (see {last_log})")
             continue
 
         write_heartbeat(runtime_dir, job, "reviewing", round_num, total_tokens)
         rev_env = env.copy()
         rev_env["REINS_BASE"] = base_hash
         rev_env["REINS_SANDBOX_CHECKS"] = "1"
+        rev_env["REINS_REVIEW_REPORT"] = str(rev_report)
+        rev_env["REINS_REVIEW_TALLY"] = str(rev_tally)
         rev_env["GIT_CONFIG_GLOBAL"] = "/dev/null"
         rev_env["GIT_CONFIG_NOSYSTEM"] = "1"
         rev_env["GIT_CONFIG_COUNT"] = "4"
@@ -624,17 +701,21 @@ def main() -> None:
         rev_env["GIT_CONFIG_VALUE_2"] = "cat"
         rev_env["GIT_CONFIG_KEY_3"] = "protocol.file.allow"
         rev_env["GIT_CONFIG_VALUE_3"] = "never"
+        ticker_rev = start_heartbeat_ticker(runtime_dir, job, "reviewing", round_num, total_tokens)
         try:
             rev_res = subprocess.run([str(review_tool), str(plan_path)], cwd=str(job_dir), env=rev_env, capture_output=True, text=True, timeout=rev_timeout)
             rev_rc = rev_res.returncode
         except subprocess.TimeoutExpired:
             rev_rc = 124
-        assert_main_unmoved(main_dir, main_hash, env, job, runtime_dir, round_num, total_tokens)
+        finally:
+            ticker_rev.set()
+        assert_main_unmoved(main_dir, main_hash, env, job, runtime_dir, round_num, total_tokens, allow_advance=allow_main, try_mode=try_mode)
         if git_rev(job_dir, "HEAD") != head_hash:
-            halt_with_stop(main_dir, env, job, "1", "branch HEAD changed during review", runtime_dir, round_num, total_tokens)
+            halt_with_stop(main_dir, env, job, "1", "branch HEAD changed during review", runtime_dir, round_num, total_tokens, try_mode=try_mode)
         if rev_rc != 0:
             failures += 1
-            record_handoff(main_dir, job, plan_path, f"Round {round_num} passed checks; review failed", f"Address blocking review findings in {rev_report}")
+            if not try_mode:
+                record_handoff(main_dir, job, plan_path, f"Round {round_num} passed checks; review failed", f"Address blocking review findings in {rev_report}")
             continue
 
         if not check_branch_always_ask(main_dir, job_dir, base_hash, head_hash, job, plan_path, here):
@@ -648,18 +729,25 @@ def main() -> None:
         ok_commit_lock, commit_lock_msg = verify_committed_done_checks(main_dir, job_dir, job, head_hash)
         if reverify.returncode != 0 or not ok_commit_lock:
             msg = commit_lock_msg if not ok_commit_lock else ((reverify.stdout + "\n" + reverify.stderr).strip() or f"final lock verification failed for '{job}'")
-            halt_with_stop(main_dir, env, job, "1", msg, runtime_dir, round_num, total_tokens)
+            halt_with_stop(main_dir, env, job, "1", msg, runtime_dir, round_num, total_tokens, try_mode=try_mode)
 
-        assert_branch_not_symref(main_dir, job_dir, branch, env, job, runtime_dir, round_num, total_tokens)
-        ver_res = subprocess.run([str(job_state), "verified", job], env=env, capture_output=True, text=True)
-        if ver_res.returncode != 0:
-            halt_with_stop(main_dir, env, job, "1", f"job-state verified failed: {(ver_res.stdout + ver_res.stderr).strip()}", runtime_dir, round_num, total_tokens)
-        assert_main_unmoved(main_dir, main_hash, env, job, runtime_dir, round_num, total_tokens)
-        state = json.loads(state_file.read_text(encoding="utf-8"))
-        report_path = build_report(main_dir, job_dir, job, plan_path, base_hash, head_hash, main_hash, state, branch, check_summary)
-        assert_main_unmoved(main_dir, main_hash, env, job, runtime_dir, round_num, total_tokens)
+        assert_branch_not_symref(main_dir, job_dir, branch, env, job, runtime_dir, round_num, total_tokens, try_mode=try_mode)
+        if not try_mode:
+            ver_res = subprocess.run([str(job_state), "verified", job], env=env, capture_output=True, text=True)
+            if ver_res.returncode != 0:
+                halt_with_stop(main_dir, env, job, "1", f"job-state verified failed: {(ver_res.stdout + ver_res.stderr).strip()}", runtime_dir, round_num, total_tokens)
+        assert_main_unmoved(main_dir, main_hash, env, job, runtime_dir, round_num, total_tokens, allow_advance=allow_main, try_mode=try_mode)
+        if not try_mode:
+            state = json.loads(state_file.read_text(encoding="utf-8"))
+        report_out = (runtime_dir / "report.md") if try_mode else None
+        review_out = rev_report if try_mode else None
+        report_path = build_report(main_dir, job_dir, job, plan_path, base_hash, head_hash, main_hash, state, branch, check_summary, report_out=report_out, review_out=review_out)
+        assert_main_unmoved(main_dir, main_hash, env, job, runtime_dir, round_num, total_tokens, allow_advance=allow_main, try_mode=try_mode)
         write_heartbeat(runtime_dir, job, "verified", round_num, int(state.get("tokens", 0)))
-        print(f"autopilot verified {job} in {round_num} round(s). Report: {report_path}")
+        if try_mode:
+            print(f"autopilot try verified {job} {args.try_id} commit={head_hash} tokens={total_tokens}")
+        else:
+            print(f"autopilot verified {job} in {round_num} round(s). Report: {report_path}")
         sys.exit(0)
 
 
