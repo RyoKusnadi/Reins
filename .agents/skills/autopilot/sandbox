@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+set -u
+if [ "$#" -lt 4 ]; then
+  echo "usage: sandbox <job> <job-dir> <main-dir> <command...>" >&2
+  exit 2
+fi
+here=$(cd "$(dirname "$0")" && pwd -P)
+job=$1
+job_dir=$(cd "$2" 2>/dev/null && pwd -P) || { echo "sandbox: no such job dir: $2" >&2; exit 2; }
+main_dir=$(cd "$3" 2>/dev/null && pwd -P) || { echo "sandbox: no such main dir: $3" >&2; exit 2; }
+shift 3
+home=$(cd "$HOME" && pwd -P)
+
+git_worktree_dir=$(git -C "$job_dir" rev-parse --path-format=absolute --git-dir 2>/dev/null) || { echo "sandbox: not a git worktree: $job_dir" >&2; exit 2; }
+git_worktree_dir=$(cd "$git_worktree_dir" && pwd -P)
+common_dir=$(git -C "$job_dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || { echo "sandbox: no git common dir: $job_dir" >&2; exit 2; }
+common_dir=$(cd "$common_dir" && pwd -P)
+branch=$(git -C "$job_dir" branch --show-current 2>/dev/null)
+if [ -z "$branch" ]; then
+  branch="job/$job"
+fi
+git_objects="$common_dir/objects"
+branch_ref="$common_dir/refs/heads/$branch"
+branch_log="$common_dir/logs/refs/heads/$branch"
+mkdir -p "$git_objects" "$(dirname "$branch_ref")" "$(dirname "$branch_log")"
+
+ext_tmp=$(mktemp -d "${TMPDIR:-/tmp}/reins-sb-XXXXXX") || exit 2
+ext_tmp=$(cd "$ext_tmp" && pwd -P)
+trap 'rm -rf "$ext_tmp"' EXIT
+mkdir -p "$ext_tmp/bin" "$ext_tmp/work"
+printf '#!/bin/bash\nfor a; do case $a in -*) ;; *) exec /usr/bin/mktemp "$@";; esac; done\nexec /usr/bin/mktemp "$@" "$TMPDIR/tmp.XXXXXXXX"\n' > "$ext_tmp/bin/mktemp"
+chmod +x "$ext_tmp/bin/mktemp"
+
+export TMPDIR="$ext_tmp/work"
+export PATH="$ext_tmp/bin:$PATH"
+
+run_with_limit() {
+  perl -e '
+    my $limit = shift;
+    my $pid = fork;
+    if ($pid == 0) { setpgrp(0, 0); exec @ARGV or exit 127 }
+    $SIG{ALRM} = sub { kill "KILL", -$pid; waitpid $pid, 0; print STDERR "stopped: ran past $limit seconds\n"; exit 124 };
+    alarm $limit;
+    waitpid $pid, 0;
+    exit(($? & 127) ? 128 + ($? & 127) : $? >> 8);
+  ' "$@"
+}
+
+run_with_limit "${REINS_BUILD_SECONDS:-900}" \
+  sandbox-exec -f "$here/builder.sb" \
+  -D JOB="$job_dir" \
+  -D MAIN="$main_dir" \
+  -D HOME="$home" \
+  -D EXT_TMP="$ext_tmp" \
+  -D GIT_WORKTREE_DIR="$git_worktree_dir" \
+  -D GIT_OBJECTS="$git_objects" \
+  -D BRANCH_REF="$branch_ref" \
+  -D BRANCH_LOG="$branch_log" \
+  "$@"

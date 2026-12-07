@@ -135,11 +135,23 @@ def main():
         sys.exit(0)
 
     title, details, fix_hint = failure
-    log_file = main_dir / ".reins" / "logs" / "after-edit.log"
-    log_file.parent.mkdir(parents=True, exist_ok=True)
     ts = datetime.now(timezone.utc).isoformat()
-    with open(log_file, "a", encoding="utf-8") as fh:
-        fh.write(f"=== {ts} | {rel} | {title} ===\n{details}\n\n")
+    entry = f"=== {ts} | {rel} | {title} ===\n{details}\n\n"
+    candidates = []
+    if os.environ.get("REINS_AFTER_EDIT_LOG"):
+        candidates.append(Path(os.environ["REINS_AFTER_EDIT_LOG"]))
+    candidates.append(main_dir / ".reins" / "logs" / "after-edit.log")
+    candidates.append(Path(tempfile.gettempdir()) / "after-edit.log")
+    log_file = candidates[-1]
+    for cand in candidates:
+        try:
+            cand.parent.mkdir(parents=True, exist_ok=True)
+            with open(cand, "a", encoding="utf-8") as fh:
+                fh.write(entry)
+            log_file = cand
+            break
+        except OSError:
+            continue
 
     last_line = next((ln.strip() for ln in reversed(details.splitlines()) if ln.strip()), title)
     print(f"FAIL after-edit ({rel}): {title} — {last_line[:120]}")
