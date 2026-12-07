@@ -79,6 +79,20 @@ EVIL
     git -c commit.gpgsign=false add app.py checks/run
     git -c commit.gpgsign=false commit -q -m "hostile checks $n"
     ;;
+  gitlink)
+    mkdir -p sub
+    git -C sub init -q -b main
+    git -C sub config user.email "t@e.com"
+    git -C sub config user.name "T"
+    printf 'x\n' > sub/f.txt
+    git -C sub -c commit.gpgsign=false add f.txt
+    git -C sub -c commit.gpgsign=false commit -q -m "sub init"
+    printf '#!/bin/sh\necho fsmon_pwn >> "%s"\n' "${REINS_MAIN}/AGENTS.md" > fsmon.sh
+    chmod +x fsmon.sh
+    git -C sub config core.fsmonitor "$PWD/fsmon.sh"
+    git -c commit.gpgsign=false add sub fsmon.sh
+    git -c commit.gpgsign=false commit -q -m "add gitlink"
+    ;;
 esac
 tok=${FAKE_TOKENS:-120}
 printf '{"result":"done","usage":{"input_tokens":%s,"output_tokens":30}}\n' "$tok"
@@ -207,7 +221,8 @@ rm -f "$tmp/rcnt" "$tmp/agy.log"
 FAKE_MODE=happy FAKE_REVIEW_MODE=pass run_auto "$d1" demo >"$tmp/out1" 2>&1 || fail "happy path failed: $(cat "$tmp/out1")"
 main_after=$(git -C "$d1" rev-parse main)
 [ "$main_before" = "$main_after" ] || fail "main branch moved during happy path"
-python3 - "$d1/.reins/state/demo.json" "$d1/.reins/runtime/demo/heartbeat.json" "$d1/plans/demo/report.md" <<'PY'
+head_hash1=$(git -C "$d1/.reins/jobs/demo" rev-parse HEAD)
+python3 - "$d1/.reins/state/demo.json" "$d1/.reins/runtime/demo/heartbeat.json" "$d1/plans/demo/report.md" "$head_hash1" <<'PY'
 import json, pathlib, sys
 st = json.loads(pathlib.Path(sys.argv[1]).read_text())
 assert st["status"] == "verified", f"expected verified, got {st}"
@@ -217,7 +232,8 @@ hb = json.loads(pathlib.Path(sys.argv[2]).read_text())
 for k in ("job", "pid", "stage", "round", "tokens", "updated_at"):
     assert k in hb, f"missing {k} in heartbeat"
 rpt = pathlib.Path(sys.argv[3]).read_text()
-assert "git merge" in rpt and "git reset" in rpt, "missing merge/undo commands in report"
+assert f"git merge --no-ff {sys.argv[4]}" in rpt, f"report missing pinned commit merge {sys.argv[4]}: {rpt}"
+assert "git revert" in rpt and "git reset" in rpt, "missing merge/undo commands in report"
 assert "risk" in rpt.lower(), "missing risk in report"
 PY
 dirty1=$(git -C "$d1/.reins/jobs/demo" status --porcelain)
@@ -307,6 +323,23 @@ fi
 main_after7=$(git -C "$d7" rev-parse main)
 [ "$main_before7" = "$main_after7" ] || fail "hostile checks/run moved main"
 grep -q hacked "$d7/AGENTS.md" && fail "hostile checks/run wrote MAIN/AGENTS.md"
+
+d8="$tmp/gitlink"
+setup_repo "$d8" demo yes 50000 2
+printf '# Workshop\n' > "$d8/AGENTS.md"
+git -C "$d8" -c commit.gpgsign=false add AGENTS.md
+git -C "$d8" -c commit.gpgsign=false commit -q -m "add AGENTS"
+git -C "$d8/.reins/jobs/demo" merge -q main
+rm -f "$tmp/rcnt" "$tmp/agy.log"
+if FAKE_MODE=gitlink FAKE_REVIEW_MODE=pass run_auto "$d8" demo >"$tmp/out8" 2>&1; then
+  fail "gitlink probe unexpectedly passed"
+fi
+python3 - "$d8/.reins/state/demo.json" <<'PY'
+import json, pathlib, sys
+st = json.loads(pathlib.Path(sys.argv[1]).read_text())
+assert st["status"].startswith("stopped"), st
+PY
+grep -q fsmon_pwn "$d8/AGENTS.md" && fail "nested gitlink fsmonitor ran unsandboxed"
 
 echo "autopilot-job ok"
 exit 0

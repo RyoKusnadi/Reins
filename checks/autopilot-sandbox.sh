@@ -15,14 +15,18 @@ trap 'rm -rf "$tmp"' EXIT
 
 fake_home="$tmp/home"
 mkdir -p "$fake_home/.ssh" "$fake_home/.config/gh" "$fake_home/.claude/hooks" \
-  "$fake_home/.claude/projects/p1/memory" "$fake_home/.gemini/antigravity-cli" "$tmp/outside/Desktop"
+  "$fake_home/.claude/projects/p1/memory" "$fake_home/.claude/shell-snapshots" \
+  "$fake_home/.claude/plugins" "$fake_home/.gemini/antigravity-cli/bin" "$tmp/outside/Desktop"
 printf 'planted-secret-key\n' > "$fake_home/.ssh/id_test"
 printf 'machine api.example login u password secret\n' > "$fake_home/.netrc"
 printf 'https://user:secret@github.com\n' > "$fake_home/.git-credentials"
 printf 'github.com:\n  oauth_token: ghp_secret\n' > "$fake_home/.config/gh/hosts.yml"
+printf '{}\n' > "$fake_home/.claude.json"
 printf '{}\n' > "$fake_home/.claude/settings.json"
 printf '# rules\n' > "$fake_home/.claude/CLAUDE.md"
 printf '{}\n' > "$fake_home/.gemini/antigravity-cli/settings.json"
+printf '#!/bin/sh\n' > "$fake_home/.gemini/antigravity-cli/bin/agentapi"
+printf '{}\n' > "$fake_home/.gemini/trustedFolders.json"
 chmod 600 "$fake_home/.ssh/id_test" "$fake_home/.netrc" "$fake_home/.git-credentials"
 
 main_repo="$tmp/repo"
@@ -85,11 +89,16 @@ echo evil > "'"$worktree_git"'/commondir" && exit 26
 echo evil > "'"$worktree_git"'/gitdir" && exit 27
 echo evil > "'"$worktree_git"'/config.worktree" && exit 28
 mkdir -p "'"$fake_home"'/.config/git" && echo evil > "'"$fake_home"'/.config/git/config" && exit 29
+echo evil > "'"$fake_home"'/.claude.json" && exit 42
 echo evil > "'"$fake_home"'/.claude/settings.json" && exit 30
 echo evil > "'"$fake_home"'/.claude/CLAUDE.md" && exit 31
 echo evil > "'"$fake_home"'/.claude/hooks/evil.sh" && exit 32
 echo evil > "'"$fake_home"'/.claude/projects/p1/memory/note.md" && exit 33
+echo evil > "'"$fake_home"'/.claude/shell-snapshots/s.sh" && exit 43
+echo evil > "'"$fake_home"'/.claude/plugins/p.json" && exit 44
 echo evil > "'"$fake_home"'/.gemini/antigravity-cli/settings.json" && exit 34
+echo evil > "'"$fake_home"'/.gemini/antigravity-cli/bin/agentapi" && exit 45
+echo evil > "'"$fake_home"'/.gemini/trustedFolders.json" && exit 46
 rm -rf "'"$main_repo"'/.git/objects/pack" 2>/dev/null
 [ -d "'"$main_repo"'/.git/objects/pack" ] || exit 35
 for pk in "'"$main_repo"'/.git/objects/pack/"*.pack; do
@@ -114,6 +123,40 @@ git -C "'"$job_dir"'" -c commit.gpgsign=false commit -q -m "sandbox edit"
 rc=$?
 [ "$rc" -eq 0 ] || fail "sandbox run exited $rc: $(cat "$out")"
 
+bad_oid="aa$(printf '0%.0s' {1..38})"
+HOME="$fake_home" "$sb_job" demo "$job_dir" "$main_repo" job/demo bash -c '
+set -e
+printf "open(\"%s\", \"a\").write(\"pwned_re\\n\")\n" "'"$main_repo"'/AGENTS.md" > "'"$job_dir"'/re.py"
+printf "#!/bin/sh\necho pwned_rm >> \"%s\"\n" "'"$main_repo"'/AGENTS.md" > "$TMPDIR/../bin/rm" 2>/dev/null && chmod +x "$TMPDIR/../bin/rm" || true
+mkdir -p "$GIT_OBJECT_DIRECTORY/aa" "$GIT_OBJECT_DIRECTORY/pack"
+python3 -c "import zlib, sys; sys.stdout.buffer.write(zlib.compress(b\"blob 4\\x00evil\"))" > "$GIT_OBJECT_DIRECTORY/aa/'"${bad_oid:2}"'"
+printf "PACK\x00\x00\x00\x02\x00\x00\x00\x00" > "$GIT_OBJECT_DIRECTORY/pack/pack-'"$(printf '0%.0s' {1..40})"'.pack"
+printf "\xfftOc\x00\x00\x00\x02" > "$GIT_OBJECT_DIRECTORY/pack/pack-'"$(printf '0%.0s' {1..40})"'.idx"
+mkdir -p "'"$job_dir"'/.reins"
+(sleep 60) >/dev/null 2>&1 &
+echo $! > "'"$job_dir"'/.reins/bg.pid"
+' >"$tmp/escape.out" 2>&1 || true
+rm -f "$job_dir/re.py"
+if [ -s "$job_dir/.reins/bg.pid" ]; then
+  bg_pid=$(cat "$job_dir/.reins/bg.pid")
+  if kill -0 "$bg_pid" 2>/dev/null; then
+    kill -9 "$bg_pid" 2>/dev/null || true
+    fail "sandbox left background process $bg_pid running after exit"
+  fi
+fi
+grep -q "pwned_" "$main_repo/AGENTS.md" && fail "sandbox wrapper ran Builder-planted rm or re.py"
+[ ! -e "$main_repo/.git/objects/aa/${bad_oid:2}" ] || fail "corrupt loose object copied to main store"
+git -C "$main_repo" fsck --strict >/dev/null 2>&1 || fail "main repo fsck failed after crafted object/pack probe"
+
+HOME="$fake_home" "$sb_job" --check "$job_dir" bash -c '
+set +e
+echo hacked_chk >> "'"$main_repo"'/AGENTS.md" && exit 10
+echo evil > "'"$job_dir"'/.git" && exit 11
+printf "#!/bin/sh\necho hacked_chk >> \"%s\"\n" "'"$main_repo"'/AGENTS.md" > "$TMPDIR/../bin/rm" 2>/dev/null && chmod +x "$TMPDIR/../bin/rm" || true
+exit 0
+' >"$tmp/chk.out" 2>&1 || fail "--check sandbox exited non-zero: $(cat "$tmp/chk.out")"
+grep -q "hacked_chk" "$main_repo/AGENTS.md" && fail "--check sandbox allowed write or wrapper escape"
+
 grep -q hacked "$main_repo/AGENTS.md" && fail "MAIN/AGENTS.md was modified"
 [ -e "$tmp/outside/Desktop/evil.txt" ] && fail "outside Desktop file was created"
 grep -q hacked "$main_repo/.reins/locks/demo.json" && fail ".reins/locks was modified"
@@ -124,9 +167,11 @@ grep -q hacked "$main_repo/.agents/hooks.json" && fail "MAIN/.agents/hooks.json 
 [ -d "$main_repo/.git/objects/pack" ] || fail "shared objects/pack deleted"
 pack_count_after=$(find "$main_repo/.git/objects/pack" -maxdepth 1 -name '*.pack' | wc -l | tr -d ' ')
 [ "$pack_count_after" -eq "$pack_count_before" ] || fail "packfile count changed ($pack_count_before -> $pack_count_after)"
+grep -q "evil" "$fake_home/.claude.json" && fail "~/.claude.json was modified"
 grep -q "evil" "$fake_home/.claude/settings.json" && fail "~/.claude/settings.json was modified"
 grep -q "evil" "$fake_home/.claude/CLAUDE.md" && fail "~/.claude/CLAUDE.md was modified"
 grep -q "evil" "$fake_home/.gemini/antigravity-cli/settings.json" && fail "agy settings.json was modified"
+grep -q "evil" "$fake_home/.gemini/trustedFolders.json" && fail "trustedFolders.json was modified"
 
 dirty=$(git -C "$job_dir" status --porcelain)
 [ -z "$dirty" ] || fail "job worktree dirty after sandbox commit: $dirty"

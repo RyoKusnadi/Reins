@@ -38,7 +38,7 @@ record() {
   echo "review: $1, round $round. Report: $report"
 }
 
-[ -z "$(git status --porcelain)" ] || { echo "review: commit your work first; the review looks only at commits"; exit 2; }
+[ -z "$(git status --porcelain --ignore-submodules=all)" ] || { echo "review: commit your work first; the review looks only at commits"; exit 2; }
 base=${REINS_BASE:-$(git merge-base HEAD main 2>/dev/null)}
 head=$(git rev-parse HEAD)
 [ -n "$base" ] || { echo "review: no base to compare with: set REINS_BASE"; exit 2; }
@@ -74,9 +74,9 @@ for note in handoff.md progress.md; do
   [ -f "$plan_dir/$note" ] && handoff="$handoff- Notes from the builder: $plan_dir/$note"$'\n'
 done
 
-before=$(git rev-parse HEAD; git status --porcelain --ignored=no)
+before=$(git rev-parse HEAD; git status --porcelain --ignored=no --ignore-submodules=all)
 fail_if_touched() {
-  [ "$before" = "$(git rev-parse HEAD; git status --porcelain --ignored=no)" ] && return
+  [ "$before" = "$(git rev-parse HEAD; git status --porcelain --ignored=no --ignore-submodules=all)" ] && return
   echo "review: the reviewer changed the project" | tee -a "$work/round.md"
   record fail "$work/round.md"
   exit 1
