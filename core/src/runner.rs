@@ -1,0 +1,355 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use crate::board::{claim_job, safe_git, transition_job, BoardLock};
+use crate::json::{self, Value};
+
+const SIGKILL: i32 = 9;
+
+extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
+fn ensure_worktree(repo: &Path, job_id: &str) -> Result<PathBuf, String> {
+    let _lock = BoardLock::acquire(repo)?;
+    let wt = repo.join(".reins").join("jobs").join(job_id);
+    if wt.is_dir() {
+        return Ok(wt);
+    }
+    let branch = format!("job/{job_id}");
+    let branch_exists = safe_git(repo, &["rev-parse", "--verify", &format!("refs/heads/{branch}")])?
+        .status
+        .success();
+    let res = if branch_exists {
+        safe_git(repo, &["worktree", "add", "-q", wt.to_str().ok_or("bad wt path")?, &branch])?
+    } else {
+        safe_git(
+            repo,
+            &["worktree", "add", "-q", wt.to_str().ok_or("bad wt path")?, "-b", &branch],
+        )?
+    };
+    if !res.status.success() {
+        return Err(format!(
+            "worktree add {job_id}: {}",
+            String::from_utf8_lossy(&res.stderr)
+        ));
+    }
+    Ok(wt)
+}
+
+pub fn dispatch(repo: &Path, max_workers: usize, tool: Option<&str>) -> Result<Value, String> {
+    let workers = max_workers.max(1);
+    let results = Arc::new(Mutex::new(Vec::<String>::new()));
+    let parked = Arc::new(Mutex::new(Vec::<String>::new()));
+    let mut handles = Vec::with_capacity(workers);
+
+    for idx in 0..workers {
+        let repo_p = repo.to_path_buf();
+        let tool_s = tool.map(str::to_string);
+        let res_vec = Arc::clone(&results);
+        let park_vec = Arc::clone(&parked);
+        let h = thread::spawn(move || loop {
+            let owner = format!("dispatcher-{}-{}", std::process::id(), idx);
+            let Ok(claimed) = claim_job(&repo_p, &owner, None) else {
+                break;
+            };
+            let Some(job_id) = claimed.get("job").and_then(|v| v.as_str()).map(str::to_string) else {
+                break;
+            };
+            let Ok(wt) = ensure_worktree(&repo_p, &job_id) else {
+                let _ = transition_job(&repo_p, &job_id, "parked", None, Some("worktree setup failed"));
+                park_vec.lock().expect("lock").push(job_id);
+                continue;
+            };
+            let run_job = repo_p.join(".agents").join("skills").join("autopilot").join("run-job");
+            let mut cmd = Command::new(&run_job);
+            cmd.env("REINS_MAIN", &repo_p)
+                .arg("--repo")
+                .arg(&repo_p)
+                .arg("--allow-main-advance");
+            if let Some(ref t) = tool_s {
+                cmd.args(["--tool", t]);
+            }
+            cmd.arg(&job_id);
+            let run_out = cmd.output();
+            match run_out {
+                Ok(out) if out.status.success() => {
+                    let head_sha = safe_git(&wt, &["rev-parse", "HEAD"])
+                        .ok()
+                        .filter(|o| o.status.success())
+                        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                        .unwrap_or_default();
+                    let _ = transition_job(&repo_p, &job_id, "verified", Some(&head_sha), None);
+                    res_vec.lock().expect("lock").push(job_id);
+                }
+                _ => {
+                    let _ = transition_job(&repo_p, &job_id, "parked", None, Some("run-job failed"));
+                    park_vec.lock().expect("lock").push(job_id);
+                }
+            }
+        });
+        handles.push(h);
+    }
+
+    for h in handles {
+        let _ = h.join();
+    }
+
+    let mut out = BTreeMap::new();
+    out.insert(
+        "verified".to_string(),
+        Value::Array(results.lock().expect("lock").iter().cloned().map(Value::Str).collect()),
+    );
+    out.insert(
+        "parked".to_string(),
+        Value::Array(parked.lock().expect("lock").iter().cloned().map(Value::Str).collect()),
+    );
+    Ok(Value::Object(out))
+}
+
+struct TryWin {
+    try_id: usize,
+    commit: String,
+    tokens: i64,
+}
+
+fn parse_try_line(stdout: &str) -> (Option<String>, i64) {
+    for line in stdout.lines().rev() {
+        if line.contains("autopilot try verified") {
+            let mut commit = None;
+            let mut tokens = 0i64;
+            for tok in line.split_whitespace() {
+                if let Some(c) = tok.strip_prefix("commit=") {
+                    commit = Some(c.to_string());
+                } else if let Some(t) = tok.strip_prefix("tokens=") {
+                    tokens = t.parse().unwrap_or(0);
+                }
+            }
+            return (commit, tokens);
+        }
+    }
+    (None, 0)
+}
+
+fn cleanup_try_worktrees(repo: &Path, job_id: &str, count: usize) {
+    let _lock = BoardLock::acquire(repo);
+    for k in 1..=count {
+        let wt = repo.join(".reins").join("jobs").join(format!("{job_id}-try-{k}"));
+        let br = format!("job/{job_id}-try-{k}");
+        if wt.exists() {
+            let _ = safe_git(
+                repo,
+                &["worktree", "remove", "--force", wt.to_str().unwrap_or("")],
+            );
+            let _ = fs::remove_dir_all(&wt);
+        }
+        let _ = safe_git(repo, &["branch", "-D", &br]);
+    }
+}
+
+pub fn race(repo: &Path, job_id: &str, tries: usize, tool: Option<&str>) -> Result<Value, String> {
+    let state_path = repo.join(".reins").join("state").join(format!("{job_id}.json"));
+    let state_text = fs::read_to_string(&state_path)
+        .map_err(|_| format!("race refused: no active state for '{job_id}' (run round 0 normally first)"))?;
+    let state_val = json::parse(&state_text)?;
+    let rounds = state_val.get("rounds").and_then(|v| v.as_i64()).unwrap_or(0);
+    if rounds < 1 {
+        return Err(format!("race refused: job '{job_id}' has rounds={rounds} (retry racing requires rounds >= 1)"));
+    }
+    if state_val.get("status").and_then(|v| v.as_str()) != Some("active") {
+        return Err(format!("race refused: job '{job_id}' status is not active"));
+    }
+
+    let stop_check = repo.join(".agents").join("skills").join("gates").join("stop-check");
+    let plan_path = repo.join("plans").join(job_id).join("plan.md");
+    let sc = Command::new(&stop_check)
+        .env("REINS_MAIN", repo)
+        .arg(job_id)
+        .arg("--plan")
+        .arg(&plan_path)
+        .output()
+        .map_err(|e| format!("stop-check: {e}"))?;
+    if !sc.status.success() {
+        return Err(String::from_utf8_lossy(&sc.stdout).trim().to_string());
+    }
+
+    let count = tries.clamp(1, 3);
+    let main_wt = ensure_worktree(repo, job_id)?;
+    let base_sha = String::from_utf8_lossy(
+        &safe_git(&main_wt, &["rev-parse", "HEAD"])?.stdout,
+    )
+    .trim()
+    .to_string();
+
+    cleanup_try_worktrees(repo, job_id, 3);
+    {
+        let _lock = BoardLock::acquire(repo)?;
+        for k in 1..=count {
+            let wt = repo.join(".reins").join("jobs").join(format!("{job_id}-try-{k}"));
+            let br = format!("job/{job_id}-try-{k}");
+            let add = safe_git(
+                repo,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "-b",
+                    &br,
+                    wt.to_str().ok_or("bad try wt")?,
+                    &base_sha,
+                ],
+            )?;
+            if !add.status.success() {
+                drop(_lock);
+                cleanup_try_worktrees(repo, job_id, k);
+                return Err(format!(
+                    "create try worktree {k}: {}",
+                    String::from_utf8_lossy(&add.stderr)
+                ));
+            }
+        }
+    }
+
+    let won = Arc::new(AtomicBool::new(false));
+    let winner: Arc<Mutex<Option<TryWin>>> = Arc::new(Mutex::new(None));
+    let child_pids = Arc::new(Mutex::new(Vec::<u32>::new()));
+    let mut handles = Vec::with_capacity(count);
+
+    for k in 1..=count {
+        let repo_p = repo.to_path_buf();
+        let job_s = job_id.to_string();
+        let tool_s = tool.map(str::to_string);
+        let won_c = Arc::clone(&won);
+        let win_c = Arc::clone(&winner);
+        let pids_c = Arc::clone(&child_pids);
+        let h = thread::spawn(move || {
+            let wt = repo_p.join(".reins").join("jobs").join(format!("{job_s}-try-{k}"));
+            let br = format!("job/{job_s}-try-{k}");
+            let run_job = repo_p.join(".agents").join("skills").join("autopilot").join("run-job");
+            let mut cmd = Command::new(&run_job);
+            cmd.env("REINS_MAIN", &repo_p)
+                .args([
+                    "--repo",
+                    repo_p.to_str().unwrap_or("."),
+                    "--worktree",
+                    wt.to_str().unwrap_or("."),
+                    "--branch",
+                    &br,
+                    "--try-id",
+                    &k.to_string(),
+                    "--allow-main-advance",
+                ]);
+            if let Some(ref t) = tool_s {
+                cmd.args(["--tool", t]);
+            }
+            cmd.arg(&job_s).stdout(Stdio::piped()).stderr(Stdio::piped());
+
+            let Ok(child) = cmd.spawn() else {
+                return;
+            };
+            let pid = child.id();
+            pids_c.lock().expect("lock").push(pid);
+            let Ok(out) = child.wait_with_output() else {
+                return;
+            };
+            if out.status.success() && !won_c.swap(true, Ordering::SeqCst) {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let (parsed_sha, tokens) = parse_try_line(&stdout);
+                let commit = parsed_sha.unwrap_or_else(|| {
+                    safe_git(&wt, &["rev-parse", "HEAD"])
+                        .ok()
+                        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                        .unwrap_or_default()
+                });
+                *win_c.lock().expect("lock") = Some(TryWin {
+                    try_id: k,
+                    commit,
+                    tokens,
+                });
+                for &other_pid in pids_c.lock().expect("lock").iter() {
+                    if other_pid != pid {
+                        let raw = other_pid as i32;
+                        unsafe {
+                            let _ = kill(-raw, SIGKILL);
+                            let _ = kill(raw, SIGKILL);
+                        }
+                    }
+                }
+            }
+        });
+        handles.push(h);
+    }
+
+    for h in handles {
+        let _ = h.join();
+    }
+
+    let win = winner.lock().expect("lock").take();
+    if let Some(ref w) = win {
+        let reset = safe_git(&main_wt, &["reset", "--hard", &w.commit])?;
+        if !reset.status.success() {
+            cleanup_try_worktrees(repo, job_id, count);
+            return Err("failed to fast-forward winning try commit".to_string());
+        }
+        let try_rt = repo
+            .join(".reins")
+            .join("runtime")
+            .join(job_id)
+            .join("tries")
+            .join(w.try_id.to_string());
+        if try_rt.join("report.md").is_file() {
+            let _ = fs::copy(try_rt.join("report.md"), repo.join("plans").join(job_id).join("report.md"));
+        }
+        let reviews_dir = repo.join("reviews");
+        let _ = fs::create_dir_all(&reviews_dir);
+        if try_rt.join("review.md").is_file() {
+            let _ = fs::copy(try_rt.join("review.md"), reviews_dir.join(format!("{job_id}.md")));
+        }
+        if try_rt.join("review.rounds").is_file() {
+            let _ = fs::copy(try_rt.join("review.rounds"), reviews_dir.join(format!("{job_id}.rounds")));
+        }
+
+        let job_state = repo.join(".agents").join("skills").join("gates").join("job-state");
+        let _ = Command::new(&job_state)
+            .env("REINS_MAIN", repo)
+            .args(["round", job_id, "--tokens", &w.tokens.to_string()])
+            .output();
+        let ver = Command::new(&job_state)
+            .env("REINS_MAIN", repo)
+            .args(["verified", job_id])
+            .output()
+            .map_err(|e| format!("job-state verified: {e}"))?;
+        if !ver.status.success() {
+            cleanup_try_worktrees(repo, job_id, count);
+            return Err(format!(
+                "job-state verified failed: {}",
+                String::from_utf8_lossy(&ver.stderr)
+            ));
+        }
+        let _ = transition_job(repo, job_id, "verified", Some(&w.commit), None);
+    } else {
+        let job_state = repo.join(".agents").join("skills").join("gates").join("job-state");
+        let _ = Command::new(&job_state)
+            .env("REINS_MAIN", repo)
+            .args(["round", job_id, "--tokens", "0"])
+            .output();
+    }
+
+    cleanup_try_worktrees(repo, job_id, count);
+
+    match win {
+        Some(w) => {
+            let mut out = BTreeMap::new();
+            out.insert("job".to_string(), Value::Str(job_id.to_string()));
+            out.insert("winner_try".to_string(), Value::Int(w.try_id as i64));
+            out.insert("commit".to_string(), Value::Str(w.commit));
+            Ok(Value::Object(out))
+        }
+        None => Err(format!("all {count} race tries failed for '{job_id}'")),
+    }
+}

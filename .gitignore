@@ -1,6 +1,7 @@
 checks/last.log
 __pycache__/
 .reins/
+core/target/
 .DS_Store
 .env
 .env.*

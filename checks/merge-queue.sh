@@ -230,17 +230,8 @@ make_repo "$r3"
 "$bin" --repo "$r3" init >/dev/null
 add_and_lock "$r3" dj1 Low "disp/one.py"
 add_and_lock "$r3" dj2 Low "disp/two.py"
-add_and_lock "$r3" rj1 Low "val.py"
-cat > "$r3/checks/demo.sh" <<'SH'
-#!/usr/bin/env bash
-grep -q "VAL=42" "$PWD/val.py"
-SH
-chmod +x "$r3/checks/demo.sh"
-git -C "$r3" add checks/demo.sh plans/
-git -C "$r3" commit -q -m "update demo check"
-REINS_HANDS_ON=1 REINS_MAIN="$r3" "$r3/.agents/skills/gates/lock-job" --repo "$r3" --job rj1 "$r3/plans/rj1/plan.md" >/dev/null
-REINS_HANDS_ON=1 REINS_MAIN="$r3" "$r3/.agents/skills/gates/lock-job" --repo "$r3" --job dj1 "$r3/plans/dj1/plan.md" >/dev/null
-REINS_HANDS_ON=1 REINS_MAIN="$r3" "$r3/.agents/skills/gates/lock-job" --repo "$r3" --job dj2 "$r3/plans/dj2/plan.md" >/dev/null
+git -C "$r3" add plans/
+git -C "$r3" commit -q -m "add dispatch plans"
 
 PATH="$fakebin:$PATH" HOME="$fake_home" REINS_MAIN="$r3" "$bin" --repo "$r3" dispatch --max-workers 2 --tool claude >/dev/null || fail "parallel dispatch failed"
 python3 - "$r3/.reins/state/dj1.json" "$r3/.reins/state/dj2.json" <<'PY' || fail "dispatch did not verify disjoint jobs"
@@ -248,6 +239,17 @@ import json, pathlib, sys
 for p in sys.argv[1:]:
     assert json.loads(pathlib.Path(p).read_text())["status"] == "verified", p
 PY
+
+cat > "$r3/checks/demo.sh" <<'SH'
+#!/usr/bin/env bash
+grep -q "VAL=42" "$PWD/val.py"
+SH
+chmod +x "$r3/checks/demo.sh"
+git -C "$r3" add checks/demo.sh
+git -C "$r3" commit -q -m "update demo check"
+add_and_lock "$r3" rj1 Low "val.py"
+git -C "$r3" add plans/rj1/
+git -C "$r3" commit -q -m "add rj1 plan"
 
 git -C "$r3" worktree add -q "$r3/.reins/jobs/rj1" -b job/rj1
 if PATH="$fakebin:$PATH" HOME="$fake_home" REINS_MAIN="$r3" "$bin" --repo "$r3" race rj1 --tries 3 --tool claude >/dev/null 2>&1; then

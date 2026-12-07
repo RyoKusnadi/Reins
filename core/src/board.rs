@@ -1,0 +1,728 @@
+use std::collections::BTreeMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::io::AsRawFd;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::json::{self, Value};
+
+const LOCK_EX: i32 = 2;
+const LOCK_UN: i32 = 8;
+const F_SETFD: i32 = 2;
+const FD_CLOEXEC: i32 = 1;
+const EINTR: i32 = 4;
+
+static TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+extern "C" {
+    fn flock(fd: i32, operation: i32) -> i32;
+    fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+}
+
+pub struct BoardLock {
+    file: File,
+}
+
+impl BoardLock {
+    pub fn acquire(repo: &Path) -> Result<Self, String> {
+        let board_dir = repo.join(".reins").join("board");
+        fs::create_dir_all(&board_dir).map_err(|e| format!("create board dir: {e}"))?;
+        let lock_path = board_dir.join("board.lock");
+        let file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .map_err(|e| format!("open board.lock: {e}"))?;
+        let fd = file.as_raw_fd();
+        unsafe {
+            fcntl(fd, F_SETFD, FD_CLOEXEC);
+            loop {
+                if flock(fd, LOCK_EX) == 0 {
+                    break;
+                }
+                if io::Error::last_os_error().raw_os_error() != Some(EINTR) {
+                    return Err(format!("flock board.lock: {}", io::Error::last_os_error()));
+                }
+            }
+        }
+        Ok(Self { file })
+    }
+}
+
+impl Drop for BoardLock {
+    fn drop(&mut self) {
+        let fd = self.file.as_raw_fd();
+        unsafe {
+            let _ = flock(fd, LOCK_UN);
+        }
+    }
+}
+
+pub fn atomic_write(path: &Path, content: &[u8]) -> Result<(), String> {
+    let parent = path.parent().ok_or("missing parent directory")?;
+    fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!(
+        ".{}.tmp-{}-{}",
+        path.file_name().and_then(|s| s.to_str()).unwrap_or("file"),
+        std::process::id(),
+        seq
+    );
+    let tmp_path = parent.join(tmp_name);
+    {
+        let mut f = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&tmp_path)
+            .map_err(|e| format!("create {}: {e}", tmp_path.display()))?;
+        f.write_all(content).map_err(|e| format!("write tmp: {e}"))?;
+        f.sync_all().map_err(|e| format!("fsync tmp: {e}"))?;
+    }
+    fs::rename(&tmp_path, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        format!("rename to {}: {e}", path.display())
+    })
+}
+
+pub fn now_epoch() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+#[derive(Clone, Debug)]
+pub struct Job {
+    pub id: String,
+    pub status: String,
+    pub risk: String,
+    pub areas: Vec<String>,
+    pub depends_on: Vec<String>,
+    pub owner: Option<String>,
+    pub manual: bool,
+    pub second_yes_checks: bool,
+    pub commit_hash: String,
+    pub base_hash: String,
+    pub locked_risk: String,
+    pub effective_risk: String,
+    pub merge_commit: String,
+    pub auto_merged: bool,
+    pub note: String,
+    pub updated_at: u64,
+}
+
+impl Job {
+    pub fn to_value(&self) -> Value {
+        let mut map = BTreeMap::new();
+        map.insert("id".to_string(), Value::Str(self.id.clone()));
+        map.insert("status".to_string(), Value::Str(self.status.clone()));
+        map.insert("risk".to_string(), Value::Str(self.risk.clone()));
+        map.insert(
+            "areas".to_string(),
+            Value::Array(self.areas.iter().cloned().map(Value::Str).collect()),
+        );
+        map.insert(
+            "depends_on".to_string(),
+            Value::Array(self.depends_on.iter().cloned().map(Value::Str).collect()),
+        );
+        map.insert(
+            "owner".to_string(),
+            match &self.owner {
+                Some(o) => Value::Str(o.clone()),
+                None => Value::Null,
+            },
+        );
+        map.insert("manual".to_string(), Value::Bool(self.manual));
+        map.insert("second_yes_checks".to_string(), Value::Bool(self.second_yes_checks));
+        map.insert("commit_hash".to_string(), Value::Str(self.commit_hash.clone()));
+        map.insert("base_hash".to_string(), Value::Str(self.base_hash.clone()));
+        map.insert("locked_risk".to_string(), Value::Str(self.locked_risk.clone()));
+        map.insert("effective_risk".to_string(), Value::Str(self.effective_risk.clone()));
+        map.insert("merge_commit".to_string(), Value::Str(self.merge_commit.clone()));
+        map.insert("auto_merged".to_string(), Value::Bool(self.auto_merged));
+        map.insert("note".to_string(), Value::Str(self.note.clone()));
+        map.insert("updated_at".to_string(), Value::Int(self.updated_at as i64));
+        Value::Object(map)
+    }
+
+    pub fn from_value(v: &Value) -> Result<Self, String> {
+        let obj = v.as_object().ok_or("job entry must be an object")?;
+        let get_str = |k: &str, default: &str| -> String {
+            obj.get(k).and_then(|x| x.as_str()).unwrap_or(default).to_string()
+        };
+        let get_str_vec = |k: &str| -> Vec<String> {
+            obj.get(k)
+                .and_then(|x| x.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let owner = match obj.get("owner") {
+            Some(Value::Str(s)) if !s.is_empty() => Some(s.clone()),
+            _ => None,
+        };
+        Ok(Self {
+            id: get_str("id", ""),
+            status: get_str("status", "ready"),
+            risk: get_str("risk", "low"),
+            areas: get_str_vec("areas"),
+            depends_on: get_str_vec("depends_on"),
+            owner,
+            manual: obj.get("manual").and_then(|x| x.as_bool()).unwrap_or(false),
+            second_yes_checks: obj.get("second_yes_checks").and_then(|x| x.as_bool()).unwrap_or(false),
+            commit_hash: get_str("commit_hash", ""),
+            base_hash: get_str("base_hash", ""),
+            locked_risk: get_str("locked_risk", "low"),
+            effective_risk: get_str("effective_risk", ""),
+            merge_commit: get_str("merge_commit", ""),
+            auto_merged: obj.get("auto_merged").and_then(|x| x.as_bool()).unwrap_or(false),
+            note: get_str("note", ""),
+            updated_at: obj.get("updated_at").and_then(|x| x.as_i64()).unwrap_or(0) as u64,
+        })
+    }
+
+    pub fn is_active(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            "claimed" | "building" | "checking" | "review" | "verified" | "merge_queue"
+        )
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct RiskSpeed {
+    pub speed: u8,
+    pub streak: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Speeds {
+    pub low: RiskSpeed,
+    pub medium: RiskSpeed,
+    pub high: RiskSpeed,
+}
+
+impl Default for Speeds {
+    fn default() -> Self {
+        Self {
+            low: RiskSpeed { speed: 1, streak: 0 },
+            medium: RiskSpeed { speed: 1, streak: 0 },
+            high: RiskSpeed { speed: 1, streak: 0 },
+        }
+    }
+}
+
+impl Speeds {
+    pub fn get_mut(&mut self, risk: &str) -> &mut RiskSpeed {
+        match risk {
+            "low" => &mut self.low,
+            "medium" => &mut self.medium,
+            _ => &mut self.high,
+        }
+    }
+
+    pub fn get(&self, risk: &str) -> &RiskSpeed {
+        match risk {
+            "low" => &self.low,
+            "medium" => &self.medium,
+            _ => &self.high,
+        }
+    }
+
+    pub fn record_clean(&mut self, risk: &str) {
+        if risk == "high" {
+            self.high.streak = self.high.streak.saturating_add(1);
+            self.high.speed = 1;
+            return;
+        }
+        let rs = self.get_mut(risk);
+        rs.streak = rs.streak.saturating_add(1);
+        if rs.streak >= 20 {
+            rs.speed = 2;
+        }
+    }
+
+    pub fn reset_streak(&mut self, risk: &str) {
+        let rs = self.get_mut(risk);
+        rs.streak = 0;
+    }
+
+    pub fn demote(&mut self, risk: &str) {
+        let rs = self.get_mut(risk);
+        rs.streak = 0;
+        rs.speed = 1;
+    }
+
+    pub fn to_value(&self) -> Value {
+        let mut root = BTreeMap::new();
+        for (name, rs) in [("low", &self.low), ("medium", &self.medium), ("high", &self.high)] {
+            let mut m = BTreeMap::new();
+            m.insert("speed".to_string(), Value::Int(rs.speed as i64));
+            m.insert("streak".to_string(), Value::Int(rs.streak as i64));
+            root.insert(name.to_string(), Value::Object(m));
+        }
+        Value::Object(root)
+    }
+
+    pub fn from_value(v: &Value) -> Self {
+        let parse_entry = |k: &str| -> RiskSpeed {
+            let speed = v
+                .get(k)
+                .and_then(|o| o.get("speed"))
+                .and_then(|x| x.as_i64())
+                .unwrap_or(1)
+                .clamp(1, 2) as u8;
+            let streak = v
+                .get(k)
+                .and_then(|o| o.get("streak"))
+                .and_then(|x| x.as_i64())
+                .unwrap_or(0)
+                .max(0) as u32;
+            if k == "high" {
+                RiskSpeed { speed: 1, streak }
+            } else {
+                RiskSpeed { speed, streak }
+            }
+        };
+        Self {
+            low: parse_entry("low"),
+            medium: parse_entry("medium"),
+            high: parse_entry("high"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Board {
+    pub jobs: Vec<Job>,
+}
+
+impl Board {
+    pub fn to_value(&self) -> Value {
+        let mut root = BTreeMap::new();
+        root.insert("version".to_string(), Value::Int(1));
+        root.insert(
+            "jobs".to_string(),
+            Value::Array(self.jobs.iter().map(Job::to_value).collect()),
+        );
+        Value::Object(root)
+    }
+
+    pub fn from_value(v: &Value) -> Result<Self, String> {
+        let arr = v
+            .get("jobs")
+            .and_then(|x| x.as_array())
+            .ok_or("board.json missing jobs array")?;
+        let mut jobs = Vec::with_capacity(arr.len());
+        for item in arr {
+            jobs.push(Job::from_value(item)?);
+        }
+        Ok(Self { jobs })
+    }
+
+    pub fn find(&self, id: &str) -> Option<&Job> {
+        self.jobs.iter().find(|j| j.id == id)
+    }
+
+    pub fn find_mut(&mut self, id: &str) -> Option<&mut Job> {
+        self.jobs.iter_mut().find(|j| j.id == id)
+    }
+
+    pub fn promote(&mut self) -> Vec<String> {
+        let done_ids: Vec<String> = self
+            .jobs
+            .iter()
+            .filter(|j| j.status == "done")
+            .map(|j| j.id.clone())
+            .collect();
+        let mut promoted = Vec::new();
+        for job in &mut self.jobs {
+            if job.status == "inbox" && job.depends_on.iter().all(|d| done_ids.iter().any(|x| x == d)) {
+                job.status = "ready".to_string();
+                job.updated_at = now_epoch();
+                promoted.push(job.id.clone());
+            }
+        }
+        promoted
+    }
+}
+
+pub fn normalize_area(raw: &str) -> String {
+    let mut s = raw.trim().trim_matches('`').trim_matches('"').trim_matches('\'').to_string();
+    while let Some(rest) = s.strip_prefix("./") {
+        s = rest.to_string();
+    }
+    while s.ends_with("/**") {
+        s.truncate(s.len() - 3);
+    }
+    while s.ends_with("/*") {
+        s.truncate(s.len() - 2);
+    }
+    while s.ends_with('/') && s.len() > 1 {
+        s.pop();
+    }
+    s
+}
+
+fn glob_match(pat: &str, text: &str) -> bool {
+    let pb = pat.as_bytes();
+    let tb = text.as_bytes();
+    let (mut pi, mut ti, mut star_pi, mut star_ti) = (0usize, 0usize, None, 0usize);
+    while ti < tb.len() {
+        if pi < pb.len() && pb[pi] == tb[ti] {
+            pi += 1;
+            ti += 1;
+        } else if pi < pb.len() && pb[pi] == b'*' {
+            star_pi = Some(pi);
+            star_ti = ti;
+            pi += 1;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < pb.len() && pb[pi] == b'*' {
+        pi += 1;
+    }
+    pi == pb.len()
+}
+
+pub fn areas_overlap(a: &str, b: &str) -> bool {
+    let na = normalize_area(a);
+    let nb = normalize_area(b);
+    if na.is_empty() || nb.is_empty() || na == "*" || nb == "*" {
+        return true;
+    }
+    if na == nb || glob_match(&na, &nb) || glob_match(&nb, &na) {
+        return true;
+    }
+    let a_dir = format!("{na}/");
+    let b_dir = format!("{nb}/");
+    nb.starts_with(&a_dir) || na.starts_with(&b_dir)
+}
+
+pub fn job_areas_overlap(left: &[String], right: &[String]) -> bool {
+    if left.is_empty() || right.is_empty() {
+        return true;
+    }
+    for a in left {
+        for b in right {
+            if areas_overlap(a, b) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn parse_risk(raw: &str) -> Option<String> {
+    let low = raw.trim().to_ascii_lowercase();
+    if low.starts_with("low") {
+        Some("low".to_string())
+    } else if low.starts_with("medium") {
+        Some("medium".to_string())
+    } else if low.starts_with("high") {
+        Some("high".to_string())
+    } else {
+        None
+    }
+}
+
+pub fn parse_plan_metadata(repo: &Path, job: &str) -> (String, Vec<String>) {
+    let plan_path = repo.join("plans").join(job).join("plan.md");
+    let Ok(text) = fs::read_to_string(plan_path) else {
+        return ("low".to_string(), Vec::new());
+    };
+    let mut section = String::new();
+    let mut risk = "low".to_string();
+    let mut areas = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("## ") {
+            section = rest.trim().to_string();
+            continue;
+        }
+        if section == "Risk" && !trimmed.is_empty() {
+            if let Some(r) = parse_risk(trimmed) {
+                risk = r;
+            }
+        } else if section == "Areas it touches" {
+            let mut rest = trimmed;
+            while let Some(start) = rest.find('`') {
+                let after = &rest[start + 1..];
+                if let Some(end) = after.find('`') {
+                    let token = after[..end].trim();
+                    if !token.is_empty() {
+                        areas.push(token.to_string());
+                    }
+                    rest = &after[end + 1..];
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    (risk, areas)
+}
+
+pub fn load_board(repo: &Path) -> Result<Board, String> {
+    let p = repo.join(".reins").join("board").join("board.json");
+    if !p.is_file() {
+        return Ok(Board::default());
+    }
+    let text = fs::read_to_string(&p).map_err(|e| format!("read {}: {e}", p.display()))?;
+    let val = json::parse(&text)?;
+    Board::from_value(&val)
+}
+
+pub fn save_board(repo: &Path, board: &Board) -> Result<(), String> {
+    let p = repo.join(".reins").join("board").join("board.json");
+    atomic_write(&p, board.to_value().to_pretty_string().as_bytes())
+}
+
+pub fn load_speeds(repo: &Path) -> Result<Speeds, String> {
+    let p = repo.join(".reins").join("board").join("speeds.json");
+    if !p.is_file() {
+        return Ok(Speeds::default());
+    }
+    let text = fs::read_to_string(&p).map_err(|e| format!("read {}: {e}", p.display()))?;
+    let val = json::parse(&text)?;
+    Ok(Speeds::from_value(&val))
+}
+
+pub fn save_speeds(repo: &Path, speeds: &Speeds) -> Result<(), String> {
+    let p = repo.join(".reins").join("board").join("speeds.json");
+    atomic_write(&p, speeds.to_value().to_pretty_string().as_bytes())
+}
+
+pub fn init_board(repo: &Path) -> Result<(), String> {
+    let _lock = BoardLock::acquire(repo)?;
+    if !repo.join(".reins").join("board").join("board.json").is_file() {
+        save_board(repo, &Board::default())?;
+    }
+    if !repo.join(".reins").join("board").join("speeds.json").is_file() {
+        save_speeds(repo, &Speeds::default())?;
+    }
+    Ok(())
+}
+
+pub fn add_job(
+    repo: &Path,
+    id: &str,
+    risk: Option<&str>,
+    areas: Vec<String>,
+    depends_on: Vec<String>,
+    manual: bool,
+    second_yes: bool,
+) -> Result<Job, String> {
+    let _lock = BoardLock::acquire(repo)?;
+    let mut board = load_board(repo)?;
+    if board.find(id).is_some() {
+        return Err(format!("job '{id}' already exists on board"));
+    }
+    let (plan_risk, plan_areas) = parse_plan_metadata(repo, id);
+    let final_risk = match risk {
+        Some(r) => parse_risk(r).ok_or_else(|| format!("unknown risk '{r}'"))?,
+        None => plan_risk,
+    };
+    let final_areas = if areas.is_empty() { plan_areas } else { areas };
+    let deps_done = depends_on
+        .iter()
+        .all(|d| board.find(d).map(|j| j.status == "done").unwrap_or(false));
+    let status = if depends_on.is_empty() || deps_done {
+        "ready".to_string()
+    } else {
+        "inbox".to_string()
+    };
+    let job = Job {
+        id: id.to_string(),
+        status,
+        risk: final_risk.clone(),
+        areas: final_areas,
+        depends_on,
+        owner: None,
+        manual,
+        second_yes_checks: second_yes,
+        commit_hash: String::new(),
+        base_hash: String::new(),
+        locked_risk: final_risk,
+        effective_risk: String::new(),
+        merge_commit: String::new(),
+        auto_merged: false,
+        note: String::new(),
+        updated_at: now_epoch(),
+    };
+    board.jobs.push(job.clone());
+    save_board(repo, &board)?;
+    Ok(job)
+}
+
+pub fn promote_jobs(repo: &Path) -> Result<Vec<String>, String> {
+    let _lock = BoardLock::acquire(repo)?;
+    let mut board = load_board(repo)?;
+    let promoted = board.promote();
+    save_board(repo, &board)?;
+    Ok(promoted)
+}
+
+pub fn claim_job(repo: &Path, owner: &str, specific_job: Option<&str>) -> Result<Value, String> {
+    let _lock = BoardLock::acquire(repo)?;
+    let mut board = load_board(repo)?;
+    let active_areas: Vec<(String, Vec<String>)> = board
+        .jobs
+        .iter()
+        .filter(|j| j.is_active())
+        .map(|j| (j.id.clone(), j.areas.clone()))
+        .collect();
+
+    let idx = board.jobs.iter().position(|j| {
+        if let Some(target) = specific_job {
+            if j.id != target {
+                return false;
+            }
+        }
+        if j.status != "ready" || j.owner.is_some() {
+            return false;
+        }
+        !active_areas
+            .iter()
+            .any(|(other_id, areas)| other_id != &j.id && job_areas_overlap(&j.areas, areas))
+    });
+
+    let Some(i) = idx else {
+        return Err("no eligible ready job available to claim".to_string());
+    };
+    board.jobs[i].status = "claimed".to_string();
+    board.jobs[i].owner = Some(owner.to_string());
+    board.jobs[i].updated_at = now_epoch();
+    let job_id = board.jobs[i].id.clone();
+    save_board(repo, &board)?;
+
+    let mut out = BTreeMap::new();
+    out.insert("job".to_string(), Value::Str(job_id));
+    out.insert("status".to_string(), Value::Str("claimed".to_string()));
+    out.insert("owner".to_string(), Value::Str(owner.to_string()));
+    Ok(Value::Object(out))
+}
+
+pub fn transition_job(
+    repo: &Path,
+    id: &str,
+    new_status: &str,
+    commit: Option<&str>,
+    note: Option<&str>,
+) -> Result<Job, String> {
+    let _lock = BoardLock::acquire(repo)?;
+    let mut board = load_board(repo)?;
+    let job = board
+        .find_mut(id)
+        .ok_or_else(|| format!("job '{id}' not found on board"))?;
+    job.status = new_status.to_string();
+    if matches!(new_status, "done" | "parked" | "ready") {
+        job.owner = None;
+    }
+    if let Some(c) = commit {
+        job.commit_hash = c.to_string();
+    }
+    if let Some(n) = note {
+        job.note = n.to_string();
+    }
+    job.updated_at = now_epoch();
+    let updated = job.clone();
+    if new_status == "done" {
+        board.promote();
+    }
+    save_board(repo, &board)?;
+    Ok(updated)
+}
+
+pub fn safe_git(dir: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+    Command::new("/usr/bin/git")
+        .arg("-C")
+        .arg(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args([
+            "-c", "core.fsmonitor=",
+            "-c", "core.hooksPath=/dev/null",
+            "-c", "core.pager=cat",
+            "-c", "protocol.file.allow=never",
+            "-c", "commit.gpgsign=false",
+        ])
+        .args(args)
+        .output()
+        .map_err(|e| format!("git {:?}: {e}", args))
+}
+
+pub fn read_locked_risk(repo: &Path, job: &str, fallback: &str) -> String {
+    let p = repo.join(".reins").join("locks").join(format!("{job}.json"));
+    let Ok(text) = fs::read_to_string(p) else {
+        return fallback.to_string();
+    };
+    let Ok(val) = json::parse(&text) else {
+        return "high".to_string();
+    };
+    val.get("risk")
+        .and_then(|x| x.as_str())
+        .and_then(parse_risk)
+        .unwrap_or_else(|| fallback.to_string())
+}
+
+pub fn resolve_main_repo(repo_arg: Option<PathBuf>) -> Result<PathBuf, String> {
+    if let Some(p) = repo_arg {
+        return fs::canonicalize(&p).map_err(|e| format!("bad --repo {}: {e}", p.display()));
+    }
+    if let Ok(env_main) = std::env::var("REINS_MAIN") {
+        if !env_main.is_empty() {
+            return fs::canonicalize(&env_main).map_err(|e| format!("bad REINS_MAIN: {e}"));
+        }
+    }
+    let out = safe_git(Path::new("."), &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+    if out.status.success() {
+        let common = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if let Some(parent) = Path::new(&common).parent() {
+            return fs::canonicalize(parent).map_err(|e| format!("canonicalize repo: {e}"));
+        }
+    }
+    std::env::current_dir().map_err(|e| format!("cwd: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn area_overlap_prefix_and_disjoint() {
+        assert!(areas_overlap("src/", "src/api.rs"));
+        assert!(areas_overlap("src/api.rs", "src/"));
+        assert!(areas_overlap("./checks/*.sh", "checks/demo.sh"));
+        assert!(!areas_overlap("src/", "docs/"));
+        assert!(!areas_overlap("src/a.rs", "src/b.rs"));
+    }
+
+    #[test]
+    fn speeds_high_never_promotes() {
+        let mut s = Speeds::default();
+        for _ in 0..25 {
+            s.record_clean("high");
+        }
+        assert_eq!(s.high.speed, 1);
+        for _ in 0..20 {
+            s.record_clean("low");
+        }
+        assert_eq!(s.low.speed, 2);
+        s.demote("low");
+        assert_eq!(s.low.speed, 1);
+        assert_eq!(s.low.streak, 0);
+    }
+}
