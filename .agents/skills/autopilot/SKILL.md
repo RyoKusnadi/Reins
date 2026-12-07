@@ -1,18 +1,23 @@
 ---
 name: autopilot
-description: Run one human-approved locked Reins job unattended at Speed 1 through sandboxed Build, Prove, and Fresh-eyes Review, stopping at verified for human merge.
+description: Run approved Reins jobs unattended at Speed 1 or via the Board & Merge Queue (with earned Speed 2 auto-merge for low/medium risk).
 ---
 
-# Autopilot (Speed 1)
+# Autopilot (Speed 1 + Board & Merge Queue)
 
-Takes one locked, human-approved plan from Build -> Prove -> Fresh-eyes Review inside an isolated job copy and stops at `verified` waiting for human merge. Never merges into `main`.
+Takes locked, human-approved plans from Build -> Prove -> Fresh-eyes Review inside isolated job copies. Runs single jobs at Speed 1 (`verified` waiting for human merge) and coordinates concurrent jobs via `reins-board` (file-locked board, heartbeat health watch, sandboxed merge queue with recursive bisect, Speed 2 promotion/undo for `low`/`medium` risk, parallel `dispatch`, and retry-only `race`).
 
 ## Tools
 
 - **Run one job (`run-job`):**
-  - `.agents/skills/autopilot/run-job [--repo <main>] [--tool claude|agy] [--dial small|medium|large] <job>`
-  - Refuses to start unless `gates/lock-job --verify` passes and `.reins/jobs/<job>` exists on a non-`main` branch.
-  - Checks `gates/stop-check` before every round, writes `.reins/runtime/<job>/heartbeat.json` at every stage, runs the Builder inside `builder.sb`, updates `gates/job-state round --tokens`, verifies clean git + `checks/run` + `reviewer/review`, checks `always-ask` diffs via `tripwires/locks.py`, sets `job-state verified`, and writes `plans/<job>/report.md`.
+  - `.agents/skills/autopilot/run-job [--repo <main>] [--tool claude|agy] [--dial small|medium|large] [--worktree <dir>] [--branch <branch>] [--try-id <id>] [--allow-main-advance] <job>`
+  - Refuses to start unless `gates/lock-job --verify` passes and `.reins/jobs/<job>` (or `--worktree`) exists on a non-`main` branch.
+  - Checks `gates/stop-check` before every round, writes `.reins/runtime/<job>/heartbeat.json` (and refreshes it via a 15s daemon ticker), runs the Builder inside `builder.sb`, updates `gates/job-state round --tokens`, verifies clean git + `checks/run` + `reviewer/review`, checks `always-ask` diffs via `tripwires/locks.py`, sets `job-state verified`, and writes `plans/<job>/report.md`.
+- **Board, health watch, and merge queue (`core/`, `reins-board`):**
+  - `cargo run --offline --manifest-path core/Cargo.toml -- --repo <main> init|add|promote|claim|transition|show` (file-locked board with dependency and file-area overlap checks).
+  - `reins-board --repo <main> watch` (plain-Rust heartbeat health watch; kills/restarts hung jobs up to Stop 2).
+  - `reins-board --repo <main> enqueue <job>`, `merge-queue run`, `record-merge`, `undo <job>` (sandboxed batch merge queue with recursive binary bisect, Speed 2 promotion after 20 clean merges for `low`/`medium` risk, one-step `git revert -m 1` undo + Speed 1 demotion).
+  - `reins-board --repo <main> dispatch --max-workers <n>` and `race <job> --tries <1..3>` (parallel disjoint workers; retry-only 3-way race).
 - **Builder sandbox (`sandbox`, `builder.sb`):**
   - `.agents/skills/autopilot/sandbox <job> <job-dir> <main-dir> <command...>`
   - Uses macOS `sandbox-exec` with `(deny file-write*)` and an explicit allow-list for the job copy, worktree git refs/objects, external `$TMPDIR`, and tool state directories, blocking `MAIN`, `.reins/locks/`, `.reins/state/`, `tripwires/`, hook configs, `refs/heads/main`, and secrets.
