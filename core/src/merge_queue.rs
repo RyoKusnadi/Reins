@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::board::{
     job_areas_overlap, load_board, load_speeds, now_epoch, parse_risk, read_locked_risk, safe_git,
-    save_board, save_speeds, BoardLock, Job,
+    save_board, save_speeds, validate_job_id, BoardLock, Job,
 };
 use crate::json::{self, Value};
 
@@ -305,6 +305,8 @@ pub fn enqueue_job(
     manual: bool,
     second_yes: bool,
 ) -> Result<Job, String> {
+    validate_job_id(job_id)?;
+    let resolved_commit = git_rev(repo, &format!("{commit}^{{commit}}"))?;
     let _lock = BoardLock::acquire(repo)?;
     let mut board = load_board(repo)?;
     let target_areas = board
@@ -329,7 +331,7 @@ pub fn enqueue_job(
     let job = board
         .find_mut(job_id)
         .ok_or_else(|| format!("job '{job_id}' not found on board"))?;
-    job.commit_hash = commit.to_string();
+    job.commit_hash = resolved_commit;
     if let Some(b) = base {
         job.base_hash = b.to_string();
     }
@@ -521,6 +523,8 @@ pub fn record_merge(
     merge_commit: &str,
     target_branch: &str,
 ) -> Result<Value, String> {
+    validate_job_id(job_id)?;
+    let resolved_merge = git_rev(repo, &format!("{merge_commit}^{{commit}}"))?;
     let _lock = BoardLock::acquire(repo)?;
     let mut board = load_board(repo)?;
     let mut speeds = load_speeds(repo)?;
@@ -528,8 +532,14 @@ pub fn record_merge(
         .find(job_id)
         .ok_or_else(|| format!("job '{job_id}' not found on board"))?
         .clone();
+    if job_snap.status == "done" {
+        return Err(format!(
+            "job '{job_id}' is already done (merge {})",
+            job_snap.merge_commit
+        ));
+    }
 
-    let p2_out = safe_git(repo, &["rev-parse", "--verify", &format!("{merge_commit}^2")])?;
+    let p2_out = safe_git(repo, &["rev-parse", "--verify", &format!("{resolved_merge}^2")])?;
     let unmodified = if p2_out.status.success() {
         let p2 = String::from_utf8_lossy(&p2_out.stdout).trim().to_string();
         !job_snap.commit_hash.is_empty() && p2 == job_snap.commit_hash
@@ -537,7 +547,7 @@ pub fn record_merge(
         false
     };
 
-    let p1_out = safe_git(repo, &["rev-parse", "--verify", &format!("{merge_commit}^1")])?;
+    let p1_out = safe_git(repo, &["rev-parse", "--verify", &format!("{resolved_merge}^1")])?;
     let target_base = if p1_out.status.success() {
         String::from_utf8_lossy(&p1_out.stdout).trim().to_string()
     } else {
@@ -561,7 +571,7 @@ pub fn record_merge(
     if let Some(job) = board.find_mut(job_id) {
         job.status = "done".to_string();
         job.owner = None;
-        job.merge_commit = merge_commit.to_string();
+        job.merge_commit = resolved_merge;
         job.effective_risk = eff_risk.clone();
         job.updated_at = now_epoch();
     }
@@ -578,6 +588,7 @@ pub fn record_merge(
 }
 
 pub fn undo_merge(repo: &Path, job_id: &str, target_branch: &str) -> Result<Value, String> {
+    validate_job_id(job_id)?;
     let _lock = BoardLock::acquire(repo)?;
     let mut board = load_board(repo)?;
     let mut speeds = load_speeds(repo)?;

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use crate::board::{claim_job, safe_git, transition_job, BoardLock};
+use crate::board::{claim_job, safe_git, transition_job, validate_job_id, BoardLock};
 use crate::health::kill_process_tree;
 use crate::json::{self, Value};
 
@@ -159,6 +159,7 @@ fn cleanup_try_worktrees(repo: &Path, job_id: &str, count: usize) {
 }
 
 pub fn race(repo: &Path, job_id: &str, tries: usize, tool: Option<&str>) -> Result<Value, String> {
+    validate_job_id(job_id)?;
     let state_path = repo.join(".reins").join("state").join(format!("{job_id}.json"));
     let state_text = fs::read_to_string(&state_path)
         .map_err(|_| format!("race refused: no active state for '{job_id}' (run round 0 normally first)"))?;

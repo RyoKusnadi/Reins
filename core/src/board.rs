@@ -385,30 +385,78 @@ pub fn normalize_area(raw: &str) -> String {
     s
 }
 
+#[derive(Clone, Copy)]
+enum GlobTok {
+    Char(u8),
+    Star,
+    GlobStar,
+}
+
+fn tokenize_glob(s: &str) -> Vec<GlobTok> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'*' {
+            while i < bytes.len() && bytes[i] == b'*' {
+                i += 1;
+            }
+            out.push(GlobTok::GlobStar);
+        } else if bytes[i] == b'*' {
+            while i < bytes.len() && bytes[i] == b'*' {
+                i += 1;
+            }
+            out.push(GlobTok::Star);
+        } else {
+            out.push(GlobTok::Char(bytes[i]));
+            i += 1;
+        }
+    }
+    out
+}
+
 fn globs_intersect(a: &str, b: &str) -> bool {
-    let ab = a.as_bytes();
-    let bb = b.as_bytes();
-    let (m, n) = (ab.len(), bb.len());
+    let ta = tokenize_glob(a);
+    let tb = tokenize_glob(b);
+    let (m, n) = (ta.len(), tb.len());
     let mut dp = vec![vec![false; n + 1]; m + 1];
     dp[0][0] = true;
     for i in 1..=m {
-        dp[i][0] = dp[i - 1][0] && ab[i - 1] == b'*';
+        dp[i][0] = dp[i - 1][0] && matches!(ta[i - 1], GlobTok::Star | GlobTok::GlobStar);
     }
     for j in 1..=n {
-        dp[0][j] = dp[0][j - 1] && bb[j - 1] == b'*';
+        dp[0][j] = dp[0][j - 1] && matches!(tb[j - 1], GlobTok::Star | GlobTok::GlobStar);
     }
     for i in 1..=m {
         for j in 1..=n {
-            if ab[i - 1] == b'*' {
-                dp[i][j] = dp[i - 1][j] || dp[i][j - 1];
-            } else if bb[j - 1] == b'*' {
-                dp[i][j] = dp[i][j - 1] || dp[i - 1][j];
-            } else {
-                dp[i][j] = ab[i - 1] == bb[j - 1] && dp[i - 1][j - 1];
-            }
+            dp[i][j] = match (ta[i - 1], tb[j - 1]) {
+                (GlobTok::GlobStar, _) | (_, GlobTok::GlobStar) => dp[i - 1][j] || dp[i][j - 1],
+                (GlobTok::Star, GlobTok::Char(b'/')) => dp[i - 1][j],
+                (GlobTok::Char(b'/'), GlobTok::Star) => dp[i][j - 1],
+                (GlobTok::Star, _) | (_, GlobTok::Star) => dp[i - 1][j] || dp[i][j - 1],
+                (GlobTok::Char(x), GlobTok::Char(y)) => x == y && dp[i - 1][j - 1],
+            };
         }
     }
     dp[m][n]
+}
+
+fn area_candidates(norm: &str) -> Vec<String> {
+    let mut out = vec![norm.to_string()];
+    if norm.contains("/**/") {
+        let mut collapsed = norm.to_string();
+        while collapsed.contains("/**/") {
+            collapsed = collapsed.replace("/**/", "/");
+        }
+        out.push(collapsed);
+    }
+    if !norm.ends_with("/**") {
+        let base = out.clone();
+        for item in base {
+            out.push(format!("{item}/**"));
+        }
+    }
+    out
 }
 
 pub fn areas_overlap(a: &str, b: &str) -> bool {
@@ -420,12 +468,23 @@ pub fn areas_overlap(a: &str, b: &str) -> bool {
     if na == nb {
         return true;
     }
-    if (na.contains('*') || nb.contains('*')) && globs_intersect(&na, &nb) {
-        return true;
-    }
     let a_dir = format!("{na}/");
     let b_dir = format!("{nb}/");
-    nb.starts_with(&a_dir) || na.starts_with(&b_dir)
+    if nb.starts_with(&a_dir) || na.starts_with(&b_dir) {
+        return true;
+    }
+    if na.contains('*') || nb.contains('*') {
+        let ac = area_candidates(&na);
+        let bc = area_candidates(&nb);
+        for ca in &ac {
+            for cb in &bc {
+                if globs_intersect(ca, cb) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 pub fn job_areas_overlap(left: &[String], right: &[String]) -> bool {
@@ -533,6 +592,19 @@ pub fn init_board(repo: &Path) -> Result<(), String> {
     Ok(())
 }
 
+pub fn validate_job_id(id: &str) -> Result<(), String> {
+    if id.is_empty()
+        || id == "."
+        || id == ".."
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err(format!("invalid job id '{id}'"));
+    }
+    Ok(())
+}
+
 pub fn add_job(
     repo: &Path,
     id: &str,
@@ -542,6 +614,7 @@ pub fn add_job(
     manual: bool,
     second_yes: bool,
 ) -> Result<Job, String> {
+    validate_job_id(id)?;
     let _lock = BoardLock::acquire(repo)?;
     let mut board = load_board(repo)?;
     if board.find(id).is_some() {
@@ -762,5 +835,25 @@ mod tests {
     fn area_overlap_repo_root_dot() {
         assert!(areas_overlap(".", "src/a.rs"));
         assert!(areas_overlap("./", "src/a.rs"));
+    }
+
+    #[test]
+    fn area_overlap_wildcard_vs_directory_prefix() {
+        assert!(areas_overlap("src/*/foo.rs", "src/sub/"));
+        assert!(areas_overlap("src/sub/", "src/*/foo.rs"));
+        assert!(areas_overlap("src/**/foo.rs", "src/sub/"));
+        assert!(areas_overlap("src/**/foo.rs", "src/foo.rs"));
+        assert!(areas_overlap("*/api.rs", "src/"));
+        assert!(!areas_overlap("src/*.rs", "src/*.py"));
+        assert!(!areas_overlap("src/*/foo.rs", "docs/"));
+        assert!(!areas_overlap("src/*.rs", "src/sub/"));
+    }
+
+    #[test]
+    fn validate_job_id_rejects_traversal() {
+        assert!(validate_job_id("job-1_a.b").is_ok());
+        assert!(validate_job_id("../etc").is_err());
+        assert!(validate_job_id("..").is_err());
+        assert!(validate_job_id("a/b").is_err());
     }
 }
