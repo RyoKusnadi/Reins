@@ -110,7 +110,7 @@ def main():
     p_round.add_argument("job")
     p_round.add_argument("--tokens", type=int, default=0)
 
-    for cmd_name in ("restart", "status", "done"):
+    for cmd_name in ("restart", "status", "done", "verified"):
         p = sub.add_parser(cmd_name)
         p.add_argument("job")
 
@@ -191,6 +191,15 @@ def main():
     elif args.action == "done":
         data = load_state(sp)
         data["status"] = "done"
+        data["updated_at"] = datetime.now(timezone.utc).isoformat()
+        save_state(sp, data)
+        print(json.dumps(data))
+    elif args.action == "verified":
+        data = load_state(sp)
+        if data.get("status") != "active":
+            print(f"job-state verified refused: job '{args.job}' status is '{data.get('status')}', not active.", file=sys.stderr)
+            sys.exit(1)
+        data["status"] = "verified"
         data["updated_at"] = datetime.now(timezone.utc).isoformat()
         save_state(sp, data)
         print(json.dumps(data))

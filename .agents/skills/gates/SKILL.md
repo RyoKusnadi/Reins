@@ -27,5 +27,5 @@ Automated checks and hard stops that run around every build step.
   - `budget --dial <small|medium|large> --role <captain|researcher|builder|reviewer|checks> --failures <n> --tool <agy|claude> --format <json|flags|shell>`.
   - Checks and reviews run one effort level lower; top model unlocks only at `failures >= 2`.
 - **Stop signs & caps (`job-state`, `stop-check`):**
-  - Monotonic counters in `.reins/state/<job>.json` (`init`, `round`, `restart`, `status`, `park`, `stop`, `done`, `reset`). Restarts count toward the round cap.
+  - Monotonic counters in `.reins/state/<job>.json` (`init`, `round`, `restart`, `status`, `park`, `stop`, `verified`, `done`, `reset`). Restarts count toward the round cap. `verified` only transitions from `active` and marks Speed 1 completion waiting for human merge.
   - `stop-check <job>` checks Stop 1 (plan drift / unlisted always-ask), Stop 2 (round, time, token caps), and Stop 3 (irreversible actions).

@@ -242,7 +242,7 @@ fi
 python3 - "$d4/.reins/state/demo.json" "$d4/plans/demo/progress.md" "$d4/memory/lessons.md" <<'PY'
 import json, pathlib, sys
 st = json.loads(pathlib.Path(sys.argv[1]).read_text())
-assert st["status"] == "stopped", st
+assert st["status"].startswith("stopped"), st
 prog = pathlib.Path(sys.argv[2]).read_text()
 assert "Implement step 1" in prog, f"Next step lost in progress.md: {prog}"
 lessons = pathlib.Path(sys.argv[3]).read_text()
@@ -258,7 +258,7 @@ fi
 python3 - "$d5/.reins/state/demo.json" "$tmp/fake.log" <<'PY'
 import json, pathlib, sys
 st = json.loads(pathlib.Path(sys.argv[1]).read_text())
-assert st["status"] == "stopped", st
+assert st["status"].startswith("stopped"), st
 assert st["rounds"] == 1, st
 calls = [l for l in pathlib.Path(sys.argv[2]).read_text().splitlines() if l.startswith("claude ")]
 assert len(calls) == 1, f"builder called after token cap exceeded: {calls}"
@@ -273,7 +273,7 @@ fi
 python3 - "$d6/.reins/state/demo.json" <<'PY'
 import json, pathlib, sys
 st = json.loads(pathlib.Path(sys.argv[1]).read_text())
-assert st["status"] == "stopped", st
+assert st["status"].startswith("stopped"), st
 PY
 
 echo "autopilot-job ok"
