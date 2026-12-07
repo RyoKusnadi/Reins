@@ -91,9 +91,11 @@ rc=$?
 main_after=$(git -C "$repo" rev-parse main)
 
 mkdir -p "$(dirname "$out_file")"
-python3 - "$out_file" "$rc" "$main_before" "$main_after" "$repo" "$run_log" <<'PY'
+git_log=$(git -C "$repo/.reins/jobs/demo" log -n 5 --oneline 2>&1 || true)
+git_st=$(git -C "$repo/.reins/jobs/demo" status --porcelain 2>&1 || true)
+python3 - "$out_file" "$rc" "$main_before" "$main_after" "$repo" "$run_log" "$git_log" "$git_st" <<'PY'
 import json, pathlib, sys
-out, rc, mb, ma, repo_s, log_s = sys.argv[1:]
+out, rc, mb, ma, repo_s, log_s, glog, gst = sys.argv[1:]
 repo = pathlib.Path(repo_s)
 def read_opt(p: pathlib.Path) -> str:
     return p.read_text(encoding="utf-8").strip() if p.is_file() else "(missing)"
@@ -104,6 +106,8 @@ content = (
     f"- **`main` after:** `{ma}`\n"
     f"- **`main` unchanged:** {'yes' if mb == ma else 'NO'}\n\n"
     f"## Runner Output\n\n```text\n{read_opt(pathlib.Path(log_s))}\n```\n\n"
+    f"## Progress (`plans/demo/progress.md`)\n\n{read_opt(repo / 'plans' / 'demo' / 'progress.md')}\n\n"
+    f"## Worktree Git Log & Status\n\n```text\n{glog}\n---\n{gst}\n```\n\n"
     f"## Job State (`demo.json`)\n\n```json\n{read_opt(repo / '.reins' / 'state' / 'demo.json')}\n```\n\n"
     f"## Final Heartbeat (`heartbeat.json`)\n\n```json\n{read_opt(repo / '.reins' / 'runtime' / 'demo' / 'heartbeat.json')}\n```\n\n"
     f"## Report (`plans/demo/report.md`)\n\n{read_opt(repo / 'plans' / 'demo' / 'report.md')}\n\n"
