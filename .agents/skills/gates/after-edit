@@ -143,12 +143,14 @@ def main():
     candidates.append(main_dir / ".reins" / "logs" / "after-edit.log")
     candidates.append(Path(tempfile.gettempdir()) / "after-edit.log")
     log_file = candidates[-1]
+    wrote = False
     for cand in candidates:
         try:
             cand.parent.mkdir(parents=True, exist_ok=True)
             with open(cand, "a", encoding="utf-8") as fh:
                 fh.write(entry)
             log_file = cand
+            wrote = True
             break
         except OSError:
             continue
@@ -156,7 +158,10 @@ def main():
     last_line = next((ln.strip() for ln in reversed(details.splitlines()) if ln.strip()), title)
     print(f"FAIL after-edit ({rel}): {title} — {last_line[:120]}")
     print(f"Fix: {fix_hint}")
-    print(f"Log: {log_file}")
+    if wrote:
+        print(f"Log: {log_file}")
+    else:
+        print("Log: unavailable (all log paths read-only)")
     sys.exit(1)
 
 

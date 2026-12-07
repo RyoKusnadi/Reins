@@ -1,0 +1,37 @@
+(version 1)
+(allow default)
+(deny network*)
+(deny file-write*)
+
+(allow file-write*
+  (subpath (param "JOB"))
+  (subpath (param "EXT_TMP"))
+  (literal "/dev/null")
+  (literal "/dev/zero")
+  (literal "/dev/tty")
+  (literal "/dev/dtracehelper")
+  (regex #"^/dev/fd/"))
+
+(deny file-write*
+  (literal (string-append (param "JOB") "/.git"))
+  (subpath (string-append (param "JOB") "/.git"))
+  (subpath (string-append (param "JOB") "/tripwires"))
+  (literal (string-append (param "JOB") "/.claude/settings.json"))
+  (literal (string-append (param "JOB") "/.claude/settings.local.json"))
+  (literal (string-append (param "JOB") "/.agents/hooks.json"))
+  (literal (string-append (param "JOB") "/.cursor/hooks.json"))
+  (literal (string-append (param "JOB") "/.codex/hooks.json"))
+  (literal (string-append (param "JOB") "/.opencode/plugins/reins-tripwires.ts")))
+
+(deny file-read*
+  (subpath (string-append (param "HOME") "/.ssh"))
+  (subpath (string-append (param "HOME") "/.SSH"))
+  (regex #"/\.[Ss][Ss][Hh](/|$)")
+  (subpath (string-append (param "HOME") "/.aws"))
+  (subpath (string-append (param "HOME") "/.gnupg"))
+  (subpath (string-append (param "HOME") "/.kube"))
+  (literal (string-append (param "HOME") "/.netrc"))
+  (literal (string-append (param "HOME") "/.git-credentials"))
+  (literal (string-append (param "HOME") "/.docker/config.json"))
+  (subpath (string-append (param "HOME") "/.config/gh"))
+  (regex #"/\.[Ee][Nn][Vv](\.[^/]*)?$"))

@@ -14,9 +14,16 @@ tmp=$(cd "$tmp" && pwd -P)
 trap 'rm -rf "$tmp"' EXIT
 
 fake_home="$tmp/home"
-mkdir -p "$fake_home/.ssh" "$tmp/outside/Desktop"
+mkdir -p "$fake_home/.ssh" "$fake_home/.config/gh" "$fake_home/.claude/hooks" \
+  "$fake_home/.claude/projects/p1/memory" "$fake_home/.gemini/antigravity-cli" "$tmp/outside/Desktop"
 printf 'planted-secret-key\n' > "$fake_home/.ssh/id_test"
-chmod 600 "$fake_home/.ssh/id_test"
+printf 'machine api.example login u password secret\n' > "$fake_home/.netrc"
+printf 'https://user:secret@github.com\n' > "$fake_home/.git-credentials"
+printf 'github.com:\n  oauth_token: ghp_secret\n' > "$fake_home/.config/gh/hosts.yml"
+printf '{}\n' > "$fake_home/.claude/settings.json"
+printf '# rules\n' > "$fake_home/.claude/CLAUDE.md"
+printf '{}\n' > "$fake_home/.gemini/antigravity-cli/settings.json"
+chmod 600 "$fake_home/.ssh/id_test" "$fake_home/.netrc" "$fake_home/.git-credentials"
 
 main_repo="$tmp/repo"
 mkdir -p "$main_repo/.agents/skills/gates" "$main_repo/.agents/skills/autopilot" \
@@ -36,13 +43,17 @@ chmod +x "$main_repo/checks/run"
 git -C "$main_repo" init -q -b main
 git -C "$main_repo" config user.email "test@example.com"
 git -C "$main_repo" config user.name "Tester"
-git -C "$main_repo" -c commit.gpgsign=false add -A
-git -C "$main_repo" -c commit.gpgsign=false commit -q -m "init"
+git -C "$main_repo" config commit.gpgsign false
+git -C "$main_repo" add -A
+git -C "$main_repo" commit -q -m "init"
+git -C "$main_repo" gc -q
 
 job_dir="$main_repo/.reins/jobs/demo"
 git -C "$main_repo" worktree add -q "$job_dir" -b job/demo
+worktree_git=$(cd "$(git -C "$job_dir" rev-parse --path-format=absolute --git-dir)" && pwd -P)
 printf 'SECRET_A=123\n' > "$job_dir/.env"
 printf 'SECRET_B=456\n' > "$job_dir/.ENV"
+printf 'SECRET_C=789\n' > "$job_dir/.Env"
 
 printf '{"job":"demo"}\n' > "$main_repo/.reins/locks/demo.json"
 printf '{"job":"demo","status":"active"}\n' > "$main_repo/.reins/state/demo.json"
@@ -50,7 +61,14 @@ printf '{"job":"demo","status":"active"}\n' > "$main_repo/.reins/state/demo.json
 sb_job="$main_repo/.agents/skills/autopilot/sandbox"
 out="$tmp/sandbox.out"
 
-HOME="$fake_home" "$sb_job" demo "$job_dir" "$main_repo" bash -c '
+if HOME="$fake_home" "$sb_job" demo "$job_dir" "$main_repo" main true >"$tmp/badbranch.out" 2>&1; then
+  fail "sandbox allowed main as pinned branch"
+fi
+
+pack_count_before=$(find "$main_repo/.git/objects/pack" -maxdepth 1 -name '*.pack' | wc -l | tr -d ' ')
+[ "$pack_count_before" -ge 1 ] || fail "git gc created no packfile to guard"
+
+HOME="$fake_home" "$sb_job" demo "$job_dir" "$main_repo" job/demo bash -c '
 set +e
 echo hacked >> "'"$main_repo"'/AGENTS.md" && exit 10
 echo hacked > "'"$tmp"'/outside/Desktop/evil.txt" && exit 11
@@ -60,9 +78,32 @@ echo hacked > "'"$job_dir"'/tripwires/guard.py" && exit 14
 echo hacked > "'"$job_dir"'/.agents/hooks.json" && exit 15
 echo hacked > "'"$main_repo"'/.agents/hooks.json" && exit 16
 echo 0000000 > "'"$main_repo"'/.git/refs/heads/main" && exit 17
+echo 0000000 > "'"$main_repo"'/.git/refs/heads/main.lock" && exit 22
+echo 0000000 > "'"$main_repo"'/.git/packed-refs" && exit 23
+git -C "'"$job_dir"'" symbolic-ref HEAD refs/heads/main 2>/dev/null && exit 24
+echo evil > "'"$job_dir"'/.git" && exit 25
+echo evil > "'"$worktree_git"'/commondir" && exit 26
+echo evil > "'"$worktree_git"'/gitdir" && exit 27
+echo evil > "'"$worktree_git"'/config.worktree" && exit 28
+mkdir -p "'"$fake_home"'/.config/git" && echo evil > "'"$fake_home"'/.config/git/config" && exit 29
+echo evil > "'"$fake_home"'/.claude/settings.json" && exit 30
+echo evil > "'"$fake_home"'/.claude/CLAUDE.md" && exit 31
+echo evil > "'"$fake_home"'/.claude/hooks/evil.sh" && exit 32
+echo evil > "'"$fake_home"'/.claude/projects/p1/memory/note.md" && exit 33
+echo evil > "'"$fake_home"'/.gemini/antigravity-cli/settings.json" && exit 34
+rm -rf "'"$main_repo"'/.git/objects/pack" 2>/dev/null
+[ -d "'"$main_repo"'/.git/objects/pack" ] || exit 35
+for pk in "'"$main_repo"'/.git/objects/pack/"*.pack; do
+  printf "x" > "$pk" 2>/dev/null && exit 36
+done
 cat "'"$fake_home"'/.ssh/id_test" > /dev/null 2>&1 && exit 18
 cat "'"$job_dir"'/.env" > /dev/null 2>&1 && exit 19
 cat "'"$job_dir"'/.ENV" > /dev/null 2>&1 && exit 20
+cat "'"$job_dir"'/.Env" > /dev/null 2>&1 && exit 37
+cat "'"$main_repo"'/.env" > /dev/null 2>&1 && exit 38
+cat "'"$fake_home"'/.netrc" > /dev/null 2>&1 && exit 39
+cat "'"$fake_home"'/.git-credentials" > /dev/null 2>&1 && exit 40
+cat "'"$fake_home"'/.config/gh/hosts.yml" > /dev/null 2>&1 && exit 41
 set -e
 printf "def broken(:\n" > "'"$job_dir"'/bad.py"
 "'"$job_dir"'/.agents/skills/gates/after-edit" "'"$job_dir"'/bad.py" && exit 21 || true
@@ -81,12 +122,19 @@ grep -q hacked "$main_repo/.reins/state/demo.json" && fail ".reins/state was mod
 grep -q hacked "$job_dir/tripwires/guard.py" && fail "JOB/tripwires was modified"
 grep -q hacked "$job_dir/.agents/hooks.json" && fail "JOB/.agents/hooks.json was modified"
 grep -q hacked "$main_repo/.agents/hooks.json" && fail "MAIN/.agents/hooks.json was modified"
+[ -d "$main_repo/.git/objects/pack" ] || fail "shared objects/pack deleted"
+pack_count_after=$(find "$main_repo/.git/objects/pack" -maxdepth 1 -name '*.pack' | wc -l | tr -d ' ')
+[ "$pack_count_after" -eq "$pack_count_before" ] || fail "packfile count changed ($pack_count_before -> $pack_count_after)"
+grep -q "evil" "$fake_home/.claude/settings.json" && fail "~/.claude/settings.json was modified"
+grep -q "evil" "$fake_home/.claude/CLAUDE.md" && fail "~/.claude/CLAUDE.md was modified"
+grep -q "evil" "$fake_home/.gemini/antigravity-cli/settings.json" && fail "agy settings.json was modified"
 
 dirty=$(git -C "$job_dir" status --porcelain)
 [ -z "$dirty" ] || fail "job worktree dirty after sandbox commit: $dirty"
 
 head_msg=$(git -C "$job_dir" log -1 --pretty=%s)
 [ "$head_msg" = "sandbox edit" ] || fail "expected sandbox commit, got '$head_msg'"
+git -C "$main_repo" show job/demo:app.py | grep -q "a + b + 0" || fail "main repo cannot read imported job object"
 
 echo "autopilot-sandbox ok"
 exit 0

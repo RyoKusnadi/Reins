@@ -12,7 +12,7 @@ Rules:
 2. NEVER modify `MAIN/plans/{job}/progress.md`, `.reins/`, `tripwires/`, hook configs, or `main`.
 3. NEVER read `.env` or secret files (`~/.ssh`, `~/.aws`, `~/.gnupg`).
 4. Build in small steps matching the approved plan.
-5. Keep new code free of plain comments (`#` / `//`): run `.agents/skills/gates/comment-sweep --check` on files you touched.
+5. Keep new code free of plain comments (`#` / `//`): run `.agents/skills/gates/comment-sweep --apply` and verify `--check` on files you touched.
 6. Run `checks/run` before committing.
 7. Commit clean passing work on `{branch}` (`git add` and `git commit`) so `git status --porcelain` is clean when you finish.
 8. Keep your final reply under 5 lines summarizing only changed files and check results.

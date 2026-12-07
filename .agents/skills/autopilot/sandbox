@@ -1,40 +1,7 @@
 #!/usr/bin/env bash
 set -u
-if [ "$#" -lt 4 ]; then
-  echo "usage: sandbox <job> <job-dir> <main-dir> <command...>" >&2
-  exit 2
-fi
 here=$(cd "$(dirname "$0")" && pwd -P)
-job=$1
-job_dir=$(cd "$2" 2>/dev/null && pwd -P) || { echo "sandbox: no such job dir: $2" >&2; exit 2; }
-main_dir=$(cd "$3" 2>/dev/null && pwd -P) || { echo "sandbox: no such main dir: $3" >&2; exit 2; }
-shift 3
 home=$(cd "$HOME" && pwd -P)
-
-git_worktree_dir=$(git -C "$job_dir" rev-parse --path-format=absolute --git-dir 2>/dev/null) || { echo "sandbox: not a git worktree: $job_dir" >&2; exit 2; }
-git_worktree_dir=$(cd "$git_worktree_dir" && pwd -P)
-common_dir=$(git -C "$job_dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || { echo "sandbox: no git common dir: $job_dir" >&2; exit 2; }
-common_dir=$(cd "$common_dir" && pwd -P)
-branch=$(git -C "$job_dir" branch --show-current 2>/dev/null)
-if [ -z "$branch" ]; then
-  branch="job/$job"
-fi
-git_objects="$common_dir/objects"
-branch_ref="$common_dir/refs/heads/$branch"
-branch_log="$common_dir/logs/refs/heads/$branch"
-mkdir -p "$git_objects" "$(dirname "$branch_ref")" "$(dirname "$branch_log")"
-
-ext_tmp=$(mktemp -d "${TMPDIR:-/tmp}/reins-sb-XXXXXX") || exit 2
-ext_tmp=$(cd "$ext_tmp" && pwd -P)
-claude_tmp="/private/tmp/claude-$(id -u)"
-mkdir -p "$claude_tmp"
-trap 'rm -rf "$ext_tmp"' EXIT
-mkdir -p "$ext_tmp/bin" "$ext_tmp/work"
-printf '#!/bin/bash\nfor a; do case $a in -*) ;; *) exec /usr/bin/mktemp "$@";; esac; done\nexec /usr/bin/mktemp "$@" "$TMPDIR/tmp.XXXXXXXX"\n' > "$ext_tmp/bin/mktemp"
-chmod +x "$ext_tmp/bin/mktemp"
-
-export TMPDIR="$ext_tmp/work"
-export PATH="$ext_tmp/bin:$PATH"
 
 run_with_limit() {
   perl -e '
@@ -48,6 +15,94 @@ run_with_limit() {
   ' "$@"
 }
 
+if [ "${1:-}" = "--check" ]; then
+  if [ "$#" -lt 3 ]; then
+    echo "usage: sandbox --check <job-dir> <command...>" >&2
+    exit 2
+  fi
+  job_dir=$(cd "$2" 2>/dev/null && pwd -P) || { echo "sandbox: no such job dir: $2" >&2; exit 2; }
+  shift 2
+  ext_tmp=$(mktemp -d "${TMPDIR:-/tmp}/reins-chk-XXXXXX") || exit 2
+  ext_tmp=$(cd "$ext_tmp" && pwd -P)
+  trap 'rm -rf "$ext_tmp"' EXIT
+  mkdir -p "$ext_tmp/bin" "$ext_tmp/work"
+  printf '#!/bin/bash\nfor a; do case $a in -*) ;; *) exec /usr/bin/mktemp "$@";; esac; done\nexec /usr/bin/mktemp "$@" "$TMPDIR/tmp.XXXXXXXX"\n' > "$ext_tmp/bin/mktemp"
+  chmod +x "$ext_tmp/bin/mktemp"
+  export TMPDIR="$ext_tmp/work"
+  export PATH="$ext_tmp/bin:$PATH"
+  cd "$job_dir" || exit 2
+  run_with_limit "${REINS_CHECK_SECONDS:-300}" \
+    sandbox-exec -f "$here/check.sb" \
+    -D JOB="$job_dir" \
+    -D HOME="$home" \
+    -D EXT_TMP="$ext_tmp" \
+    "$@"
+  exit $?
+fi
+
+if [ "$#" -lt 5 ]; then
+  echo "usage: sandbox <job> <job-dir> <main-dir> <branch> <command...> | sandbox --check <job-dir> <command...>" >&2
+  exit 2
+fi
+job=$1
+job_dir=$(cd "$2" 2>/dev/null && pwd -P) || { echo "sandbox: no such job dir: $2" >&2; exit 2; }
+main_dir=$(cd "$3" 2>/dev/null && pwd -P) || { echo "sandbox: no such main dir: $3" >&2; exit 2; }
+branch=$4
+shift 4
+
+case "$branch" in
+  ""|main|master|HEAD|*..*)
+    echo "sandbox: refused protected or invalid branch '$branch'" >&2
+    exit 2
+    ;;
+esac
+
+if [ ! -f "$job_dir/.git" ] || [ -L "$job_dir/.git" ]; then
+  echo "sandbox: invalid worktree .git file at $job_dir/.git" >&2
+  exit 2
+fi
+
+git_worktree_dir=$(GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$job_dir" -c core.fsmonitor= -c core.hooksPath=/dev/null rev-parse --path-format=absolute --git-dir 2>/dev/null) || { echo "sandbox: not a git worktree: $job_dir" >&2; exit 2; }
+git_worktree_dir=$(cd "$git_worktree_dir" && pwd -P)
+common_dir=$(GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$job_dir" -c core.fsmonitor= -c core.hooksPath=/dev/null rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || { echo "sandbox: no git common dir: $job_dir" >&2; exit 2; }
+common_dir=$(cd "$common_dir" && pwd -P)
+
+case "$git_worktree_dir" in
+  "$common_dir/worktrees/"*) ;;
+  *)
+    echo "sandbox: tampered worktree gitdir '$git_worktree_dir'" >&2
+    exit 2
+    ;;
+esac
+
+actual_branch=$(GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$job_dir" -c core.fsmonitor= -c core.hooksPath=/dev/null branch --show-current 2>/dev/null)
+if [ "$actual_branch" != "$branch" ]; then
+  echo "sandbox: branch mismatch (expected '$branch', got '$actual_branch')" >&2
+  exit 2
+fi
+
+branch_ref="$common_dir/refs/heads/$branch"
+branch_log="$common_dir/logs/refs/heads/$branch"
+mkdir -p "$common_dir/objects" "$(dirname "$branch_ref")" "$(dirname "$branch_log")"
+
+ext_tmp=$(mktemp -d "${TMPDIR:-/tmp}/reins-sb-XXXXXX") || exit 2
+ext_tmp=$(cd "$ext_tmp" && pwd -P)
+claude_tmp="/private/tmp/claude-$(id -u)"
+mkdir -p "$claude_tmp"
+trap 'rm -rf "$ext_tmp"' EXIT
+mkdir -p "$ext_tmp/bin" "$ext_tmp/work" "$ext_tmp/objects/info"
+printf '%s\n' "$common_dir/objects" > "$ext_tmp/objects/info/alternates"
+printf '#!/bin/bash\nfor a; do case $a in -*) ;; *) exec /usr/bin/mktemp "$@";; esac; done\nexec /usr/bin/mktemp "$@" "$TMPDIR/tmp.XXXXXXXX"\n' > "$ext_tmp/bin/mktemp"
+chmod +x "$ext_tmp/bin/mktemp"
+
+export TMPDIR="$ext_tmp/work"
+export PATH="$ext_tmp/bin:$PATH"
+export GIT_OBJECT_DIRECTORY="$ext_tmp/objects"
+export GIT_ALTERNATE_OBJECT_DIRECTORIES="$common_dir/objects"
+export GIT_CONFIG_COUNT=1
+export GIT_CONFIG_KEY_0=gc.auto
+export GIT_CONFIG_VALUE_0=0
+
 run_with_limit "${REINS_BUILD_SECONDS:-900}" \
   sandbox-exec -f "$here/builder.sb" \
   -D JOB="$job_dir" \
@@ -55,8 +110,37 @@ run_with_limit "${REINS_BUILD_SECONDS:-900}" \
   -D HOME="$home" \
   -D EXT_TMP="$ext_tmp" \
   -D CLAUDE_TMP="$claude_tmp" \
+  -D JOB_OBJECTS="$ext_tmp/objects" \
+  -D MAIN_GIT="$common_dir" \
   -D GIT_WORKTREE_DIR="$git_worktree_dir" \
-  -D GIT_OBJECTS="$git_objects" \
   -D BRANCH_REF="$branch_ref" \
   -D BRANCH_LOG="$branch_log" \
   "$@"
+rc=$?
+
+python3 - "$ext_tmp/objects" "$common_dir/objects" <<'PY' || exit 2
+import os, re, shutil, stat, sys
+src_root, dst_root = sys.argv[1], sys.argv[2]
+loose_re = re.compile(r"^[0-9a-f]{2}/[0-9a-f]{38}$")
+pack_re = re.compile(r"^pack/pack-[0-9a-f]{40}\.(pack|idx)$")
+for root, dirs, files in os.walk(src_root, followlinks=False):
+    dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(root, d))]
+    for name in files:
+        src = os.path.join(root, name)
+        st = os.lstat(src)
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            continue
+        rel = os.path.relpath(src, src_root).replace(os.sep, "/")
+        if not (loose_re.match(rel) or pack_re.match(rel)):
+            continue
+        dst = os.path.join(dst_root, rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        try:
+            fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o444)
+        except FileExistsError:
+            continue
+        with os.fdopen(fd, "wb") as out_f, open(src, "rb") as in_f:
+            shutil.copyfileobj(in_f, out_f)
+PY
+
+exit $rc

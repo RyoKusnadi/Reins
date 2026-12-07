@@ -8,11 +8,16 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 if [ -x checks/run ]; then
-  checks/run > "$work/checks.txt" 2>&1 || {
+  if [ "${REINS_SANDBOX_CHECKS:-0}" = "1" ] && [ -x "$here/../autopilot/sandbox" ]; then
+    "$here/../autopilot/sandbox" --check "$1" ./checks/run > "$work/checks.txt" 2>&1
+  else
+    checks/run > "$work/checks.txt" 2>&1
+  fi
+  if [ $? -ne 0 ]; then
     tail -n 5 "$work/checks.txt"
     echo "free checks: checks/run fails"
     exit 1
-  }
+  fi
 fi
 
 command -v gitleaks > /dev/null || { echo "free checks: gitleaks not installed: run brew install gitleaks"; exit 1; }
