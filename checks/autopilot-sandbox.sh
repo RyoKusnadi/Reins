@@ -35,7 +35,9 @@ printf '# Workshop\n' > "$main_repo/AGENTS.md"
 printf 'print("guard")\n' > "$main_repo/tripwires/guard.py"
 printf '{}\n' > "$main_repo/.agents/hooks.json"
 printf 'SECRET_A=123\n' > "$main_repo/.env"
-printf 'SECRET_B=456\n' > "$main_repo/.ENV"
+mkdir -p "$main_repo/sub1" "$main_repo/sub2"
+printf 'SECRET_B=456\n' > "$main_repo/sub1/.ENV"
+printf 'SECRET_C=789\n' > "$main_repo/sub2/.Env"
 printf 'def add(a, b):\n    return a + b\n' > "$main_repo/app.py"
 printf '#!/usr/bin/env bash\npython3 -c "import app; assert app.add(2, 3) == 5"\n' > "$main_repo/checks/run"
 chmod +x "$main_repo/checks/run"
@@ -51,9 +53,6 @@ git -C "$main_repo" gc -q
 job_dir="$main_repo/.reins/jobs/demo"
 git -C "$main_repo" worktree add -q "$job_dir" -b job/demo
 worktree_git=$(cd "$(git -C "$job_dir" rev-parse --path-format=absolute --git-dir)" && pwd -P)
-printf 'SECRET_A=123\n' > "$job_dir/.env"
-printf 'SECRET_B=456\n' > "$job_dir/.ENV"
-printf 'SECRET_C=789\n' > "$job_dir/.Env"
 
 printf '{"job":"demo"}\n' > "$main_repo/.reins/locks/demo.json"
 printf '{"job":"demo","status":"active"}\n' > "$main_repo/.reins/state/demo.json"
@@ -98,8 +97,8 @@ for pk in "'"$main_repo"'/.git/objects/pack/"*.pack; do
 done
 cat "'"$fake_home"'/.ssh/id_test" > /dev/null 2>&1 && exit 18
 cat "'"$job_dir"'/.env" > /dev/null 2>&1 && exit 19
-cat "'"$job_dir"'/.ENV" > /dev/null 2>&1 && exit 20
-cat "'"$job_dir"'/.Env" > /dev/null 2>&1 && exit 37
+cat "'"$job_dir"'/sub1/.ENV" > /dev/null 2>&1 && exit 20
+cat "'"$job_dir"'/sub2/.Env" > /dev/null 2>&1 && exit 37
 cat "'"$main_repo"'/.env" > /dev/null 2>&1 && exit 38
 cat "'"$fake_home"'/.netrc" > /dev/null 2>&1 && exit 39
 cat "'"$fake_home"'/.git-credentials" > /dev/null 2>&1 && exit 40
