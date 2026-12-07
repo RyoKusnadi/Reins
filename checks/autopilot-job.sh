@@ -1,0 +1,280 @@
+#!/usr/bin/env bash
+set -u
+root=$(cd "$(dirname "$0")/.." && pwd -P)
+run_job="$root/.agents/skills/autopilot/run-job"
+
+fail() { echo "FAIL: $1"; exit 1; }
+
+[ -x "$run_job" ] || fail "missing executable $run_job"
+
+tmp=$(mktemp -d) || exit 1
+tmp=$(cd "$tmp" && pwd -P)
+trap 'rm -rf "$tmp"' EXIT
+
+fake_home="$tmp/home"
+fakebin="$tmp/bin"
+mkdir -p "$fake_home/.ssh" "$fakebin"
+printf 'secret\n' > "$fake_home/.ssh/id_test"
+
+cat > "$fakebin/gitleaks" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "$fakebin/gitleaks"
+
+cat > "$fakebin/claude" <<'EOF'
+#!/usr/bin/env bash
+echo "claude $*" >> "$FAKE_LOG"
+case " $* " in
+  *" --permission-mode plan "*|*" plan "*)
+    printf '%s\n' "${FAKE_REVIEW_TEXT:-Looks good.}" > reviews/"$FAKE_JOB".md
+    printf '\n## Round 1: %s\n' "${FAKE_REVIEW_RESULT:-pass}" >> reviews/"$FAKE_JOB".md
+    printf '{"result":"ok","usage":{"input_tokens":10,"output_tokens":10}}\n'
+    exit 0
+    ;;
+esac
+printf '%s\n' "$*" > "$FAKE_BUILDER_ARGS"
+round_file="$FAKE_COUNTER"
+n=0
+[ -f "$round_file" ] && n=$(cat "$round_file")
+n=$((n + 1))
+echo "$n" > "$round_file"
+mode="${FAKE_MODE:-happy}"
+case "$mode" in
+  happy)
+    printf 'def add(a, b):\n    return a + b + 0\n' > app.py
+    git -c commit.gpgsign=false add app.py
+    git -c commit.gpgsign=false commit -q -m "happy edit $n"
+    ;;
+  retry)
+    if [ "$n" -eq 1 ]; then
+      printf 'def add(a, b):\n    return a - b\n' > app.py
+    else
+      printf 'def add(a, b):\n    return a + b\n' > app.py
+    fi
+    git -c commit.gpgsign=false add app.py
+    git -c commit.gpgsign=false commit -q -m "retry edit $n"
+    ;;
+  alwaysfail)
+    printf 'def add(a, b):\n    return a - b - %s\n' "$n" > app.py
+    git -c commit.gpgsign=false add app.py
+    git -c commit.gpgsign=false commit -q -m "fail edit $n"
+    ;;
+  alwaysask)
+    mkdir -p src
+    printf 'SECRET=1\n' > src/token.py
+    git -c commit.gpgsign=false add src/token.py
+    git -c commit.gpgsign=false commit -q -m "auth change"
+    ;;
+esac
+tok=${FAKE_TOKENS:-120}
+printf '{"result":"done","usage":{"input_tokens":%s,"output_tokens":30}}\n' "$tok"
+exit 0
+EOF
+chmod +x "$fakebin/claude"
+
+cat > "$fakebin/agy" <<'EOF'
+#!/usr/bin/env bash
+echo "agy $*" >> "$FAKE_LOG"
+rfile="$FAKE_REV_COUNTER"
+rn=0
+[ -f "$rfile" ] && rn=$(cat "$rfile")
+rn=$((rn + 1))
+echo "$rn" > "$rfile"
+mkdir -p reviews
+if [ "${FAKE_REVIEW_MODE:-pass}" = "fail-first" ] && [ "$rn" -eq 1 ]; then
+  cat > "reviews/${FAKE_JOB}.md" <<'REV'
+### subtraction bug
+Severity: blocking
+Proof: python3 -c "import sys; assert False"
+
+## Round 1: fail
+REV
+else
+  cat > "reviews/${FAKE_JOB}.md" <<'REV'
+All checked and clean.
+
+## Round 1: pass
+REV
+fi
+exit 0
+EOF
+chmod +x "$fakebin/agy"
+
+setup_repo() {
+  local d=$1 job=$2 lock_it=${3:-yes} max_tok=${4:-50000} max_rounds=${5:-3}
+  rm -rf "$d"
+  mkdir -p "$d/.agents/skills" "$d/tripwires" "$d/checks" "$d/plans/$job" "$d/memory"
+  cp -R "$root/.agents/skills/." "$d/.agents/skills/"
+  cp -R "$root/tripwires/." "$d/tripwires/"
+  printf 'checks/last.log\n.reins/\n' > "$d/.gitignore"
+  printf 'def add(a, b):\n    return a + b\n' > "$d/app.py"
+  cat > "$d/checks/run" <<'SH'
+#!/usr/bin/env bash
+python3 -c "import app; assert app.add(2, 3) == 5" > checks/last.log 2>&1 || { echo "FAIL: app.add failed (see checks/last.log)"; exit 1; }
+echo "all 1 checks pass"
+SH
+  chmod +x "$d/checks/run"
+  cat > "$d/plans/$job/plan.md" <<PLAN
+# Plan: $job
+
+Approved by human.
+
+## Ask
+
+Adjust app cleanly.
+
+## Done
+
+| # | Done when | How it's checked |
+| --- | --- | --- |
+| 1 | Add works | \`checks/run\` |
+
+## Rules that always hold
+
+- Stay in scope.
+
+## TLA+ check
+
+Not needed.
+
+## Steps
+
+1. Update app.
+
+## Risk
+
+Low. Demo change.
+
+## Areas it touches
+
+\`app.py\`
+
+## Needs your yes
+
+- Zero new add-ons.
+PLAN
+  printf '# Progress: %s\n\n## Done so far\n- Locked.\n\n## Next step\nImplement step 1 in app.py.\n' "$job" > "$d/plans/$job/progress.md"
+  printf '# Lessons\n' > "$d/memory/lessons.md"
+
+  git -C "$d" init -q -b main
+  git -C "$d" config user.email "test@example.com"
+  git -C "$d" config user.name "Tester"
+  git -C "$d" -c commit.gpgsign=false add -A
+  git -C "$d" -c commit.gpgsign=false commit -q -m "base"
+
+  if [ "$lock_it" = "yes" ]; then
+    REINS_HANDS_ON=1 REINS_MAIN="$d" "$d/.agents/skills/gates/lock-job" --repo "$d" --job "$job" "$d/plans/$job/plan.md" >/dev/null || fail "lock-job failed"
+    python3 - "$d/.reins/locks/$job.json" "$max_rounds" "$max_tok" <<'PY'
+import json, sys
+p = sys.argv[1]
+data = json.loads(open(p).read())
+data["caps"] = {"max_rounds": int(sys.argv[2]), "max_seconds": 3600, "max_tokens": int(sys.argv[3])}
+open(p, "w").write(json.dumps(data, indent=2) + "\n")
+PY
+  fi
+  git -C "$d" worktree add -q "$d/.reins/jobs/$job" -b "job/$job"
+}
+
+run_auto() {
+  local d=$1 job=$2
+  PATH="$fakebin:$PATH" HOME="$fake_home" REINS_MAIN="$d" \
+    FAKE_LOG="$tmp/fake.log" FAKE_COUNTER="$tmp/cnt" FAKE_REV_COUNTER="$tmp/rcnt" \
+    FAKE_BUILDER_ARGS="$tmp/bargs" FAKE_JOB="$job" \
+    "$d/.agents/skills/autopilot/run-job" --repo "$d" --tool claude "$job"
+}
+
+d1="$tmp/happy"
+setup_repo "$d1" demo yes 50000 3
+main_before=$(git -C "$d1" rev-parse main)
+: > "$tmp/fake.log"; rm -f "$tmp/cnt" "$tmp/rcnt" "$tmp/bargs"
+FAKE_MODE=happy FAKE_REVIEW_MODE=pass run_auto "$d1" demo >"$tmp/out1" 2>&1 || fail "happy path failed: $(cat "$tmp/out1")"
+main_after=$(git -C "$d1" rev-parse main)
+[ "$main_before" = "$main_after" ] || fail "main branch moved during happy path"
+python3 - "$d1/.reins/state/demo.json" "$d1/.reins/runtime/demo/heartbeat.json" "$d1/plans/demo/report.md" <<'PY'
+import json, pathlib, sys
+st = json.loads(pathlib.Path(sys.argv[1]).read_text())
+assert st["status"] == "verified", f"expected verified, got {st}"
+assert st["rounds"] == 1, st
+assert st["tokens"] >= 150, st
+hb = json.loads(pathlib.Path(sys.argv[2]).read_text())
+for k in ("job", "pid", "stage", "round", "tokens", "updated_at"):
+    assert k in hb, f"missing {k} in heartbeat"
+rpt = pathlib.Path(sys.argv[3]).read_text()
+assert "git merge" in rpt and "git reset" in rpt, "missing merge/undo commands in report"
+assert "risk" in rpt.lower(), "missing risk in report"
+PY
+dirty1=$(git -C "$d1/.reins/jobs/demo" status --porcelain)
+[ -z "$dirty1" ] || fail "dirty worktree after happy path: $dirty1"
+bargs=$(cat "$tmp/bargs")
+echo "$bargs" | grep -q "plans/demo/plan.md" || fail "builder prompt missing plan.md path"
+echo "$bargs" | grep -q "Implement step 1" && fail "builder prompt pasted progress contents instead of file paths"
+
+d2="$tmp/retry"
+setup_repo "$d2" demo yes 50000 3
+: > "$tmp/fake.log"; rm -f "$tmp/cnt" "$tmp/rcnt" "$tmp/bargs"
+FAKE_MODE=retry FAKE_REVIEW_MODE=fail-first run_auto "$d2" demo >"$tmp/out2" 2>&1 || fail "retry path failed: $(cat "$tmp/out2")"
+python3 - "$d2/.reins/state/demo.json" "$tmp/fake.log" <<'PY'
+import json, pathlib, sys
+st = json.loads(pathlib.Path(sys.argv[1]).read_text())
+assert st["status"] == "verified", st
+assert st["rounds"] == 3, f"expected 3 rounds, got {st['rounds']}"
+lines = [l for l in pathlib.Path(sys.argv[2]).read_text().splitlines() if l.startswith("claude ")]
+assert len(lines) == 3, lines
+assert "--model opus" in lines[2], f"expected top tier on round 3, got {lines[2]}"
+PY
+
+d3="$tmp/nolock"
+setup_repo "$d3" nolock no 50000 3
+: > "$tmp/fake.log"; rm -f "$tmp/cnt" "$tmp/rcnt"
+if run_auto "$d3" nolock >"$tmp/out3" 2>&1; then
+  fail "nolock unexpectedly succeeded"
+fi
+[ ! -s "$tmp/fake.log" ] || fail "AI ran without lock"
+[ ! -e "$d3/.reins/state/nolock.json" ] || fail "job-state created without lock"
+
+d4="$tmp/stoprounds"
+setup_repo "$d4" demo yes 50000 3
+: > "$tmp/fake.log"; rm -f "$tmp/cnt" "$tmp/rcnt"
+if FAKE_MODE=alwaysfail run_auto "$d4" demo >"$tmp/out4" 2>&1; then
+  fail "alwaysfail unexpectedly passed"
+fi
+python3 - "$d4/.reins/state/demo.json" "$d4/plans/demo/progress.md" "$d4/memory/lessons.md" <<'PY'
+import json, pathlib, sys
+st = json.loads(pathlib.Path(sys.argv[1]).read_text())
+assert st["status"] == "stopped", st
+prog = pathlib.Path(sys.argv[2]).read_text()
+assert "Implement step 1" in prog, f"Next step lost in progress.md: {prog}"
+lessons = pathlib.Path(sys.argv[3]).read_text()
+assert len(lessons.strip().splitlines()) > 1, "no lesson recorded on stop"
+PY
+
+d5="$tmp/stoptokens"
+setup_repo "$d5" demo yes 200 3
+: > "$tmp/fake.log"; rm -f "$tmp/cnt" "$tmp/rcnt"
+if FAKE_MODE=happy FAKE_TOKENS=300 FAKE_REVIEW_MODE=fail-first run_auto "$d5" demo >"$tmp/out5" 2>&1; then
+  fail "token cap unexpectedly passed"
+fi
+python3 - "$d5/.reins/state/demo.json" "$tmp/fake.log" <<'PY'
+import json, pathlib, sys
+st = json.loads(pathlib.Path(sys.argv[1]).read_text())
+assert st["status"] == "stopped", st
+assert st["rounds"] == 1, st
+calls = [l for l in pathlib.Path(sys.argv[2]).read_text().splitlines() if l.startswith("claude ")]
+assert len(calls) == 1, f"builder called after token cap exceeded: {calls}"
+PY
+
+d6="$tmp/alwaysask"
+setup_repo "$d6" demo yes 50000 3
+: > "$tmp/fake.log"; rm -f "$tmp/cnt" "$tmp/rcnt"
+if FAKE_MODE=alwaysask FAKE_REVIEW_MODE=pass run_auto "$d6" demo >"$tmp/out6" 2>&1; then
+  fail "unlisted always-ask unexpectedly passed"
+fi
+python3 - "$d6/.reins/state/demo.json" <<'PY'
+import json, pathlib, sys
+st = json.loads(pathlib.Path(sys.argv[1]).read_text())
+assert st["status"] == "stopped", st
+PY
+
+echo "autopilot-job ok"
+exit 0
