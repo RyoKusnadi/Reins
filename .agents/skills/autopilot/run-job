@@ -188,6 +188,19 @@ def assert_main_unmoved(main_dir: Path, expected_hash: str, env: dict[str, str],
 
 
 def parse_usage_details(raw: str, context_window: int = 200000) -> dict | None:
+    def simple_fallback(total_val: object) -> dict:
+        t = int(total_val or 0)
+        return {
+            "input_tokens": t,
+            "output_tokens": 0,
+            "cache_creation_tokens": 0,
+            "cache_read_tokens": 0,
+            "total_tokens": t,
+            "memory_tokens": t,
+            "memory_pct": round(100.0 * t / max(1, context_window), 2),
+            "reuse_pct": 0.0,
+        }
+
     def extract(obj: object) -> dict | None:
         if not isinstance(obj, dict):
             return None
@@ -213,29 +226,9 @@ def parse_usage_details(raw: str, context_window: int = 200000) -> dict | None:
                     "reuse_pct": reuse_pct,
                 }
             if "total_tokens" in usage:
-                t = int(usage.get("total_tokens", 0) or 0)
-                return {
-                    "input_tokens": t,
-                    "output_tokens": 0,
-                    "cache_creation_tokens": 0,
-                    "cache_read_tokens": 0,
-                    "total_tokens": t,
-                    "memory_tokens": t,
-                    "memory_pct": round(100.0 * t / max(1, context_window), 2),
-                    "reuse_pct": 0.0,
-                }
+                return simple_fallback(usage.get("total_tokens"))
         if "total_tokens" in obj:
-            t = int(obj.get("total_tokens", 0) or 0)
-            return {
-                "input_tokens": t,
-                "output_tokens": 0,
-                "cache_creation_tokens": 0,
-                "cache_read_tokens": 0,
-                "total_tokens": t,
-                "memory_tokens": t,
-                "memory_pct": round(100.0 * t / max(1, context_window), 2),
-                "reuse_pct": 0.0,
-            }
+            return simple_fallback(obj.get("total_tokens"))
         return None
 
     text = raw.strip()
@@ -259,11 +252,6 @@ def parse_usage_details(raw: str, context_window: int = 200000) -> dict | None:
     return None
 
 
-def parse_usage_tokens(raw: str) -> int | None:
-    det = parse_usage_details(raw)
-    return int(det["total_tokens"]) if det is not None else None
-
-
 def append_usage_record(runtime_dir: Path, job: str, helper: str, tool: str, round_num: int, details: dict) -> None:
     runtime_dir.mkdir(parents=True, exist_ok=True)
     record = {
@@ -276,11 +264,8 @@ def append_usage_record(runtime_dir: Path, job: str, helper: str, tool: str, rou
     }
     flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(str(runtime_dir / "usage.jsonl"), flags, 0o600)
-    try:
-        with os.fdopen(fd, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(record, separators=(",", ":")) + "\n")
-    except Exception:
-        raise
+    with os.fdopen(fd, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record, separators=(",", ":")) + "\n")
 
 
 def load_always_ask_checker(main_dir: Path, here: Path):

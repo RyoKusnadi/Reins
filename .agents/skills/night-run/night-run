@@ -2,27 +2,14 @@
 import argparse
 import json
 import os
-import plistlib
 import shutil
 import subprocess
 import sys
 from datetime import date
 from pathlib import Path
 
-
-def resolve_repo(repo_arg: str | None) -> Path:
-    if repo_arg:
-        return Path(os.path.realpath(repo_arg))
-    if os.environ.get("REINS_MAIN"):
-        return Path(os.path.realpath(os.environ["REINS_MAIN"]))
-    res = subprocess.run(
-        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-        capture_output=True,
-        text=True,
-    )
-    if res.returncode == 0 and res.stdout.strip():
-        return Path(os.path.realpath(res.stdout.strip())).parent
-    return Path(os.path.realpath(os.getcwd()))
+sys.path.insert(0, str(Path(os.path.realpath(__file__)).parent))
+from night_common import build_launchd_plist, resolve_repo, validate_iso_date
 
 
 def find_reins_board(repo: Path, explicit: str | None) -> list[str]:
@@ -32,16 +19,33 @@ def find_reins_board(repo: Path, explicit: str | None) -> list[str]:
     built = repo / "core" / "target" / "debug" / "reins-board"
     if built.is_file():
         return [str(built)]
+    manifest = repo / "core" / "Cargo.toml"
+    if manifest.is_file():
+        try:
+            subprocess.run(
+                ["cargo", "build", "--offline", "--manifest-path", str(manifest)],
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
+            if built.is_file():
+                return [str(built)]
+        except subprocess.SubprocessError:
+            pass
     which = shutil.which("reins-board")
     if which:
         return [which]
-    return ["cargo", "run", "--offline", "--manifest-path", str(repo / "core" / "Cargo.toml"), "--"]
+    return ["cargo", "run", "--offline", "--manifest-path", str(manifest), "--"]
 
 
 def run_board(rb_prefix: list[str], repo: Path, args: list[str], check: bool = True) -> subprocess.CompletedProcess:
     env = os.environ.copy()
     env["REINS_MAIN"] = str(repo)
-    res = subprocess.run([*rb_prefix, "--repo", str(repo), *args], env=env, capture_output=True, text=True)
+    timeout = int(os.environ.get("REINS_WAVE_SECONDS", "3600"))
+    try:
+        res = subprocess.run([*rb_prefix, "--repo", str(repo), *args], env=env, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        res = subprocess.CompletedProcess([*rb_prefix, *args], 124, "", f"timeout after {timeout}s")
     if check and res.returncode != 0:
         raise RuntimeError(f"reins-board {' '.join(args)} failed: {(res.stdout + res.stderr).strip()}")
     return res
@@ -57,7 +61,10 @@ def load_board_jobs(repo: Path) -> list[dict]:
         return []
 
 
-def resolve_job_commit(rb_prefix: list[str], repo: Path, jid: str) -> str:
+def resolve_job_commit(rb_prefix: list[str], repo: Path, jid: str, job_map: dict[str, dict]) -> str:
+    cached = str((job_map.get(jid) or {}).get("commit_hash") or "").strip()
+    if cached:
+        return cached
     res = run_board(rb_prefix, repo, ["show", jid], check=False)
     if res.returncode == 0 and res.stdout.strip():
         try:
@@ -68,7 +75,7 @@ def resolve_job_commit(rb_prefix: list[str], repo: Path, jid: str) -> str:
             pass
     wt = repo / ".reins" / "jobs" / jid
     if wt.is_dir():
-        g = subprocess.run(["git", "-C", str(wt), "rev-parse", "HEAD"], capture_output=True, text=True)
+        g = subprocess.run(["git", "-C", str(wt), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=30)
         if g.returncode == 0 and g.stdout.strip():
             return g.stdout.strip()
     return ""
@@ -90,7 +97,10 @@ def check_headroom(here: Path, repo: Path, weekly_res: float, h5_res: float, quo
     ]
     if quota_file:
         cmd.extend(["--quota-file", quota_file])
-    res = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return False, "quota_unreadable", {}
     data = {}
     if res.stdout.strip():
         try:
@@ -100,25 +110,6 @@ def check_headroom(here: Path, repo: Path, weekly_res: float, h5_res: float, quo
     ok = res.returncode == 0 and bool(data.get("headroom_ok", False))
     reason = str(data.get("stop_reason") or ("none" if ok else "quota_unreadable"))
     return ok, reason, data
-
-
-def build_plist(repo: Path) -> str:
-    home = str(Path.home())
-    script = str(repo / ".agents" / "skills" / "night-run" / "night-run")
-    payload = {
-        "Label": "com.reins.night-run",
-        "ProgramArguments": ["/opt/homebrew/bin/python3", script, "--repo", str(repo)],
-        "StartCalendarInterval": [{"Hour": 22, "Minute": 0}],
-        "EnvironmentVariables": {
-            "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-            "REINS_MAIN": str(repo),
-        },
-        "WorkingDirectory": str(repo),
-        "StandardOutPath": f"{home}/Library/Logs/com.reins.night-run.out.log",
-        "StandardErrorPath": f"{home}/Library/Logs/com.reins.night-run.err.log",
-        "ThrottleInterval": 60,
-    }
-    return plistlib.dumps(payload, sort_keys=False).decode("utf-8")
 
 
 def main() -> None:
@@ -141,9 +132,19 @@ def main() -> None:
 
     here = Path(os.path.realpath(__file__)).parent
     repo = resolve_repo(args.repo)
+    validate_iso_date(args.date, "--date")
 
     if args.render_plist:
-        sys.stdout.write(build_plist(repo))
+        sys.stdout.write(
+            build_launchd_plist(
+                "com.reins.night-run",
+                repo / ".agents" / "skills" / "night-run" / "night-run",
+                repo,
+                [],
+                22,
+                0,
+            )
+        )
         return
 
     rb_prefix = find_reins_board(repo, args.reins_board)
@@ -168,7 +169,7 @@ def main() -> None:
 
     waves_run = 0
     stop_reason = "none"
-    for _wave in range(1, max(1, args.max_waves) + 1):
+    for _wave in range(max(0, args.max_waves)):
         jobs_now = load_board_jobs(repo)
         ready_now = [j for j in jobs_now if j.get("status") == "ready"]
         if not ready_now:
@@ -194,13 +195,14 @@ def main() -> None:
                 dispatched_verified = []
 
         after_jobs = load_board_jobs(repo)
+        after_map = {str(j["id"]): j for j in after_jobs if j.get("id")}
         newly_verified = set(dispatched_verified) | {
             str(j["id"]) for j in after_jobs if j.get("status") == "verified" and str(j["id"]) not in pre_verified
         }
 
         enqueued_any = any(j.get("status") == "merge_queue" for j in after_jobs)
         for jid in sorted(newly_verified):
-            sha = resolve_job_commit(rb_prefix, repo, jid)
+            sha = resolve_job_commit(rb_prefix, repo, jid, after_map)
             if sha:
                 eq = run_board(rb_prefix, repo, ["enqueue", jid, "--commit", sha], check=False)
                 if eq.returncode == 0:
@@ -217,7 +219,10 @@ def main() -> None:
 
     gd = here / "gardener"
     if gd.is_file():
-        subprocess.run([str(gd), "--repo", str(repo), "--today", args.date, "--check-agents"], capture_output=True, text=True)
+        try:
+            subprocess.run([str(gd), "--repo", str(repo), "--today", args.date, "--check-agents"], capture_output=True, text=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            pass
 
     mb = here / "morning-brief"
     mb_cmd = [
@@ -236,7 +241,14 @@ def main() -> None:
         mb_cmd.extend(["--quota-file", args.quota_file])
     if args.no_video:
         mb_cmd.append("--no-video")
-    mb_res = subprocess.run(mb_cmd, capture_output=True, text=True)
+    try:
+        mb_res = subprocess.run(mb_cmd, capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        print("night-run: morning-brief timed out", file=sys.stderr)
+        sys.exit(1)
+    if mb_res.returncode != 0:
+        sys.stderr.write(mb_res.stderr)
+        sys.exit(mb_res.returncode or 1)
     brief_info = {}
     if mb_res.stdout.strip():
         try:

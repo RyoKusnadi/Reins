@@ -2,47 +2,18 @@
 import argparse
 import json
 import os
-import plistlib
 import re
-import subprocess
 import sys
-import tempfile
 from datetime import date, datetime
 from pathlib import Path
+
+sys.path.insert(0, str(Path(os.path.realpath(__file__)).parent))
+from night_common import atomic_write_bytes, build_launchd_plist, resolve_repo, validate_iso_date
 
 LESSON_DATE_RE = re.compile(r"^\s*[-*]\s*(\d{4}-\d{2}-\d{2})\b")
 TAG_RE = re.compile(r"\[tag:([a-zA-Z0-9._-]+)\]", re.I)
 BACKTICK_DIR_RE = re.compile(r"`([^`\s]+/)`")
-
-
-def resolve_repo(repo_arg: str | None) -> Path:
-    if repo_arg:
-        return Path(os.path.realpath(repo_arg))
-    if os.environ.get("REINS_MAIN"):
-        return Path(os.path.realpath(os.environ["REINS_MAIN"]))
-    res = subprocess.run(
-        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-        capture_output=True,
-        text=True,
-    )
-    if res.returncode == 0 and res.stdout.strip():
-        return Path(os.path.realpath(res.stdout.strip())).parent
-    return Path(os.path.realpath(os.getcwd()))
-
-
-def atomic_write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".gardener.", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp_name, path)
-    except Exception:
-        if os.path.exists(tmp_name):
-            os.unlink(tmp_name)
-        raise
+REVIEW_ROUND_RE = re.compile(r"^##\s+Round\s+\d+:\s+(pass|fail)\b", re.I | re.M)
 
 
 def audit_lessons(repo: Path, stale_days: int, today_date: date) -> tuple[list[dict], list[str]]:
@@ -117,14 +88,29 @@ def compute_area_grades(repo: Path) -> dict[str, str]:
 
     reviews_dir = repo / "reviews"
     if reviews_dir.is_dir():
+        seen_stems: set[str] = set()
         for rf in sorted(reviews_dir.glob("*.rounds")):
             try:
                 lines = [l.strip() for l in rf.read_text(encoding="utf-8").splitlines() if l.strip()]
             except OSError:
                 continue
             if lines:
+                seen_stems.add(rf.stem)
                 rec = stats.setdefault(f"reviews/{rf.stem}", [0, 0])
                 if lines[-1] == "pass":
+                    rec[0] += 1
+                else:
+                    rec[1] += 1
+        for mf in sorted(reviews_dir.glob("*.md")):
+            if mf.stem in seen_stems:
+                continue
+            try:
+                matches = REVIEW_ROUND_RE.findall(mf.read_text(encoding="utf-8"))
+            except OSError:
+                continue
+            if matches:
+                rec = stats.setdefault(f"reviews/{mf.stem}", [0, 0])
+                if matches[-1].lower() == "pass":
                     rec[0] += 1
                 else:
                     rec[1] += 1
@@ -181,25 +167,6 @@ def render_markdown(report: dict) -> str:
     return "\n".join(lines)
 
 
-def build_plist(repo: Path) -> str:
-    home = str(Path.home())
-    script = str(repo / ".agents" / "skills" / "night-run" / "gardener")
-    payload = {
-        "Label": "com.reins.gardener",
-        "ProgramArguments": ["/opt/homebrew/bin/python3", script, "--repo", str(repo), "--check-agents"],
-        "StartCalendarInterval": [{"Hour": 5, "Minute": 30}],
-        "EnvironmentVariables": {
-            "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-            "REINS_MAIN": str(repo),
-        },
-        "WorkingDirectory": str(repo),
-        "StandardOutPath": f"{home}/Library/Logs/com.reins.gardener.out.log",
-        "StandardErrorPath": f"{home}/Library/Logs/com.reins.gardener.err.log",
-        "ThrottleInterval": 60,
-    }
-    return plistlib.dumps(payload, sort_keys=False).decode("utf-8")
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description="Plain-code Gardener: audit lessons, grade areas, check AGENTS.md.")
     parser.add_argument("--repo", help="Main repo root")
@@ -212,10 +179,19 @@ def main() -> None:
 
     repo = resolve_repo(args.repo)
     if args.render_plist:
-        sys.stdout.write(build_plist(repo))
+        sys.stdout.write(
+            build_launchd_plist(
+                "com.reins.gardener",
+                repo / ".agents" / "skills" / "night-run" / "gardener",
+                repo,
+                ["--check-agents"],
+                5,
+                30,
+            )
+        )
         return
 
-    today_date = datetime.strptime(args.today, "%Y-%m-%d").date()
+    today_date = validate_iso_date(args.today, "--today")
     stale, escalations = audit_lessons(repo, args.stale_days, today_date)
     grades = compute_area_grades(repo)
     agents_ok, agents_lines, agents_problems = check_agents_md(repo)
@@ -230,7 +206,7 @@ def main() -> None:
         "agents_lines": agents_lines,
         "agents_problems": agents_problems,
     }
-    atomic_write(repo / "memory" / "gardener.md", render_markdown(report))
+    atomic_write_bytes(repo / "memory" / "gardener.md", render_markdown(report).encode("utf-8"), ".gardener.")
 
     if args.json:
         print(json.dumps(report, indent=2))

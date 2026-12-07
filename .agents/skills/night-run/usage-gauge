@@ -1,25 +1,14 @@
 #!/usr/bin/env python3
 import argparse
 import json
+import math
 import os
 import subprocess
 import sys
 from pathlib import Path
 
-
-def resolve_repo(repo_arg: str | None) -> Path:
-    if repo_arg:
-        return Path(os.path.realpath(repo_arg))
-    if os.environ.get("REINS_MAIN"):
-        return Path(os.path.realpath(os.environ["REINS_MAIN"]))
-    res = subprocess.run(
-        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-        capture_output=True,
-        text=True,
-    )
-    if res.returncode == 0 and res.stdout.strip():
-        return Path(os.path.realpath(res.stdout.strip())).parent
-    return Path(os.path.realpath(os.getcwd()))
+sys.path.insert(0, str(Path(os.path.realpath(__file__)).parent))
+from night_common import resolve_repo
 
 
 def memory_zone(pct: float) -> str:
@@ -40,17 +29,21 @@ def extract_json_payload(raw: str) -> dict | None:
             return obj
     except json.JSONDecodeError:
         pass
-    for line in reversed(text.splitlines()):
-        s = line.strip()
-        if not s.startswith("{"):
-            continue
+    decoder = json.JSONDecoder()
+    found: dict | None = None
+    pos = 0
+    while True:
+        idx = text.find("{", pos)
+        if idx < 0:
+            break
         try:
-            obj = json.loads(s)
+            obj, end = decoder.raw_decode(text, idx)
+            if isinstance(obj, dict) and ("command" in obj or "groups" in obj):
+                found = obj
+            pos = end
         except json.JSONDecodeError:
-            continue
-        if isinstance(obj, dict) and ("command" in obj or "groups" in obj):
-            return obj
-    return None
+            pos = idx + 1
+    return found
 
 
 def read_quota(quota_file: str | None) -> tuple[float | None, float | None, list[dict], str | None]:
@@ -79,7 +72,9 @@ def read_quota(quota_file: str | None) -> tuple[float | None, float | None, list
 
     groups = payload.get("groups")
     if groups is None:
-        groups = (payload.get("command") or {}).get("data", {}).get("groups")
+        cmd_obj = payload.get("command")
+        data_obj = cmd_obj.get("data") if isinstance(cmd_obj, dict) else None
+        groups = data_obj.get("groups") if isinstance(data_obj, dict) else None
     if not isinstance(groups, list) or not groups:
         return None, None, [], "missing groups in quota json"
 
@@ -89,14 +84,16 @@ def read_quota(quota_file: str | None) -> tuple[float | None, float | None, list
     for grp in groups:
         if not isinstance(grp, dict):
             continue
-        buckets = grp.get("buckets") or []
+        buckets = grp.get("buckets")
+        if not isinstance(buckets, list):
+            continue
         g_entry = {"name": grp.get("name", "unknown"), "weekly_pct": None, "five_hour_pct": None}
         for b in buckets:
             if not isinstance(b, dict):
                 continue
             win = b.get("window")
             frac = b.get("remaining_fraction")
-            if not isinstance(frac, (int, float)):
+            if isinstance(frac, bool) or not isinstance(frac, (int, float)) or not math.isfinite(float(frac)):
                 continue
             pct = round(max(0.0, min(1.0, float(frac))) * 100.0, 1)
             if win == "weekly":

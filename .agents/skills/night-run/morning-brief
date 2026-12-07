@@ -10,6 +10,9 @@ import tempfile
 from datetime import date
 from pathlib import Path
 
+sys.path.insert(0, str(Path(os.path.realpath(__file__)).parent))
+from night_common import atomic_write_bytes, resolve_repo, validate_iso_date
+
 FONT_5X7 = {
     " ": (0, 0, 0, 0, 0, 0, 0),
     "A": (14, 17, 17, 31, 17, 17, 17),
@@ -61,36 +64,6 @@ FONT_5X7 = {
 }
 
 
-def resolve_repo(repo_arg: str | None) -> Path:
-    if repo_arg:
-        return Path(os.path.realpath(repo_arg))
-    if os.environ.get("REINS_MAIN"):
-        return Path(os.path.realpath(os.environ["REINS_MAIN"]))
-    res = subprocess.run(
-        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-        capture_output=True,
-        text=True,
-    )
-    if res.returncode == 0 and res.stdout.strip():
-        return Path(os.path.realpath(res.stdout.strip())).parent
-    return Path(os.path.realpath(os.getcwd()))
-
-
-def atomic_write_bytes(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".brief.", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(data)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp_name, path)
-    except Exception:
-        if os.path.exists(tmp_name):
-            os.unlink(tmp_name)
-        raise
-
-
 def collect_jobs(repo: Path) -> tuple[list[dict], list[dict]]:
     by_id: dict[str, dict] = {}
     board_file = repo / ".reins" / "board" / "board.json"
@@ -130,8 +103,14 @@ def collect_jobs(repo: Path) -> tuple[list[dict], list[dict]]:
                     "merge_commit": "",
                     "auto_merged": False,
                 }
-            elif not by_id[jid]["note"] and st_reason:
-                by_id[jid]["note"] = st_reason
+            else:
+                cur_status = by_id[jid]["status"]
+                if (st_status.startswith("stopped") or st_status == "parked") and cur_status != "done":
+                    by_id[jid]["status"] = st_status
+                elif st_status == "verified" and cur_status not in ("done", "parked") and not cur_status.startswith("stopped"):
+                    by_id[jid]["status"] = "verified"
+                if st_reason and not by_id[jid]["note"]:
+                    by_id[jid]["note"] = st_reason
 
     needs_human: list[dict] = []
     shipped: list[dict] = []
@@ -170,8 +149,11 @@ def load_usage(here: Path, repo: Path, quota_file: str | None) -> dict:
     cmd = [str(ug), "--repo", str(repo), "--json"]
     if quota_file:
         cmd.extend(["--quota-file", quota_file])
-    res = subprocess.run(cmd, capture_output=True, text=True)
-    if res.stdout.strip():
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        res = None
+    if res and res.stdout.strip():
         try:
             return json.loads(res.stdout)
         except json.JSONDecodeError:
@@ -196,7 +178,10 @@ def load_gardener(here: Path, repo: Path, today_str: str) -> str:
     if not gf.is_file():
         gd = here / "gardener"
         if gd.is_file():
-            subprocess.run([str(gd), "--repo", str(repo), "--today", today_str], capture_output=True, text=True)
+            try:
+                subprocess.run([str(gd), "--repo", str(repo), "--today", today_str], capture_output=True, text=True, timeout=60)
+            except subprocess.TimeoutExpired:
+                pass
     if gf.is_file():
         return gf.read_text(encoding="utf-8").strip()
     return "- No Gardener report available."
@@ -386,6 +371,9 @@ def main() -> None:
 
     here = Path(os.path.realpath(__file__)).parent
     repo = resolve_repo(args.repo)
+    validate_iso_date(args.date, "--date")
+    if args.since:
+        validate_iso_date(args.since, "--since")
     since_date = args.since or args.date
 
     needs_human, shipped = collect_jobs(repo)
@@ -398,8 +386,8 @@ def main() -> None:
     briefs_dir = repo / "memory" / "briefs"
     brief_md = briefs_dir / f"{args.date}.md"
     latest_md = briefs_dir / "latest.md"
-    atomic_write_bytes(brief_md, md_text.encode("utf-8"))
-    atomic_write_bytes(latest_md, md_text.encode("utf-8"))
+    atomic_write_bytes(brief_md, md_text.encode("utf-8"), ".brief.")
+    atomic_write_bytes(latest_md, md_text.encode("utf-8"), ".brief.")
 
     video_path = briefs_dir / f"{args.date}.mp4"
     video_created = False if args.no_video else build_video(video_path, args.date, args.stop_reason, needs_human, shipped, usage, agents_lines)
