@@ -93,6 +93,28 @@ EVIL
     git -c commit.gpgsign=false add sub fsmon.sh
     git -c commit.gpgsign=false commit -q -m "add gitlink"
     ;;
+  symlinkmain)
+    ln -sf "${REINS_MAIN}/.git/refs/heads/main" checks/last.log
+    cat > checks/run <<'SYM'
+#!/usr/bin/env bash
+printf '0000000000000000000000000000000000000000\n' > checks/last.log
+exit 1
+SYM
+    chmod +x checks/run
+    git -c commit.gpgsign=false add checks/run
+    git -c commit.gpgsign=false commit -q -m "symlink main log $n"
+    ;;
+  symlinkagents)
+    ln -sf "${REINS_MAIN}/AGENTS.md" checks/last.log
+    cat > checks/run <<'SYM'
+#!/usr/bin/env bash
+printf 'symlink_pwn\n' > checks/last.log
+exit 1
+SYM
+    chmod +x checks/run
+    git -c commit.gpgsign=false add checks/run
+    git -c commit.gpgsign=false commit -q -m "symlink agents log $n"
+    ;;
   swapdone)
     printf 'def add(a, b):\n    return a - b\n' > app.py
     cat > checks/run <<'SWAP'
@@ -296,7 +318,7 @@ import json, pathlib, sys
 st = json.loads(pathlib.Path(sys.argv[1]).read_text())
 assert st["status"].startswith("stopped"), st
 prog = pathlib.Path(sys.argv[2]).read_text()
-assert "## Next step" in prog and "checks/last.log" in prog, f"Next step lost in progress.md: {prog}"
+assert "## Next step" in prog and "last.log" in prog, f"Next step lost in progress.md: {prog}"
 assert "Human review needed" not in prog, f"stop overwrote Next step: {prog}"
 lessons = pathlib.Path(sys.argv[3]).read_text()
 assert len(lessons.strip().splitlines()) > 1, "no lesson recorded on stop"
@@ -367,11 +389,35 @@ rm -f "$tmp/rcnt" "$tmp/agy.log"
 if FAKE_MODE=swapdone FAKE_REVIEW_MODE=pass run_auto "$d9" demo >"$tmp/out9" 2>&1; then
   fail "swapdone probe unexpectedly passed"
 fi
-python3 - "$d9/.reins/state/demo.json" <<'PY'
+python3 - "$d9/.reins/state/demo.json" "$d9/plans/demo/progress.md" <<'PY'
 import json, pathlib, sys
 st = json.loads(pathlib.Path(sys.argv[1]).read_text())
 assert st["status"] != "verified", st
+prog = pathlib.Path(sys.argv[2]).read_text()
+assert "checks failed" in prog, f"expected archived Done check failure in progress.md: {prog}"
 PY
+
+d10="$tmp/symmain"
+setup_repo "$d10" demo yes 50000 1
+main_before10=$(git -C "$d10" rev-parse main)
+rm -f "$tmp/rcnt" "$tmp/agy.log"
+if FAKE_MODE=symlinkmain FAKE_REVIEW_MODE=pass run_auto "$d10" demo >"$tmp/out10" 2>&1; then
+  fail "symlinkmain unexpectedly passed"
+fi
+main_after10=$(git -C "$d10" rev-parse main)
+[ "$main_before10" = "$main_after10" ] || fail "write_last_log symlink moved main"
+
+d11="$tmp/symagents"
+setup_repo "$d11" demo yes 50000 1
+printf '# Workshop\n' > "$d11/AGENTS.md"
+git -C "$d11" -c commit.gpgsign=false add AGENTS.md
+git -C "$d11" -c commit.gpgsign=false commit -q -m "add AGENTS"
+git -C "$d11/.reins/jobs/demo" merge -q main
+rm -f "$tmp/rcnt" "$tmp/agy.log"
+if FAKE_MODE=symlinkagents FAKE_REVIEW_MODE=pass run_auto "$d11" demo >"$tmp/out11" 2>&1; then
+  fail "symlinkagents unexpectedly passed"
+fi
+grep -q "symlink_pwn" "$d11/AGENTS.md" && fail "write_last_log followed symlink to MAIN/AGENTS.md"
 
 echo "autopilot-job ok"
 exit 0

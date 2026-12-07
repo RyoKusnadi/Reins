@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -342,13 +343,47 @@ def assert_branch_not_symref(main_dir: Path, job_dir: Path, branch: str, env: di
         )
 
 
-def write_last_log(job_dir: Path, content: str) -> None:
-    log_path = job_dir / "checks" / "last.log"
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    log_path.write_text(content, encoding="utf-8")
+def write_runtime_log(runtime_dir: Path, content: str) -> None:
+    runtime_dir.mkdir(parents=True, exist_ok=True)
+    log_path = runtime_dir / "last.log"
+    if log_path.is_symlink():
+        log_path.unlink()
+    fd = os.open(str(log_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(content)
 
 
-def run_sandboxed_checks(sandbox: Path, main_dir: Path, job_dir: Path, job: str, head_hash: str, env: dict[str, str]) -> tuple[bool, str]:
+def read_export_log(export_dir: Path) -> str | None:
+    checks_dir = export_dir / "checks"
+    log_path = checks_dir / "last.log"
+    if checks_dir.is_symlink() or log_path.is_symlink():
+        return None
+    exp_real = os.path.realpath(export_dir)
+    log_real = os.path.realpath(log_path)
+    try:
+        if os.path.commonpath([exp_real, log_real]) != exp_real or log_real == exp_real:
+            return None
+        fd = os.open(log_real, os.O_RDONLY | os.O_NOFOLLOW)
+    except (OSError, ValueError):
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            return None
+        chunks: list[bytes] = []
+        remaining = 65536
+        while remaining > 0:
+            block = os.read(fd, remaining)
+            if not block:
+                break
+            chunks.append(block)
+            remaining -= len(block)
+        return b"".join(chunks).decode("utf-8", errors="replace").strip() or None
+    finally:
+        os.close(fd)
+
+
+def run_sandboxed_checks(sandbox: Path, main_dir: Path, job_dir: Path, runtime_dir: Path, job: str, head_hash: str, env: dict[str, str]) -> tuple[bool, str]:
     ok_lock, lock_msg = verify_committed_done_checks(main_dir, job_dir, job, head_hash)
     if not ok_lock:
         return False, lock_msg
@@ -358,52 +393,53 @@ def run_sandboxed_checks(sandbox: Path, main_dir: Path, job_dir: Path, job: str,
     chk_timeout = int(os.environ.get("REINS_CHECK_SECONDS", "300")) + 30
     lock_data = json.loads((main_dir / ".reins" / "locks" / f"{job}.json").read_text(encoding="utf-8"))
     done_checks = lock_data.get("done_checks") or {}
-    export_dir = Path(tempfile.mkdtemp(prefix="reins-chk-exp-"))
-    try:
-        tar_res = subprocess.run(["/usr/bin/tar", "-x", "-C", str(export_dir)], input=archive.stdout, capture_output=True)
-        if tar_res.returncode != 0:
-            return False, "tar extract failed for check archive"
 
-        for rel, expected_hash in sorted(done_checks.items()):
-            target = export_dir / rel
+    for rel, expected_hash in sorted(done_checks.items()):
+        exp_done = Path(tempfile.mkdtemp(prefix="reins-done-exp-"))
+        try:
+            tar_res = subprocess.run(["/usr/bin/tar", "-x", "-C", str(exp_done)], input=archive.stdout, capture_output=True)
+            if tar_res.returncode != 0:
+                return False, "tar extract failed for check archive"
+            target = exp_done / rel
             if target.is_symlink() or not target.is_file():
                 return False, f"locked Done check missing in export: {rel}"
             if hashlib.sha256(target.read_bytes()).hexdigest() != expected_hash:
                 return False, f"locked Done check hash mismatch in export: {rel}"
             try:
                 res = subprocess.run(
-                    [str(sandbox), "--check", str(export_dir), "bash", rel],
-                    cwd=str(export_dir), env=env, capture_output=True, text=True, timeout=chk_timeout,
+                    [str(sandbox), "--check", str(exp_done), "bash", rel],
+                    cwd=str(exp_done), env=env, capture_output=True, text=True, timeout=chk_timeout,
                 )
             except subprocess.TimeoutExpired:
-                write_last_log(job_dir, f"locked Done check {rel} timed out\n")
+                write_runtime_log(runtime_dir, f"locked Done check {rel} timed out\n")
                 return False, f"locked Done check {rel} timed out"
             if res.returncode != 0:
-                diag = (res.stdout + "\n" + res.stderr).strip()
-                exp_log = export_dir / "checks" / "last.log"
-                if exp_log.is_file() and not exp_log.is_symlink():
-                    diag = exp_log.read_text(encoding="utf-8", errors="replace")
-                write_last_log(job_dir, diag + "\n")
+                diag = read_export_log(exp_done) or (res.stdout + "\n" + res.stderr).strip()
+                write_runtime_log(runtime_dir, diag + "\n")
                 return False, f"locked Done check {rel} failed: {diag}"
+        finally:
+            shutil.rmtree(exp_done, ignore_errors=True)
 
+    exp_run = Path(tempfile.mkdtemp(prefix="reins-run-exp-"))
+    try:
+        tar_res = subprocess.run(["/usr/bin/tar", "-x", "-C", str(exp_run)], input=archive.stdout, capture_output=True)
+        if tar_res.returncode != 0:
+            return False, "tar extract failed for run archive"
         try:
             chk_res = subprocess.run(
-                [str(sandbox), "--check", str(export_dir), "./checks/run"],
-                cwd=str(export_dir), env=env, capture_output=True, text=True, timeout=chk_timeout,
+                [str(sandbox), "--check", str(exp_run), "./checks/run"],
+                cwd=str(exp_run), env=env, capture_output=True, text=True, timeout=chk_timeout,
             )
         except subprocess.TimeoutExpired:
-            write_last_log(job_dir, "checks/run timed out\n")
+            write_runtime_log(runtime_dir, "checks/run timed out\n")
             return False, "checks/run timed out"
         if chk_res.returncode != 0:
-            diag = (chk_res.stdout + "\n" + chk_res.stderr).strip()
-            exp_log = export_dir / "checks" / "last.log"
-            if exp_log.is_file() and not exp_log.is_symlink():
-                diag = exp_log.read_text(encoding="utf-8", errors="replace")
-            write_last_log(job_dir, diag + "\n")
+            diag = read_export_log(exp_run) or (chk_res.stdout + "\n" + chk_res.stderr).strip()
+            write_runtime_log(runtime_dir, diag + "\n")
             return False, diag
         summary = (chk_res.stdout.strip().splitlines() or ["checks passed"])[-1]
     finally:
-        shutil.rmtree(export_dir, ignore_errors=True)
+        shutil.rmtree(exp_run, ignore_errors=True)
 
     if run_safe_git(job_dir, "status", "--porcelain", "--ignore-submodules=all").stdout.strip():
         return False, "job worktree modified during checks"
@@ -494,7 +530,7 @@ def main() -> None:
 
         extra_paths: list[tuple[str, Path]] = []
         extra_dirs: list[Path] = [plan_path.parent, runtime_dir]
-        last_log = job_dir / "checks" / "last.log"
+        last_log = runtime_dir / "last.log"
         if round_num > 1 and last_log.is_file():
             extra_paths.append(("Latest check log", last_log))
         rev_report = main_dir / "reviews" / f"{job}.md"
@@ -540,6 +576,9 @@ def main() -> None:
         state = json.loads(state_file.read_text(encoding="utf-8"))
         total_tokens = int(state.get("tokens", 0))
 
+        if ai_res.returncode == 2:
+            halt_with_stop(main_dir, env, job, "1", "sandbox integrity violation (exit 2)", runtime_dir, round_num, total_tokens)
+
         if ai_res.returncode != 0:
             failures += 1
             record_handoff(main_dir, job, plan_path, f"Round {round_num} builder exited {ai_res.returncode}", f"Fix builder failure and inspect {last_log}")
@@ -561,7 +600,7 @@ def main() -> None:
         if has_gitlink_change(job_dir, base_hash, head_hash):
             halt_with_stop(main_dir, env, job, "1", "unapproved gitlink/submodule (mode 160000) in branch diff", runtime_dir, round_num, total_tokens)
 
-        chk_ok, check_summary = run_sandboxed_checks(sandbox, main_dir, job_dir, job, head_hash, env)
+        chk_ok, check_summary = run_sandboxed_checks(sandbox, main_dir, job_dir, runtime_dir, job, head_hash, env)
         assert_main_unmoved(main_dir, main_hash, env, job, runtime_dir, round_num, total_tokens)
         if git_rev(job_dir, "HEAD") != head_hash:
             halt_with_stop(main_dir, env, job, "1", "branch HEAD changed during checks", runtime_dir, round_num, total_tokens)

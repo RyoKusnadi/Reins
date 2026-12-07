@@ -30,11 +30,14 @@ run_with_limit() {
 
 reap_survivors() {
   local tag=$1 tmp_dir=$2
-  local ps_out
-  ps_out=$(/bin/ps eww -axo pid=,ppid=,command= 2>/dev/null || true)
-  /usr/bin/python3 -I - "$tag" "$tmp_dir" "$$" "$ps_out" <<'PY'
-import os, signal, sys
-tag, tmp_dir, self_pid_s, ps_out = sys.argv[1:]
+  /usr/bin/python3 -I - "$tag" "$tmp_dir" "$$" <<'PY'
+import os, signal, subprocess, sys
+tag, tmp_dir, self_pid_s = sys.argv[1:]
+res = subprocess.run(["/bin/ps", "eww", "-axo", "pid=,ppid=,command="], capture_output=True, text=True)
+if res.returncode != 0:
+    print(f"sandbox: ps failed during survivor scan (exit {res.returncode})", file=sys.stderr)
+    sys.exit(3)
+ps_out = res.stdout
 token = f"REINS_SB_TAG={tag}"
 procs = {}
 for line in ps_out.splitlines():
@@ -68,7 +71,7 @@ if killed:
     print(f"sandbox: killed surviving child process(es): {' '.join(killed)}", file=sys.stderr)
     sys.exit(3)
 PY
-  if [ $? -eq 3 ]; then
+  if [ "$?" -ne 0 ]; then
     survivors_found=1
   fi
 }
