@@ -66,8 +66,9 @@ runtime_app="$repo/.reins/runtime/app"
 mkdir -p "$runtime_app"
 port_file="$runtime_app/port"
 rm -f "$port_file"
+nonce=$(/usr/bin/python3 -c 'import secrets; print(secrets.token_hex(24))')
 
-server_args=(--repo "$repo" --host 127.0.0.1 --port "$port" --port-file "$port_file")
+server_args=(--repo "$repo" --host 127.0.0.1 --port "$port" --port-file "$port_file" --nonce "$nonce")
 if [ -n "$quota_file" ]; then
   server_args+=(--quota-file "$quota_file")
 fi
@@ -88,6 +89,7 @@ url="http://127.0.0.1:$bound_port"
 echo "REINS_APP_URL=$url"
 
 if [ "$web_only" -eq 1 ]; then
+  echo "REINS_APP_NONCE=$nonce"
   wait "$server_pid"
   exit 0
 fi
@@ -119,4 +121,4 @@ mkdir -p "$runtime_app/swift-cache"
 if [ ! -x "$app_bundle/Contents/MacOS/ReinsWindow" ] || [ "$root/app/ReinsWindow.swift" -nt "$app_bundle/Contents/MacOS/ReinsWindow" ]; then
   swiftc -module-cache-path "$runtime_app/swift-cache" -framework AppKit -framework WebKit "$root/app/ReinsWindow.swift" -o "$app_bundle/Contents/MacOS/ReinsWindow"
 fi
-"$app_bundle/Contents/MacOS/ReinsWindow" --url "$url"
+REINS_APP_NONCE="$nonce" "$app_bundle/Contents/MacOS/ReinsWindow" --url "$url"

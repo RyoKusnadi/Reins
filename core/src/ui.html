@@ -3,7 +3,6 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="reins-nonce" content="__REINS_NONCE__">
 <title>Reins Workshop</title>
 <style>
   :root{--bg:#120b18;--panel:#1c1124;--card:#24162b;--line:#3d2a45;--ink:#f7f2fa;--muted:#b9a7c7;--accent:#ff8fa3;--ok:#7ee0a8;--warn:#ffd166}
@@ -79,16 +78,33 @@
   <section id="tab-usage" class="view"><div id="usageBody" class="card">Loading usage...</div></section>
 </main>
 <script>
-const nonce = document.querySelector('meta[name="reins-nonce"]').getAttribute('content');
+let webNonce = '';
 let activeTab = 'jobs';
 let inFlight = false;
 let lastUsageDone = false;
 let lastVideoFile = '';
 let lastPlansSig = '';
+function getNonce() {
+  if (typeof window.__REINS_NONCE__ === 'string' && window.__REINS_NONCE__) {
+    return window.__REINS_NONCE__;
+  }
+  if (!webNonce) {
+    webNonce = sessionStorage.getItem('reins-nonce') || '';
+  }
+  return webNonce;
+}
 async function api(path, opts = {}) {
   const headers = Object.assign({}, opts.headers || {});
   if (opts.method && opts.method !== 'GET' && opts.method !== 'HEAD') {
-    headers['X-Reins-Nonce'] = nonce;
+    let n = getNonce();
+    if (!n) {
+      n = prompt('Enter REINS_APP_NONCE from launch terminal:', '') || '';
+      if (n) {
+        webNonce = n;
+        sessionStorage.setItem('reins-nonce', n);
+      }
+    }
+    headers['X-Reins-Nonce'] = n;
     if (!headers['Content-Type']) headers['Content-Type'] = 'application/json';
   }
   const r = await fetch(path, Object.assign({}, opts, { headers }));
@@ -175,7 +191,7 @@ async function refreshAll(forceAll = true) {
     if (jobsData) {
       const sp = jobsData.speeds || {};
       document.getElementById('speedsSummary').textContent = ['low', 'medium', 'high'].map(r => `${r}: speed ${sp[r]?.speed ?? 1} (streak ${sp[r]?.streak ?? 0})`).join(' | ');
-      document.getElementById('jobsBody').innerHTML = (jobsData.jobs || []).map(j => `<tr><td>${esc(j.id)}</td><td><span class="pill">${esc(j.status)}</span></td><td>${esc(j.risk)}</td><td>${esc((j.areas || []).join(', '))}</td><td>${esc(j.owner || '-')}</td><td>${j.status !== 'ready' && j.status !== 'done' ? `<button class="btn" data-ready-id="${esc(j.id)}">Ready</button>` : ''}</td></tr>`).join('');
+      document.getElementById('jobsBody').innerHTML = (jobsData.jobs || []).map(j => `<tr><td>${esc(j.id)}</td><td><span class="pill">${esc(j.status)}</span></td><td>${esc(j.risk)}</td><td>${esc((j.areas || []).join(', '))}</td><td>${esc(j.owner || '-')}</td><td>${(j.status === 'inbox' || j.status === 'parked') ? `<button class="btn" data-ready-id="${esc(j.id)}">Ready</button>` : ''}</td></tr>`).join('');
     }
     if (healthData) {
       document.getElementById('healthSummary').textContent = healthData.ok ? 'All workers healthy' : 'Attention needed';

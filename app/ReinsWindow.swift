@@ -3,21 +3,44 @@ import Foundation
 import WebKit
 
 @MainActor
-final class ReinsAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, NSWindowDelegate {
+final class ReinsAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDelegate, NSWindowDelegate {
     private let targetURL: URL
+    private let nonce: String
     private var window: NSWindow?
     private var webView: WKWebView?
 
-    init(targetURL: URL) {
+    init(targetURL: URL, nonce: String) {
         self.targetURL = targetURL
+        self.nonce = nonce
         super.init()
+    }
+
+    private func matchesTargetOrigin(scheme: String?, host: String?, port: Int?) -> Bool {
+        guard let targetHost = targetURL.host?.lowercased(),
+              let targetScheme = targetURL.scheme?.lowercased(),
+              let s = scheme?.lowercased(),
+              let h = host?.lowercased() else {
+            return false
+        }
+        let expectedPort = targetURL.port ?? (targetScheme == "https" ? 443 : 80)
+        let actualPort = port ?? (s == "https" ? 443 : 80)
+        return s == targetScheme && h == targetHost && actualPort == expectedPort
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
+        if !nonce.isEmpty {
+            let script = WKUserScript(
+                source: "window.__REINS_NONCE__ = \"\(nonce)\";",
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true
+            )
+            config.userContentController.addUserScript(script)
+        }
         let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 1180, height: 820), configuration: config)
         view.uiDelegate = self
+        view.navigationDelegate = self
         self.webView = view
 
         let win = NSWindow(
@@ -42,6 +65,19 @@ final class ReinsAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, NSW
         true
     }
 
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
+    ) {
+        if let url = navigationAction.request.url,
+           matchesTargetOrigin(scheme: url.scheme, host: url.host, port: url.port) {
+            decisionHandler(.allow)
+        } else {
+            decisionHandler(.cancel)
+        }
+    }
+
     @available(macOS 12.0, *)
     func webView(
         _ webView: WKWebView,
@@ -50,8 +86,7 @@ final class ReinsAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, NSW
         type: WKMediaCaptureType,
         decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void
     ) {
-        let host = origin.host.lowercased()
-        if origin.protocol.lowercased() == "http" && (host == "127.0.0.1" || host == "localhost") {
+        if matchesTargetOrigin(scheme: origin.protocol, host: origin.host, port: Int(origin.port)) {
             decisionHandler(.grant)
         } else {
             decisionHandler(.deny)
@@ -72,9 +107,20 @@ func resolveTargetURL() -> URL {
     return URL(string: "http://127.0.0.1:7420")!
 }
 
+func resolveHexNonce() -> String {
+    guard let raw = ProcessInfo.processInfo.environment["REINS_APP_NONCE"] else {
+        return ""
+    }
+    let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    let isHex = !clean.isEmpty && clean.unicodeScalars.allSatisfy {
+        ("0"..."9").contains($0) || ("a"..."f").contains($0) || ("A"..."F").contains($0)
+    }
+    return isHex ? clean : ""
+}
+
 MainActor.assumeIsolated {
     let app = NSApplication.shared
-    let delegate = ReinsAppDelegate(targetURL: resolveTargetURL())
+    let delegate = ReinsAppDelegate(targetURL: resolveTargetURL(), nonce: resolveHexNonce())
     app.delegate = delegate
     app.run()
 }

@@ -163,5 +163,13 @@ assert "StartCalendarInterval" in p, p
 assert "PATH" in p["EnvironmentVariables"], p
 PY
 
+printf '#!/bin/sh\necho bad\n' > "$tmp/nonexec-board"
+chmod 0644 "$tmp/nonexec-board"
+rm -f "$repo/memory/briefs/2026-12-09.md" "$repo/memory/briefs/latest.md"
+if REINS_MAIN="$repo" "$nr" --repo "$repo" --reins-board "$tmp/nonexec-board" --date 2026-12-09 --quota-file "$tmp/q_static.json" --no-video >/dev/null 2>&1; then
+  fail "night-run exited 0 on non-executable reins-board"
+fi
+[ -f "$repo/memory/briefs/2026-12-09.md" ] || fail "night-run did not write morning brief after crash"
+
 echo "night-run ok"
 exit 0

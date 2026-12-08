@@ -658,8 +658,14 @@ fn handle_post_jobs(repo: &Path, body: &[u8]) -> (u16, String, String, Vec<u8>) 
     let areas = parse_string_list(&val, "areas");
     let depends_on = parse_string_list(&val, "depends_on");
     let manual = val.get("manual").and_then(|v| v.as_bool()).unwrap_or(false);
-    let second_yes = val.get("second_yes").and_then(|v| v.as_bool()).unwrap_or(false);
-    match create_job_on_board(repo, id, risk, areas, depends_on, manual, second_yes) {
+    if val.get("second_yes").and_then(|v| v.as_bool()) == Some(true) {
+        return json_error(
+            403,
+            "Forbidden",
+            "second_yes is terminal-only (use reins-board CLI)",
+        );
+    }
+    match create_job_on_board(repo, id, risk, areas, depends_on, manual, false) {
         Ok(job_val) => {
             let mut root = BTreeMap::new();
             root.insert("ok".to_string(), Value::Bool(true));
@@ -668,6 +674,41 @@ fn handle_post_jobs(repo: &Path, body: &[u8]) -> (u16, String, String, Vec<u8>) 
         }
         Err(e) => json_error(400, "Bad Request", &e),
     }
+}
+
+fn app_transition_job(
+    repo: &Path,
+    id: &str,
+    new_status: &str,
+    commit: Option<&str>,
+    note: Option<&str>,
+) -> Result<Value, (u16, String)> {
+    if !matches!(new_status, "ready" | "parked") {
+        return Err((
+            409,
+            format!("app only allows transitions to 'ready' or 'parked', not '{new_status}'"),
+        ));
+    }
+    let board = load_board(repo).map_err(|e| (400, e))?;
+    let cur = board
+        .jobs
+        .iter()
+        .find(|j| j.id == id)
+        .ok_or_else(|| (404, format!("job '{id}' not found on board")))?;
+    let legal = match cur.status.as_str() {
+        "inbox" => matches!(new_status, "ready" | "parked"),
+        "parked" => new_status == "ready",
+        "ready" => new_status == "parked",
+        _ => false,
+    };
+    if !legal {
+        return Err((
+            409,
+            format!("illegal transition from '{}' to '{}'", cur.status, new_status),
+        ));
+    }
+    let job = transition_job(repo, id, new_status, commit, note).map_err(|e| (400, e))?;
+    Ok(job.to_value())
 }
 
 fn handle_transition_job(
@@ -689,31 +730,18 @@ fn handle_transition_job(
     let Some(status) = val.get("status").and_then(|v| v.as_str()) else {
         return json_error(400, "Bad Request", "missing field 'status'");
     };
-    if !matches!(
-        status,
-        "inbox"
-            | "ready"
-            | "claimed"
-            | "building"
-            | "checking"
-            | "review"
-            | "verified"
-            | "merge_queue"
-            | "done"
-            | "parked"
-    ) {
-        return json_error(400, "Bad Request", &format!("unknown job status '{status}'"));
-    }
     let commit = val.get("commit").and_then(|v| v.as_str());
     let note = val.get("note").and_then(|v| v.as_str());
-    match transition_job(repo, &id, status, commit, note) {
-        Ok(job) => {
+    match app_transition_job(repo, &id, status, commit, note) {
+        Ok(job_val) => {
             let mut root = BTreeMap::new();
             root.insert("ok".to_string(), Value::Bool(true));
-            root.insert("job".to_string(), job.to_value());
+            root.insert("job".to_string(), job_val);
             json_ok(200, "OK", Value::Object(root))
         }
-        Err(e) => json_error(400, "Bad Request", &e),
+        Err((404, e)) => json_error(404, "Not Found", &e),
+        Err((409, e)) => json_error(409, "Conflict", &e),
+        Err((_, e)) => json_error(400, "Bad Request", &e),
     }
 }
 
@@ -954,17 +982,37 @@ pub fn record_plan_decision(
     note: &str,
 ) -> Result<Value, String> {
     let canon_dir = resolve_plan_dir(repo, id)?;
-    if canonical_child_file(&canon_dir, &canon_dir.join("plan.md")).is_none() {
+    let Some(plan_file) = canonical_child_file(&canon_dir, &canon_dir.join("plan.md")) else {
         return Err(format!("plan '{id}' not found"));
-    }
+    };
     let dec_path = canon_dir.join("decision.json");
     if dec_path.exists() && canonical_child_file(&canon_dir, &dec_path).is_none() {
         return Err("decision.json escapes plan dir".to_string());
+    }
+    let mut locked = false;
+    if decision == "approved" {
+        let lock_job = repo.join(".agents").join("skills").join("gates").join("lock-job");
+        if lock_job.is_file() {
+            let mut cmd = Command::new("python3");
+            cmd.arg(&lock_job)
+                .env("REINS_HANDS_ON", "1")
+                .env("REINS_MAIN", repo)
+                .args(["--job", id, "--repo"])
+                .arg(repo)
+                .arg(&plan_file);
+            let (rc, out) = run_command_with_timeout(&mut cmd, 15)?;
+            let lock_file = repo.join(".reins").join("locks").join(format!("{id}.json"));
+            if rc != 0 || !lock_file.is_file() {
+                return Err(format!("lock-job failed (exit {rc}): {}", out.trim()));
+            }
+            locked = true;
+        }
     }
     let mut map = BTreeMap::new();
     map.insert("plan".to_string(), Value::Str(id.to_string()));
     map.insert("decision".to_string(), Value::Str(decision.to_string()));
     map.insert("note".to_string(), Value::Str(note.to_string()));
+    map.insert("locked".to_string(), Value::Bool(locked));
     map.insert("updated_at".to_string(), Value::Int(now_epoch() as i64));
     let obj = Value::Object(map);
     atomic_write(&dec_path, obj.to_pretty_string().as_bytes())?;
@@ -1073,7 +1121,10 @@ fn handle_plan_decision(
             root.insert("decision".to_string(), dec_val);
             json_ok(200, "OK", Value::Object(root))
         }
-        Err(e) => json_error(404, "Not Found", &e),
+        Err(e) if e.contains("not found") || e.contains("unknown plan") => {
+            json_error(404, "Not Found", &e)
+        }
+        Err(e) => json_error(400, "Bad Request", &e),
     }
 }
 
@@ -1271,9 +1322,9 @@ fn handle_brief_video(
     }
 }
 
-fn run_command_with_timeout(cmd: &mut Command, timeout_secs: u64) -> Result<String, String> {
+fn run_command_with_timeout(cmd: &mut Command, timeout_secs: u64) -> Result<(i32, String), String> {
     cmd.stdout(Stdio::piped()).stderr(Stdio::null());
-    let mut child = cmd.spawn().map_err(|e| format!("spawn usage-gauge: {e}"))?;
+    let mut child = cmd.spawn().map_err(|e| format!("spawn command: {e}"))?;
     let mut out_pipe = child.stdout.take().ok_or("missing stdout pipe")?;
     let reader = thread::spawn(move || {
         let mut s = String::new();
@@ -1283,22 +1334,23 @@ fn run_command_with_timeout(cmd: &mut Command, timeout_secs: u64) -> Result<Stri
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => {
-                return reader.join().map_err(|_| "stdout reader panicked".to_string());
+            Ok(Some(status)) => {
+                let text = reader.join().map_err(|_| "stdout reader panicked".to_string())?;
+                return Ok((status.code().unwrap_or(1), text));
             }
             Ok(None) => {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
                     let _ = reader.join();
-                    return Err("usage-gauge timed out".to_string());
+                    return Err("command timed out".to_string());
                 }
                 thread::sleep(Duration::from_millis(25));
             }
             Err(e) => {
                 let _ = child.kill();
                 let _ = reader.join();
-                return Err(format!("wait usage-gauge: {e}"));
+                return Err(format!("wait command: {e}"));
             }
         }
     }
@@ -1319,8 +1371,8 @@ fn handle_get_usage(config: &AppConfig) -> (u16, String, String, Vec<u8>) {
     if let Some(ref qf) = config.quota_file {
         cmd.arg("--quota-file").arg(qf);
     }
-    let stdout = match run_command_with_timeout(&mut cmd, USAGE_GAUGE_TIMEOUT_SECS) {
-        Ok(s) => s,
+    let (_, stdout) = match run_command_with_timeout(&mut cmd, USAGE_GAUGE_TIMEOUT_SECS) {
+        Ok(res) => res,
         Err(e) => return json_error(504, "Gateway Timeout", &e),
     };
     let parsed = match json::parse(&stdout) {
@@ -1426,15 +1478,17 @@ fn handle_post_voice(repo: &Path, body: &[u8]) -> (u16, String, String, Vec<u8>)
             }
             Err(e) => json_error(400, "Bad Request", &e),
         },
-        VoiceAction::ReadyJob { id } => match transition_job(repo, &id, "ready", None, None) {
-            Ok(job) => {
+        VoiceAction::ReadyJob { id } => match app_transition_job(repo, &id, "ready", None, None) {
+            Ok(job_val) => {
                 let mut root = BTreeMap::new();
                 root.insert("ok".to_string(), Value::Bool(true));
                 root.insert("action".to_string(), Value::Str("ready_job".to_string()));
-                root.insert("job".to_string(), job.to_value());
+                root.insert("job".to_string(), job_val);
                 json_ok(200, "OK", Value::Object(root))
             }
-            Err(e) => json_error(400, "Bad Request", &e),
+            Err((404, e)) => json_error(404, "Not Found", &e),
+            Err((409, e)) => json_error(409, "Conflict", &e),
+            Err((_, e)) => json_error(400, "Bad Request", &e),
         },
         VoiceAction::ApprovePlan { id, note } => {
             match record_plan_decision(repo, &id, "approved", &note) {
@@ -1445,7 +1499,10 @@ fn handle_post_voice(repo: &Path, body: &[u8]) -> (u16, String, String, Vec<u8>)
                     root.insert("decision".to_string(), dec);
                     json_ok(200, "OK", Value::Object(root))
                 }
-                Err(e) => json_error(404, "Not Found", &e),
+                Err(e) if e.contains("not found") || e.contains("unknown plan") => {
+                    json_error(404, "Not Found", &e)
+                }
+                Err(e) => json_error(400, "Bad Request", &e),
             }
         }
         VoiceAction::RequestChange { id, note } => {
@@ -1534,14 +1591,18 @@ fn handle_client(mut stream: TcpStream, config: Arc<AppConfig>, bound_port: u16)
         return;
     }
 
+    let mut extra_headers: Vec<(&str, String)> = Vec::new();
     let (status, reason, content_type, resp_body) = match (req.method.as_str(), segments.as_slice()) {
         ("GET", []) => {
-            let html = include_str!("ui.html").replace("__REINS_NONCE__", &config.nonce);
+            extra_headers.push((
+                "Content-Security-Policy",
+                "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self'; media-src 'self'; connect-src 'self'; frame-ancestors 'none'".to_string(),
+            ));
             (
                 200,
                 "OK".to_string(),
                 "text/html; charset=utf-8".to_string(),
-                html.into_bytes(),
+                include_str!("ui.html").as_bytes().to_vec(),
             )
         }
         ("GET", ["api", "jobs"]) => handle_get_jobs(&config.repo),
@@ -1554,7 +1615,13 @@ fn handle_client(mut stream: TcpStream, config: Arc<AppConfig>, bound_port: u16)
         ("GET", ["api", "health"]) => handle_get_health(&config.repo),
         ("POST", ["api", "health"]) => handle_post_health(&config.repo, &req.body),
         ("GET", ["api", "plans"]) => handle_get_plans(&config.repo),
-        ("GET", ["api", "plans", raw_id, "svg"]) => handle_get_plan_svg(&config.repo, raw_id),
+        ("GET", ["api", "plans", raw_id, "svg"]) => {
+            let res = handle_get_plan_svg(&config.repo, raw_id);
+            if res.0 == 200 {
+                extra_headers.push(("Content-Security-Policy", "sandbox".to_string()));
+            }
+            res
+        }
         ("POST", ["api", "plans", raw_id, "approve"]) => {
             handle_plan_decision(&config.repo, raw_id, "approved", &req.body)
         }
@@ -1567,7 +1634,15 @@ fn handle_client(mut stream: TcpStream, config: Arc<AppConfig>, bound_port: u16)
         _ => json_error(404, "Not Found", &format!("no route for {} {path}", req.method)),
     };
 
-    write_http_response(&mut stream, status, &reason, &content_type, &[], &resp_body, None);
+    write_http_response(
+        &mut stream,
+        status,
+        &reason,
+        &content_type,
+        &extra_headers,
+        &resp_body,
+        None,
+    );
 }
 
 pub fn run_server(config: AppConfig) -> Result<(), String> {
@@ -1582,7 +1657,6 @@ pub fn run_server(config: AppConfig) -> Result<(), String> {
         atomic_write(pf, format!("{bound_port}\n").as_bytes())?;
     }
     println!("REINS_APP_URL=http://{}:{bound_port}", config.host);
-    println!("REINS_APP_NONCE={}", config.nonce);
     let _ = std::io::stdout().flush();
 
     let shared = Arc::new(config);

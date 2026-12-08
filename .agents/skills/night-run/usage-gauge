@@ -83,31 +83,36 @@ def read_quota(quota_file: str | None) -> tuple[float | None, float | None, list
     summary_groups: list[dict] = []
     for grp in groups:
         if not isinstance(grp, dict):
-            continue
+            return None, None, [], "malformed group in quota json"
         buckets = grp.get("buckets")
-        if not isinstance(buckets, list):
-            continue
+        if not isinstance(buckets, list) or not buckets:
+            return None, None, [], "malformed buckets in quota json"
         g_entry = {"name": grp.get("name", "unknown"), "weekly_pct": None, "five_hour_pct": None}
         for b in buckets:
             if not isinstance(b, dict):
-                continue
+                return None, None, summary_groups, "malformed bucket in quota json"
             win = b.get("window")
-            frac = b.get("remaining_fraction")
-            if isinstance(frac, bool) or not isinstance(frac, (int, float)) or not math.isfinite(float(frac)):
+            if win not in ("weekly", "5h"):
                 continue
-            pct = round(max(0.0, min(1.0, float(frac))) * 100.0, 1)
+            frac = b.get("remaining_fraction")
+            if isinstance(frac, bool) or not isinstance(frac, (int, float)) or not math.isfinite(float(frac)) or float(frac) < 0.0 or float(frac) > 1.0:
+                return None, None, summary_groups, "invalid remaining_fraction in quota json"
+            pct = round(float(frac) * 100.0, 1)
             if win == "weekly":
                 weekly_vals.append(pct)
                 g_entry["weekly_pct"] = pct
-            elif win == "5h":
+            else:
                 five_h_vals.append(pct)
                 g_entry["five_hour_pct"] = pct
+        if g_entry["weekly_pct"] is None or g_entry["five_hour_pct"] is None:
+            summary_groups.append(g_entry)
+            return None, None, summary_groups, "group missing weekly or 5h bucket"
         summary_groups.append(g_entry)
 
     w_min = min(weekly_vals) if weekly_vals else None
     h5_min = min(five_h_vals) if five_h_vals else None
     if w_min is None or h5_min is None:
-        return w_min, h5_min, summary_groups, "missing weekly or 5h bucket"
+        return None, None, summary_groups, "missing weekly or 5h bucket"
     return w_min, h5_min, summary_groups, None
 
 

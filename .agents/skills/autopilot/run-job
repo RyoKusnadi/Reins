@@ -2,6 +2,7 @@
 """autopilot/run-job: unattended Speed 1 Build -> Prove -> Review runner for one locked job."""
 import argparse
 from datetime import datetime, timezone
+import fcntl
 import hashlib
 import json
 import os
@@ -31,18 +32,27 @@ def resolve_main(repo_arg: str | None) -> Path:
     return Path(os.path.realpath(os.getcwd()))
 
 
+def validate_job_name(job: str) -> str:
+    if not job or job in (".", "..") or not re.fullmatch(r"[A-Za-z0-9._-]+", job):
+        print(f"run-job: invalid job name '{job}'", file=sys.stderr)
+        sys.exit(2)
+    return job
+
+
 def resolve_job_and_plan(main_dir: Path, given: str) -> tuple[str, Path]:
     candidate = Path(given)
     if not candidate.is_absolute():
         candidate = main_dir / given
     if candidate.is_file():
         plan_path = Path(os.path.realpath(candidate))
-        return plan_path.parent.name, plan_path
-    plan_path = main_dir / "plans" / given / "plan.md"
+        job = validate_job_name(plan_path.parent.name)
+        return job, plan_path
+    job = validate_job_name(given)
+    plan_path = main_dir / "plans" / job / "plan.md"
     if not plan_path.is_file():
         print(f"run-job: plan not found for '{given}' at {plan_path}", file=sys.stderr)
         sys.exit(2)
-    return given, Path(os.path.realpath(plan_path))
+    return job, Path(os.path.realpath(plan_path))
 
 
 def run_safe_git(repo_dir: Path, *args: str, binary: bool = False) -> subprocess.CompletedProcess:
@@ -602,7 +612,18 @@ def main() -> None:
     state_file = main_dir / ".reins" / "state" / f"{job}.json"
     job_state = main_dir / ".agents" / "skills" / "gates" / "job-state"
     failures = 0
+    run_lock_fd: int | None = None
     if not try_mode:
+        lock_dir = main_dir / ".reins" / "runtime" / job
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        run_lock_path = lock_dir / "run.lock"
+        run_lock_fd = os.open(str(run_lock_path), os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        try:
+            fcntl.flock(run_lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(run_lock_fd)
+            print(f"run-job: job '{job}' is already running", file=sys.stderr)
+            sys.exit(1)
         if not state_file.is_file():
             init_res = subprocess.run([str(job_state), "init", job], env=env, capture_output=True, text=True)
             if init_res.returncode != 0:

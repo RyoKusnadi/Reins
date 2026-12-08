@@ -394,6 +394,11 @@ def main() -> None:
 
     md_text = render_markdown(args.date, args.stop_reason, args.waves_run, needs_human, shipped, decisions, usage, gardener_md)
     briefs_dir = repo / "memory" / "briefs"
+    repo_real = Path(os.path.realpath(repo))
+    for check_p in (repo / "memory", briefs_dir):
+        if check_p.is_symlink() or (check_p.exists() and repo_real not in (Path(os.path.realpath(check_p)), *Path(os.path.realpath(check_p)).parents)):
+            print("morning-brief: refused symlink escaping repo at memory/briefs", file=sys.stderr)
+            sys.exit(1)
     brief_md = briefs_dir / f"{args.date}.md"
     latest_md = briefs_dir / "latest.md"
     atomic_write_bytes(brief_md, md_text.encode("utf-8"), ".brief.")

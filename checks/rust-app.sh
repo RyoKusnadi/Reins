@@ -159,12 +159,53 @@ stop_server() {
 start_server "$tmp/port1"
 port=$(cat "$tmp/port1")
 
-python3 - "$port" "$repo" <<'PY'
+cat > "$tmp/sb_probe.sh" <<'SH'
+#!/usr/bin/env bash
+set -u
+port="$1"
+port_file="$2"
+if cat "$port_file" >/dev/null 2>&1; then
+  echo "READ_APP_PORT_ALLOWED"
+  exit 10
+fi
+if python3 - "$port" <<'PY' >/dev/null 2>&1
+import socket, sys
+s = socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=2)
+s.close()
+PY
+then
+  echo "LOOPBACK_CONNECT_ALLOWED"
+  exit 11
+fi
+exit 0
+SH
+chmod +x "$tmp/sb_probe.sh"
+mkdir -p "$repo/.reins/runtime/app" "$tmp/sb_ext/objects" "$tmp/sb_claude"
+printf '%s\n' "$(cat "$tmp/port1")" > "$repo/.reins/runtime/app/port"
+main_git_dir="$repo/.git"
+sb_rc=0
+sandbox-exec -f .agents/skills/autopilot/builder.sb \
+  -D JOB="$repo" \
+  -D MAIN="$repo" \
+  -D HOME="$tmp" \
+  -D EXT_TMP="$tmp/sb_ext" \
+  -D CLAUDE_TMP="$tmp/sb_claude" \
+  -D JOB_OBJECTS="$tmp/sb_ext/objects" \
+  -D MAIN_GIT="$main_git_dir" \
+  -D GIT_WORKTREE_DIR="$main_git_dir" \
+  -D BRANCH_REF="$main_git_dir/refs/heads/main" \
+  -D BRANCH_LOG="$main_git_dir/logs/refs/heads/main" \
+  bash "$tmp/sb_probe.sh" "$port" "$repo/.reins/runtime/app/port" || sb_rc=$?
+[ "$sb_rc" -eq 0 ] || fail "builder.sb failed to block loopback or runtime/app read (rc=$sb_rc)"
+
+python3 - "$port" "$repo" "$tmp/server.out" <<'PY'
 import datetime, hashlib, http.client, json, os, pathlib, socket, sys
 
 port = int(sys.argv[1])
 repo = pathlib.Path(sys.argv[2])
+server_out = pathlib.Path(sys.argv[3]).read_text()
 nonce = "testnonce123"
+assert nonce not in server_out, f"nonce leaked to server.out: {server_out}"
 
 def req(method, path, body=None, headers=None, host=None):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
@@ -187,7 +228,8 @@ assert hdrs.get("cache-control", "") == "no-store", hdrs
 assert hdrs.get("x-content-type-options", "") == "nosniff", hdrs
 assert "access-control-allow-origin" not in hdrs, hdrs
 home_text = home.decode()
-assert 'name="reins-nonce" content="testnonce123"' in home_text
+assert nonce not in home_text, "nonce must not be embedded in GET / HTML"
+assert "frame-ancestors 'none'" in hdrs.get("content-security-policy", ""), hdrs
 for tab in ("Jobs", "Health", "Plans", "Brief", "Usage", "Talk"):
     assert tab in home_text, f"missing tab {tab}"
 
@@ -227,6 +269,8 @@ assert st in (403, 404), f"symlinked plan dir escape returned {st}"
 escape_link.unlink()
 
 ah = {"X-Reins-Nonce": nonce}
+st, _, _ = req("POST", "/api/jobs", {"id": "evil", "risk": "low", "areas": ["tripwires/"], "second_yes": True}, headers=ah)
+assert st == 403, f"second_yes via HTTP returned {st}"
 st, _, body = req("POST", "/api/jobs", {"id": "t1", "risk": "low", "areas": ["web/"], "depends_on": ["t0"]}, headers=ah)
 assert st == 200, (st, body)
 st, _, body = req("POST", "/api/jobs/t1/transition", {"status": "ready"}, headers=ah)
@@ -237,6 +281,14 @@ jobs_obj = json.loads(jobs_raw)
 assert "speeds" in jobs_obj and isinstance(jobs_obj["jobs"], list)
 t1 = [j for j in jobs_obj["jobs"] if j["id"] == "t1"][0]
 assert t1["status"] == "ready", t1
+
+import subprocess
+subprocess.run(["core/target/debug/reins-board", "--repo", str(repo), "claim", "workerA", "--job", "t1"], check=True, stdout=subprocess.DEVNULL)
+st, _, _ = req("POST", "/api/voice", {"transcript": "Ready job t1."}, headers=ah)
+assert st == 409, f"voice ready on claimed job returned {st}"
+st, _, _ = req("POST", "/api/jobs/t1/transition", {"status": "ready"}, headers=ah)
+assert st == 409, f"transition ready on claimed job returned {st}"
+assert subprocess.run(["core/target/debug/reins-board", "--repo", str(repo), "claim", "workerB", "--job", "t1"], capture_output=True).returncode != 0
 
 st, _, voice_raw = req("POST", "/api/voice", {"transcript": "Add job v1 risk low areas web/."}, headers=ah)
 assert st == 200, (st, voice_raw)
@@ -252,14 +304,16 @@ assert by_id["v1"]["second_yes_checks"] is False
 plan_before = hashlib.sha256((repo / "plans/p1/plan.md").read_bytes()).hexdigest()
 st, shdrs, svg_data = req("GET", "/api/plans/p1/svg")
 assert st == 200 and "image/svg+xml" in shdrs.get("content-type", "") and b"<svg" in svg_data, (st, shdrs)
-st, _, _ = req("POST", "/api/plans/p1/approve", {"note": "LGTM"}, headers=ah)
-assert st == 200
+assert shdrs.get("content-security-policy") == "sandbox", shdrs
+st, _, app_raw = req("POST", "/api/plans/p1/approve", {"note": "LGTM"}, headers=ah)
+assert st == 200, app_raw
+assert json.loads(app_raw)["decision"]["locked"] is True
+assert (repo / ".reins/locks/p1.json").is_file()
 st, _, _ = req("POST", "/api/plans/p2/request-change", {"note": "Tighten checks"}, headers=ah)
 assert st == 200
 assert hashlib.sha256((repo / "plans/p1/plan.md").read_bytes()).hexdigest() == plan_before
 
-st, _, _ = req("POST", "/api/jobs/t1/transition", {"status": "building"}, headers=ah)
-assert st == 200
+subprocess.run(["core/target/debug/reins-board", "--repo", str(repo), "transition", "t1", "building"], check=True, stdout=subprocess.DEVNULL)
 hb_dir = repo / ".reins/runtime/t1"
 hb_dir.mkdir(parents=True, exist_ok=True)
 (hb_dir / "heartbeat.json").write_text(json.dumps({
@@ -270,8 +324,7 @@ st, _, health_raw = req("GET", "/api/health")
 assert st == 200
 health_obj = json.loads(health_raw)
 assert health_obj["ok"] is True and health_obj["stale_jobs"] == [], health_obj
-st, _, _ = req("POST", "/api/jobs/t1/transition", {"status": "ready"}, headers=ah)
-assert st == 200
+subprocess.run(["core/target/debug/reins-board", "--repo", str(repo), "transition", "t1", "ready"], check=True, stdout=subprocess.DEVNULL)
 
 (outside_dir / "secret.md").write_text("SECRET_LEAK\n")
 latest_md = repo / "memory/briefs/latest.md"

@@ -168,29 +168,34 @@ fn rerated_risk(repo: &Path, job: &Job, target_head: &str) -> String {
 }
 
 fn touches_safety_paths(repo: &Path, target_head: &str, commit: &str) -> bool {
-    let Ok(out) = safe_git(repo, &["diff", "--name-only", target_head, commit]) else {
+    let Ok(out) = safe_git(
+        repo,
+        &["diff", "--name-only", "--no-renames", "-z", target_head, commit],
+    ) else {
         return true;
     };
     if !out.status.success() {
         return true;
     }
-    let text = String::from_utf8_lossy(&out.stdout);
-    text.lines().any(is_safety_path)
+    out.stdout
+        .split(|b| *b == 0)
+        .filter(|s| !s.is_empty())
+        .any(|raw| is_safety_path(&String::from_utf8_lossy(raw)))
 }
 
 fn run_batch_checks(repo: &Path, wt: &Path, batch: &[Job]) -> Result<(), String> {
     let sandbox = repo.join(".agents").join("skills").join("autopilot").join("sandbox");
+    if !wt.join("checks").join("run").is_file() {
+        return Err("missing checks/run in batch worktree".to_string());
+    }
     let mut run_cmd = Command::new(&sandbox);
-    run_cmd.env("REINS_MAIN", repo).arg("--check").arg(wt);
-    if wt.join("checks").join("run").is_file() {
-        run_cmd.arg("./checks/run");
-        let res = run_cmd.output().map_err(|e| format!("sandbox checks/run: {e}"))?;
-        if !res.status.success() {
-            return Err(format!(
-                "checks/run failed: {}",
-                String::from_utf8_lossy(&res.stdout)
-            ));
-        }
+    run_cmd.env("REINS_MAIN", repo).arg("--check").arg(wt).arg("./checks/run");
+    let res = run_cmd.output().map_err(|e| format!("sandbox checks/run: {e}"))?;
+    if !res.status.success() {
+        return Err(format!(
+            "checks/run failed: {}",
+            String::from_utf8_lossy(&res.stdout)
+        ));
     }
     let mut done_set = BTreeSet::new();
     for job in batch {

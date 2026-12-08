@@ -47,6 +47,8 @@ def run_board(rb_prefix: list[str], repo: Path, args: list[str], check: bool = T
         res = subprocess.run([*rb_prefix, "--repo", str(repo), *args], env=env, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         res = subprocess.CompletedProcess([*rb_prefix, *args], 124, "", f"timeout after {timeout}s")
+    except OSError as exc:
+        res = subprocess.CompletedProcess([*rb_prefix, *args], 126, "", str(exc))
     if check and res.returncode != 0:
         raise RuntimeError(f"reins-board {' '.join(args)} failed: {(res.stdout + res.stderr).strip()}")
     return res
@@ -172,100 +174,109 @@ def main() -> None:
     stop_reason = "none"
     last_usage: dict | None = None
     usage_fresh = False
-    for _wave in range(max(0, args.max_waves)):
-        jobs_now = load_board_jobs(repo)
-        ready_now = [j for j in jobs_now if j.get("status") == "ready"]
-        if not ready_now:
-            stop_reason = "done"
-            break
-
-        ok, reason, usage_data = check_headroom(here, repo, args.weekly_reserve, args.five_hour_reserve, args.quota_file)
-        last_usage = usage_data if usage_data else None
-        usage_fresh = last_usage is not None
-        if not ok:
-            stop_reason = reason
-            break
-
-        usage_fresh = False
-        pre_verified = {str(j["id"]) for j in jobs_now if j.get("status") == "verified"}
-        disp_args = ["dispatch", "--max-workers", str(args.max_workers)]
-        if args.tool:
-            disp_args.extend(["--tool", args.tool])
-        disp_res = run_board(rb_prefix, repo, disp_args, check=False)
-
-        dispatched_verified: list[str] = []
-        if disp_res.returncode == 0 and disp_res.stdout.strip():
-            try:
-                dispatched_verified = list(json.loads(disp_res.stdout).get("verified") or [])
-            except json.JSONDecodeError:
-                dispatched_verified = []
-
-        after_jobs = load_board_jobs(repo)
-        after_map = {str(j["id"]): j for j in after_jobs if j.get("id")}
-        newly_verified = set(dispatched_verified) | {
-            str(j["id"]) for j in after_jobs if j.get("status") == "verified" and str(j["id"]) not in pre_verified
-        }
-
-        enqueued_any = any(j.get("status") == "merge_queue" for j in after_jobs)
-        for jid in sorted(newly_verified):
-            sha = resolve_job_commit(rb_prefix, repo, jid, after_map)
-            if sha:
-                eq = run_board(rb_prefix, repo, ["enqueue", jid, "--commit", sha], check=False)
-                if eq.returncode == 0:
-                    enqueued_any = True
-
-        if enqueued_any:
-            run_board(rb_prefix, repo, ["merge-queue", "run"], check=False)
-
-        waves_run += 1
-
-    if stop_reason == "none":
-        remaining_ready = [j for j in load_board_jobs(repo) if j.get("status") == "ready"]
-        stop_reason = "max_waves" if remaining_ready else "done"
-
-    gd = here / "gardener"
-    if gd.is_file():
-        try:
-            subprocess.run([str(gd), "--repo", str(repo), "--today", args.date, "--check-agents"], capture_output=True, text=True, timeout=60)
-        except subprocess.TimeoutExpired:
-            pass
-
-    mb = here / "morning-brief"
-    mb_cmd = [
-        str(mb),
-        "--repo",
-        str(repo),
-        "--date",
-        args.date,
-        "--stop-reason",
-        stop_reason,
-        "--waves-run",
-        str(waves_run),
-        "--json",
-    ]
-    if args.quota_file:
-        mb_cmd.extend(["--quota-file", args.quota_file])
-    if args.no_video:
-        mb_cmd.append("--no-video")
-    usage_tmp: str | None = None
+    wave_crash: str | None = None
+    brief_info: dict = {}
+    mb_res = subprocess.CompletedProcess([], 0, "", "")
     try:
-        if usage_fresh and last_usage is not None:
-            fd, usage_tmp = tempfile.mkstemp(prefix=".reins-usage-", suffix=".json")
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(json.dumps(last_usage))
-            mb_cmd.extend(["--usage-file", usage_tmp])
-        try:
-            mb_res = subprocess.run(mb_cmd, capture_output=True, text=True, timeout=120)
-        except subprocess.TimeoutExpired:
-            print("night-run: morning-brief timed out", file=sys.stderr)
-            sys.exit(1)
+        for _wave in range(max(0, args.max_waves)):
+            jobs_now = load_board_jobs(repo)
+            ready_now = [j for j in jobs_now if j.get("status") == "ready"]
+            if not ready_now:
+                stop_reason = "done"
+                break
+
+            ok, reason, usage_data = check_headroom(here, repo, args.weekly_reserve, args.five_hour_reserve, args.quota_file)
+            last_usage = usage_data if usage_data else None
+            usage_fresh = last_usage is not None
+            if not ok:
+                stop_reason = reason
+                break
+
+            usage_fresh = False
+            pre_verified = {str(j["id"]) for j in jobs_now if j.get("status") == "verified"}
+            disp_args = ["dispatch", "--max-workers", str(args.max_workers)]
+            if args.tool:
+                disp_args.extend(["--tool", args.tool])
+            disp_res = run_board(rb_prefix, repo, disp_args, check=True)
+
+            dispatched_verified: list[str] = []
+            if disp_res.stdout.strip():
+                try:
+                    dispatched_verified = list(json.loads(disp_res.stdout).get("verified") or [])
+                except json.JSONDecodeError:
+                    dispatched_verified = []
+
+            after_jobs = load_board_jobs(repo)
+            after_map = {str(j["id"]): j for j in after_jobs if j.get("id")}
+            newly_verified = set(dispatched_verified) | {
+                str(j["id"]) for j in after_jobs if j.get("status") == "verified" and str(j["id"]) not in pre_verified
+            }
+
+            enqueued_any = any(j.get("status") == "merge_queue" for j in after_jobs)
+            for jid in sorted(newly_verified):
+                sha = resolve_job_commit(rb_prefix, repo, jid, after_map)
+                if sha:
+                    eq = run_board(rb_prefix, repo, ["enqueue", jid, "--commit", sha], check=False)
+                    if eq.returncode == 0:
+                        enqueued_any = True
+
+            if enqueued_any:
+                run_board(rb_prefix, repo, ["merge-queue", "run"], check=False)
+
+            waves_run += 1
+
+        if stop_reason == "none":
+            remaining_ready = [j for j in load_board_jobs(repo) if j.get("status") == "ready"]
+            stop_reason = "max_waves" if remaining_ready else "done"
+    except Exception as exc:
+        wave_crash = str(exc)
+        stop_reason = f"error:{type(exc).__name__}"
     finally:
-        if usage_tmp and os.path.exists(usage_tmp):
-            os.unlink(usage_tmp)
+        gd = here / "gardener"
+        if gd.is_file():
+            try:
+                subprocess.run([str(gd), "--repo", str(repo), "--today", args.date, "--check-agents"], capture_output=True, text=True, timeout=60)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+
+        mb = here / "morning-brief"
+        mb_cmd = [
+            str(mb),
+            "--repo",
+            str(repo),
+            "--date",
+            args.date,
+            "--stop-reason",
+            stop_reason,
+            "--waves-run",
+            str(waves_run),
+            "--json",
+        ]
+        if args.quota_file:
+            mb_cmd.extend(["--quota-file", args.quota_file])
+        if args.no_video:
+            mb_cmd.append("--no-video")
+        usage_tmp: str | None = None
+        try:
+            if usage_fresh and last_usage is not None:
+                fd, usage_tmp = tempfile.mkstemp(prefix=".reins-usage-", suffix=".json")
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(json.dumps(last_usage))
+                mb_cmd.extend(["--usage-file", usage_tmp])
+            try:
+                mb_res = subprocess.run(mb_cmd, capture_output=True, text=True, timeout=120)
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                mb_res = subprocess.CompletedProcess(mb_cmd, 1, "", str(exc))
+        finally:
+            if usage_tmp and os.path.exists(usage_tmp):
+                os.unlink(usage_tmp)
+
+    if wave_crash is not None:
+        print(f"night-run: {wave_crash}", file=sys.stderr)
+        sys.exit(1)
     if mb_res.returncode != 0:
         sys.stderr.write(mb_res.stderr)
         sys.exit(mb_res.returncode or 1)
-    brief_info = {}
     if mb_res.stdout.strip():
         try:
             brief_info = json.loads(mb_res.stdout)

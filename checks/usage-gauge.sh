@@ -79,5 +79,19 @@ d = json.loads(pathlib.Path(sys.argv[1]).read_text())
 assert d["headroom_ok"] is False and d["stop_reason"] == "quota_unreadable", d
 PY
 
+cat > "$tmp/q_str.json" <<'JSON'
+{"groups":[{"name":"Gemini","buckets":[{"window":"weekly","remaining_fraction":"0.01"},{"window":"5h","remaining_fraction":0.9}]}]}
+JSON
+if "$tool" --repo "$repo" --quota-file "$tmp/q_str.json" --check-headroom --strict --json >/dev/null 2>&1; then
+  fail "strict mode accepted string remaining_fraction"
+fi
+
+cat > "$tmp/q_split.json" <<'JSON'
+{"groups":[{"name":"A","buckets":[{"window":"weekly","remaining_fraction":0.9}]},{"name":"B","buckets":[{"window":"5h","remaining_fraction":0.9}]}]}
+JSON
+if "$tool" --repo "$repo" --quota-file "$tmp/q_split.json" --check-headroom --strict --json >/dev/null 2>&1; then
+  fail "strict mode accepted group missing weekly or 5h bucket"
+fi
+
 echo "usage-gauge ok"
 exit 0

@@ -419,5 +419,21 @@ if FAKE_MODE=symlinkagents FAKE_REVIEW_MODE=pass run_auto "$d11" demo >"$tmp/out
 fi
 grep -q "symlink_pwn" "$d11/AGENTS.md" && fail "write_last_log followed symlink to MAIN/AGENTS.md"
 
+d12="$tmp/flock"
+setup_repo "$d12" demo yes 50000 1
+mkdir -p "$d12/.reins/runtime/demo"
+python3 - "$d12" <<'PY' || fail "run-job ignored active run.lock"
+import fcntl, os, pathlib, subprocess, sys
+repo = pathlib.Path(sys.argv[1])
+lp = repo / ".reins/runtime/demo/run.lock"
+fd = os.open(str(lp), os.O_CREAT | os.O_RDWR, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+try:
+    r = subprocess.run([str(repo / ".agents/skills/autopilot/run-job"), "--repo", str(repo), "demo"], capture_output=True, text=True)
+    assert r.returncode != 0 and "already running" in r.stderr, (r.returncode, r.stdout, r.stderr)
+finally:
+    os.close(fd)
+PY
+
 echo "autopilot-job ok"
 exit 0

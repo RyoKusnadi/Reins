@@ -75,6 +75,8 @@ def req(method, path, body=None, headers=None):
     c.close()
     return r.status, d
 
+st, home_html = req("GET", "/")
+assert st == 200 and "hnonce14" not in home_html.decode(), "nonce leaked in GET /"
 st, _ = req("POST", "/api/voice", {"transcript": "Add job voice1 risk low areas web/"})
 assert st == 403, st
 ah = {"X-Reins-Nonce": "hnonce14"}
@@ -82,6 +84,7 @@ st, _ = req("POST", "/api/voice", {"transcript": "Add job voice1 risk low areas 
 assert st == 200, st
 st, _ = req("POST", "/api/plans/j1/approve", {}, headers=ah)
 assert st == 200, st
+assert (repo / ".reins/locks/j1.json").is_file(), "plan approval did not write lock"
 st, rdata = req("GET", "/api/brief/video", headers={"Range": "bytes=1-4"})
 assert st == 206 and rdata == b"\xffMP4", (st, rdata)
 st, udata = req("GET", "/api/usage")
