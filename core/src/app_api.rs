@@ -3,10 +3,11 @@ use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::board::{
     add_job, atomic_write, init_board, load_board, load_speeds, now_epoch, promote_jobs,
@@ -19,6 +20,22 @@ use crate::runner::dispatch;
 const MAX_HEADER_BYTES: usize = 32 * 1024;
 const MAX_BODY_BYTES: usize = 262_144;
 const MAX_CONCURRENT_CONNS: usize = 32;
+const STREAM_CHUNK_BYTES: usize = 65_536;
+const USAGE_GAUGE_TIMEOUT_SECS: u64 = 25;
+
+static DISPATCH_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
+struct DispatchGuard;
+
+impl Drop for DispatchGuard {
+    fn drop(&mut self) {
+        DISPATCH_ACTIVE.store(false, Ordering::SeqCst);
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct AppConfig {
@@ -432,7 +449,7 @@ fn find_header_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|w| w == b"\r\n\r\n")
 }
 
-fn read_http_request(stream: &mut TcpStream) -> Result<ParsedRequest, ReadError> {
+fn read_http_request<R: Read>(stream: &mut R) -> Result<ParsedRequest, ReadError> {
     let mut buf = Vec::with_capacity(2048);
     let mut chunk = [0u8; 2048];
     let header_end = loop {
@@ -663,7 +680,7 @@ fn handle_transition_job(
             | "checking"
             | "review"
             | "verified"
-            | "queued"
+            | "merge_queue"
             | "done"
             | "parked"
     ) {
@@ -698,6 +715,12 @@ fn handle_promote_jobs(repo: &Path) -> (u16, String, String, Vec<u8>) {
 }
 
 fn handle_dispatch_jobs(repo: &Path, body: &[u8]) -> (u16, String, String, Vec<u8>) {
+    if DISPATCH_ACTIVE
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return json_error(409, "Conflict", "dispatch already running");
+    }
     let mut workers = 1usize;
     let mut tool: Option<String> = None;
     if !body.is_empty() {
@@ -712,6 +735,7 @@ fn handle_dispatch_jobs(repo: &Path, body: &[u8]) -> (u16, String, String, Vec<u
     }
     let repo_clone = repo.to_path_buf();
     thread::spawn(move || {
+        let _guard = DispatchGuard;
         let _ = dispatch(&repo_clone, workers, tool.as_deref());
     });
     let mut root = BTreeMap::new();
@@ -722,40 +746,60 @@ fn handle_dispatch_jobs(repo: &Path, body: &[u8]) -> (u16, String, String, Vec<u
 }
 
 fn pid_is_alive(pid: i64) -> bool {
-    if pid <= 1 {
+    if pid <= 1 || pid > i32::MAX as i64 {
         return false;
     }
-    Command::new("/bin/ps")
-        .args(["-p", &pid.to_string(), "-o", "pid="])
-        .output()
-        .map(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty())
-        .unwrap_or(false)
+    let rc = unsafe { kill(pid as i32, 0) };
+    if rc == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(1)
 }
 
-fn handle_get_health(repo: &Path) -> (u16, String, String, Vec<u8>) {
+fn collect_read_only_health(repo: &Path) -> Value {
     let board = load_board(repo).unwrap_or_default();
     let now = now_epoch();
     let mut active_jobs = Vec::new();
     let mut stale_jobs = Vec::new();
-    for j in board.jobs.iter().filter(|j| j.is_active()) {
+    for j in board.jobs.iter().filter(|j| {
+        matches!(
+            j.status.as_str(),
+            "claimed" | "building" | "checking" | "review"
+        )
+    }) {
         let hb_path = repo
             .join(".reins")
             .join("runtime")
             .join(&j.id)
-            .join("heartbeat.txt");
-        let pid_path = repo
-            .join(".reins")
-            .join("runtime")
-            .join(&j.id)
-            .join("worker.pid");
-        let hb_epoch = fs::read_to_string(&hb_path)
+            .join("heartbeat.json");
+        let hb_val = fs::read_to_string(&hb_path)
             .ok()
-            .and_then(|s| parse_iso_utc_epoch(s.lines().next().unwrap_or("")));
-        let pid = fs::read_to_string(&pid_path)
-            .ok()
-            .and_then(|s| s.lines().next().and_then(|l| l.trim().parse::<i64>().ok()));
-        let alive = pid.map(pid_is_alive).unwrap_or(false);
-        let stale = !alive || hb_epoch.map(|t| now.saturating_sub(t) > 600).unwrap_or(true);
+            .and_then(|t| json::parse(&t).ok());
+        let (pid, stage, hb_epoch) = match &hb_val {
+            Some(v) => (
+                v.get("pid").and_then(|x| x.as_i64()).unwrap_or(0),
+                v.get("stage")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                v.get("updated_at")
+                    .and_then(|x| x.as_str())
+                    .and_then(parse_iso_utc_epoch)
+                    .unwrap_or(0),
+            ),
+            None => (0, String::new(), j.updated_at),
+        };
+        if matches!(stage.as_str(), "verified" | "stopped") {
+            continue;
+        }
+        let (alive, stale) = if hb_val.is_some() {
+            let pid_alive = pid_is_alive(pid);
+            let fresh = hb_epoch > 0 && now.saturating_sub(hb_epoch) <= 600;
+            (pid_alive, !(pid_alive && fresh))
+        } else {
+            let fresh = now.saturating_sub(j.updated_at) <= 600;
+            (fresh, !fresh)
+        };
         let mut entry = BTreeMap::new();
         entry.insert("id".to_string(), Value::Str(j.id.clone()));
         entry.insert("status".to_string(), Value::Str(j.status.clone()));
@@ -763,6 +807,7 @@ fn handle_get_health(repo: &Path) -> (u16, String, String, Vec<u8>) {
             "owner".to_string(),
             j.owner.clone().map(Value::Str).unwrap_or(Value::Null),
         );
+        entry.insert("stage".to_string(), Value::Str(stage));
         entry.insert("alive".to_string(), Value::Bool(alive));
         entry.insert("stale".to_string(), Value::Bool(stale));
         if stale {
@@ -777,7 +822,11 @@ fn handle_get_health(repo: &Path) -> (u16, String, String, Vec<u8>) {
     root.insert("active_jobs".to_string(), Value::Array(active_jobs));
     root.insert("stale_jobs".to_string(), Value::Array(stale_jobs));
     root.insert("states".to_string(), Value::Array(states));
-    json_ok(200, "OK", Value::Object(root))
+    Value::Object(root)
+}
+
+fn handle_get_health(repo: &Path) -> (u16, String, String, Vec<u8>) {
+    json_ok(200, "OK", collect_read_only_health(repo))
 }
 
 fn handle_post_health(repo: &Path, body: &[u8]) -> (u16, String, String, Vec<u8>) {
@@ -821,14 +870,26 @@ fn extract_section(md: &str, heading: &str) -> String {
     out.join(" ")
 }
 
-fn resolve_plan_svg_path(repo: &Path, id: &str) -> Result<Option<PathBuf>, String> {
-    let plan_dir = repo.join("plans").join(id);
+fn resolve_plan_dir(repo: &Path, id: &str) -> Result<PathBuf, String> {
+    validate_job_id(id)?;
+    let plans_root = repo.join("plans");
+    let canon_plans =
+        fs::canonicalize(&plans_root).map_err(|_| "unknown plan".to_string())?;
+    let plan_dir = plans_root.join(id);
     if !plan_dir.is_dir() {
         return Err("unknown plan".to_string());
     }
-    let canon_dir = fs::canonicalize(&plan_dir).map_err(|e| format!("bad plan dir: {e}"))?;
+    let canon_dir = fs::canonicalize(&plan_dir).map_err(|_| "unknown plan".to_string())?;
+    if !canon_dir.starts_with(&canon_plans) {
+        return Err("plan dir escapes plans/".to_string());
+    }
+    Ok(canon_dir)
+}
+
+fn resolve_plan_svg_path(repo: &Path, id: &str) -> Result<Option<PathBuf>, String> {
+    let canon_dir = resolve_plan_dir(repo, id)?;
     for rel in [Path::new("tla-out").join("picture.svg"), PathBuf::from("picture.svg")] {
-        let candidate = plan_dir.join(rel);
+        let candidate = canon_dir.join(rel);
         if candidate.is_file() {
             let canon_file = fs::canonicalize(&candidate).map_err(|e| format!("bad svg: {e}"))?;
             if !canon_file.starts_with(&canon_dir) {
@@ -872,9 +933,8 @@ pub fn record_plan_decision(
     decision: &str,
     note: &str,
 ) -> Result<Value, String> {
-    validate_job_id(id)?;
-    let plan_dir = repo.join("plans").join(id);
-    if !plan_dir.join("plan.md").is_file() {
+    let canon_dir = resolve_plan_dir(repo, id)?;
+    if !canon_dir.join("plan.md").is_file() {
         return Err(format!("plan '{id}' not found"));
     }
     let mut map = BTreeMap::new();
@@ -883,46 +943,61 @@ pub fn record_plan_decision(
     map.insert("note".to_string(), Value::Str(note.to_string()));
     map.insert("updated_at".to_string(), Value::Int(now_epoch() as i64));
     let obj = Value::Object(map);
-    atomic_write(&plan_dir.join("decision.json"), obj.to_pretty_string().as_bytes())?;
+    atomic_write(&canon_dir.join("decision.json"), obj.to_pretty_string().as_bytes())?;
     Ok(obj)
 }
 
 fn handle_get_plans(repo: &Path) -> (u16, String, String, Vec<u8>) {
     let mut items = Vec::new();
     let plans_dir = repo.join("plans");
-    if let Ok(entries) = fs::read_dir(&plans_dir) {
-        let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
-        dirs.sort();
-        for dir in dirs {
-            let plan_file = dir.join("plan.md");
-            if !plan_file.is_file() {
-                continue;
+    if let Ok(canon_plans) = fs::canonicalize(&plans_dir) {
+        if let Ok(entries) = fs::read_dir(&canon_plans) {
+            let mut dirs: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .collect();
+            dirs.sort();
+            for dir in dirs {
+                let Some(id) = dir.file_name().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                if validate_job_id(id).is_err() {
+                    continue;
+                }
+                let Ok(canon_dir) = fs::canonicalize(&dir) else {
+                    continue;
+                };
+                if !canon_dir.starts_with(&canon_plans) {
+                    continue;
+                }
+                let plan_file = canon_dir.join("plan.md");
+                if !plan_file.is_file() {
+                    continue;
+                }
+                let md = fs::read_to_string(&plan_file).unwrap_or_default();
+                let title = md
+                    .lines()
+                    .find(|l| l.starts_with("# "))
+                    .map(|l| l.trim_start_matches("# ").trim().to_string())
+                    .unwrap_or_else(|| id.to_string());
+                let ask = extract_section(&md, "Ask");
+                let risk = extract_section(&md, "Risk");
+                let areas = extract_section(&md, "Areas it touches");
+                let has_svg = resolve_plan_svg_path(repo, id).ok().flatten().is_some();
+                let (decision, note, updated_at) = read_plan_decision(&canon_dir);
+                let mut m = BTreeMap::new();
+                m.insert("id".to_string(), Value::Str(id.to_string()));
+                m.insert("title".to_string(), Value::Str(title));
+                m.insert("ask".to_string(), Value::Str(ask));
+                m.insert("risk".to_string(), Value::Str(risk));
+                m.insert("areas".to_string(), Value::Str(areas));
+                m.insert("has_svg".to_string(), Value::Bool(has_svg));
+                m.insert("decision".to_string(), Value::Str(decision));
+                m.insert("note".to_string(), Value::Str(note));
+                m.insert("updated_at".to_string(), Value::Int(updated_at as i64));
+                items.push(Value::Object(m));
             }
-            let Some(id) = dir.file_name().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            let md = fs::read_to_string(&plan_file).unwrap_or_default();
-            let title = md
-                .lines()
-                .find(|l| l.starts_with("# "))
-                .map(|l| l.trim_start_matches("# ").trim().to_string())
-                .unwrap_or_else(|| id.to_string());
-            let ask = extract_section(&md, "Ask");
-            let risk = extract_section(&md, "Risk");
-            let areas = extract_section(&md, "Areas it touches");
-            let has_svg = resolve_plan_svg_path(repo, id).ok().flatten().is_some();
-            let (decision, note, updated_at) = read_plan_decision(&dir);
-            let mut m = BTreeMap::new();
-            m.insert("id".to_string(), Value::Str(id.to_string()));
-            m.insert("title".to_string(), Value::Str(title));
-            m.insert("ask".to_string(), Value::Str(ask));
-            m.insert("risk".to_string(), Value::Str(risk));
-            m.insert("areas".to_string(), Value::Str(areas));
-            m.insert("has_svg".to_string(), Value::Bool(has_svg));
-            m.insert("decision".to_string(), Value::Str(decision));
-            m.insert("note".to_string(), Value::Str(note));
-            m.insert("updated_at".to_string(), Value::Int(updated_at as i64));
-            items.push(Value::Object(m));
         }
     }
     let mut root = BTreeMap::new();
@@ -942,6 +1017,7 @@ fn handle_get_plan_svg(repo: &Path, raw_id: &str) -> (u16, String, String, Vec<u
             Err(e) => json_error(500, "Internal Server Error", &format!("read svg: {e}")),
         },
         Ok(None) => json_error(404, "Not Found", "plan svg not found"),
+        Err(e) if e.contains("escapes") => json_error(403, "Forbidden", &e),
         Err(e) => json_error(404, "Not Found", &e),
     }
 }
@@ -1046,6 +1122,39 @@ fn resolve_brief_video_path(repo: &Path, query: Option<&str>) -> Result<Option<P
     Ok(Some(canon_file))
 }
 
+fn stream_file_slice(
+    stream: &mut TcpStream,
+    file: &mut File,
+    status: u16,
+    reason: &str,
+    headers: &[(&str, String)],
+    start: u64,
+    len: u64,
+) {
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        let (st, rs, ct, body) = json_error(500, "Internal Server Error", "seek brief video");
+        write_http_response(stream, st, &rs, &ct, &[], &body, None);
+        return;
+    }
+    write_http_response(stream, status, reason, "video/mp4", headers, &[], Some(len));
+    let mut buf = [0u8; STREAM_CHUNK_BYTES];
+    let mut remaining = len;
+    while remaining > 0 {
+        let want = (remaining as usize).min(buf.len());
+        let Ok(n) = file.read(&mut buf[..want]) else {
+            break;
+        };
+        if n == 0 {
+            break;
+        }
+        if stream.write_all(&buf[..n]).is_err() {
+            break;
+        }
+        remaining -= n as u64;
+    }
+    let _ = stream.flush();
+}
+
 fn handle_brief_video(
     stream: &mut TcpStream,
     repo: &Path,
@@ -1094,33 +1203,19 @@ fn handle_brief_video(
 
     match parse_byte_range(range_header, total) {
         RangeOutcome::Full => {
-            let mut bytes = Vec::with_capacity(total as usize);
-            if file.read_to_end(&mut bytes).is_err() {
-                let (st, rs, ct, body) =
-                    json_error(500, "Internal Server Error", "read brief video");
-                write_http_response(stream, st, &rs, &ct, &[], &body, None);
-                return;
-            }
-            write_http_response(stream, 200, "OK", "video/mp4", &[accept_ranges], &bytes, None);
+            stream_file_slice(stream, &mut file, 200, "OK", &[accept_ranges], 0, total);
         }
         RangeOutcome::Slice { start, end } => {
-            let len = (end - start + 1) as usize;
-            let mut bytes = vec![0u8; len];
-            if file.seek(SeekFrom::Start(start)).is_err() || file.read_exact(&mut bytes).is_err() {
-                let (st, rs, ct, body) =
-                    json_error(500, "Internal Server Error", "read video range");
-                write_http_response(stream, st, &rs, &ct, &[], &body, None);
-                return;
-            }
+            let len = end - start + 1;
             let content_range = ("Content-Range", format!("bytes {start}-{end}/{total}"));
-            write_http_response(
+            stream_file_slice(
                 stream,
+                &mut file,
                 206,
                 "Partial Content",
-                "video/mp4",
                 &[accept_ranges, content_range],
-                &bytes,
-                None,
+                start,
+                len,
             );
         }
         RangeOutcome::Unsatisfiable => {
@@ -1134,6 +1229,39 @@ fn handle_brief_video(
                 &[],
                 Some(0),
             );
+        }
+    }
+}
+
+fn run_command_with_timeout(cmd: &mut Command, timeout_secs: u64) -> Result<String, String> {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("spawn usage-gauge: {e}"))?;
+    let mut out_pipe = child.stdout.take().ok_or("missing stdout pipe")?;
+    let reader = thread::spawn(move || {
+        let mut s = String::new();
+        let _ = out_pipe.read_to_string(&mut s);
+        s
+    });
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                return reader.join().map_err(|_| "stdout reader panicked".to_string());
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = reader.join();
+                    return Err("usage-gauge timed out".to_string());
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = reader.join();
+                return Err(format!("wait usage-gauge: {e}"));
+            }
         }
     }
 }
@@ -1153,10 +1281,10 @@ fn handle_get_usage(config: &AppConfig) -> (u16, String, String, Vec<u8>) {
     if let Some(ref qf) = config.quota_file {
         cmd.arg("--quota-file").arg(qf);
     }
-    let Ok(out) = cmd.output() else {
-        return json_error(500, "Internal Server Error", "failed executing usage-gauge");
+    let stdout = match run_command_with_timeout(&mut cmd, USAGE_GAUGE_TIMEOUT_SECS) {
+        Ok(s) => s,
+        Err(e) => return json_error(504, "Gateway Timeout", &e),
     };
-    let stdout = String::from_utf8_lossy(&out.stdout);
     let parsed = match json::parse(&stdout) {
         Ok(v) => v,
         Err(e) => {
@@ -1511,5 +1639,76 @@ mod tests {
         assert_eq!(parse_byte_range(Some("bytes=0-1"), 0), RangeOutcome::Unsatisfiable);
         let cost = estimate_cost_usd(1_000, 250, 500, 2_000);
         assert!((cost - 0.009225).abs() < 1e-9);
+    }
+
+    #[test]
+    fn http_framing_rejects_oversize_and_chunked() {
+        let mut ok_cur = std::io::Cursor::new(
+            b"POST /api/jobs HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Length: 2\r\n\r\n{}".to_vec(),
+        );
+        let parsed = read_http_request(&mut ok_cur).ok().expect("valid request");
+        assert_eq!(parsed.method, "POST");
+        assert_eq!(parsed.body, b"{}");
+
+        let mut big_cur = std::io::Cursor::new(
+            b"POST /api/jobs HTTP/1.1\r\nContent-Length: 9999999\r\n\r\n".to_vec(),
+        );
+        assert!(matches!(
+            read_http_request(&mut big_cur),
+            Err(ReadError::PayloadTooLarge)
+        ));
+
+        let mut chunked_cur = std::io::Cursor::new(
+            b"POST /api/jobs HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n".to_vec(),
+        );
+        assert!(matches!(
+            read_http_request(&mut chunked_cur),
+            Err(ReadError::NotImplemented(_))
+        ));
+    }
+
+    #[test]
+    fn symlink_escape_and_heartbeat_json_health() {
+        let base = std::env::temp_dir().join(format!("reins_api_unit_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let repo = base.join("repo");
+        let outside = base.join("outside");
+        fs::create_dir_all(repo.join("plans").join("ok").join("tla-out")).expect("mkdir ok");
+        fs::create_dir_all(&outside).expect("mkdir outside");
+        fs::write(repo.join("plans/ok/tla-out/picture.svg"), "<svg/>").expect("write ok svg");
+        fs::write(outside.join("picture.svg"), "<svg>OUT</svg>").expect("write outside svg");
+        std::os::unix::fs::symlink(&outside, repo.join("plans/escape")).expect("symlink plan");
+
+        assert!(resolve_plan_svg_path(&repo, "ok").expect("ok plan").is_some());
+        let esc = resolve_plan_svg_path(&repo, "escape");
+        assert!(esc.is_err(), "expected symlink escape rejection: {esc:?}");
+
+        fs::create_dir_all(repo.join("memory/briefs")).expect("mkdir briefs");
+        fs::write(outside.join("2026-12-08.mp4"), b"OUT").expect("write outside mp4");
+        std::os::unix::fs::symlink(
+            outside.join("2026-12-08.mp4"),
+            repo.join("memory/briefs/2026-12-08.mp4"),
+        )
+        .expect("symlink mp4");
+        assert!(resolve_brief_video_path(&repo, Some("2026-12-08")).is_err());
+
+        init_board(&repo).expect("init board");
+        add_job(&repo, "j1", Some("low"), vec!["src/".to_string()], vec![], false, false)
+            .expect("add j1");
+        transition_job(&repo, "j1", "building", None, None).expect("build j1");
+        let hb_dir = repo.join(".reins/runtime/j1");
+        fs::create_dir_all(&hb_dir).expect("mkdir hb");
+        let hb_json = format!(
+            "{{\"job\":\"j1\",\"pid\":{},\"stage\":\"building\",\"updated_at\":\"2099-01-01T00:00:00Z\"}}",
+            std::process::id()
+        );
+        fs::write(hb_dir.join("heartbeat.json"), hb_json).expect("write hb");
+        let health = collect_read_only_health(&repo);
+        assert_eq!(health.get("ok").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(
+            health.get("stale_jobs").and_then(|v| v.as_array()).map(|a| a.len()),
+            Some(0)
+        );
+        let _ = fs::remove_dir_all(&base);
     }
 }

@@ -116,5 +116,7 @@ cat > "$app_bundle/Contents/Info.plist" <<'PLIST'
 PLIST
 
 mkdir -p "$runtime_app/swift-cache"
-swiftc -module-cache-path "$runtime_app/swift-cache" -framework AppKit -framework WebKit "$root/app/ReinsWindow.swift" -o "$app_bundle/Contents/MacOS/ReinsWindow"
+if [ ! -x "$app_bundle/Contents/MacOS/ReinsWindow" ] || [ "$root/app/ReinsWindow.swift" -nt "$app_bundle/Contents/MacOS/ReinsWindow" ]; then
+  swiftc -module-cache-path "$runtime_app/swift-cache" -framework AppKit -framework WebKit "$root/app/ReinsWindow.swift" -o "$app_bundle/Contents/MacOS/ReinsWindow"
+fi
 "$app_bundle/Contents/MacOS/ReinsWindow" --url "$url"

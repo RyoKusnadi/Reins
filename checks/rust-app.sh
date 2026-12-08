@@ -160,7 +160,7 @@ start_server "$tmp/port1"
 port=$(cat "$tmp/port1")
 
 python3 - "$port" "$repo" <<'PY'
-import hashlib, http.client, json, pathlib, socket, sys
+import datetime, hashlib, http.client, json, os, pathlib, socket, sys
 
 port = int(sys.argv[1])
 repo = pathlib.Path(sys.argv[2])
@@ -215,6 +215,17 @@ assert " 501 " in raw_resp or " 400 " in raw_resp, f"expected 501/400 chunked, g
 st, _, _ = req("GET", "/api/plans/..%2f..%2fAGENTS.md/svg")
 assert st in (400, 403, 404), f"traversal returned {st}"
 
+outside_dir = repo.parent / "outside_escape"
+outside_dir.mkdir(exist_ok=True)
+(outside_dir / "picture.svg").write_text("<svg>OUT</svg>\n")
+escape_link = repo / "plans/escape"
+if escape_link.exists() or escape_link.is_symlink():
+    escape_link.unlink()
+escape_link.symlink_to(outside_dir)
+st, _, _ = req("GET", "/api/plans/escape/svg")
+assert st in (403, 404), f"symlinked plan dir escape returned {st}"
+escape_link.unlink()
+
 ah = {"X-Reins-Nonce": nonce}
 st, _, body = req("POST", "/api/jobs", {"id": "t1", "risk": "low", "areas": ["web/"], "depends_on": ["t0"]}, headers=ah)
 assert st == 200, (st, body)
@@ -247,10 +258,20 @@ st, _, _ = req("POST", "/api/plans/p2/request-change", {"note": "Tighten checks"
 assert st == 200
 assert hashlib.sha256((repo / "plans/p1/plan.md").read_bytes()).hexdigest() == plan_before
 
+st, _, _ = req("POST", "/api/jobs/t1/transition", {"status": "building"}, headers=ah)
+assert st == 200
+hb_dir = repo / ".reins/runtime/t1"
+hb_dir.mkdir(parents=True, exist_ok=True)
+(hb_dir / "heartbeat.json").write_text(json.dumps({
+    "job": "t1", "pid": os.getpid(), "stage": "building",
+    "updated_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+}))
 st, _, health_raw = req("GET", "/api/health")
 assert st == 200
 health_obj = json.loads(health_raw)
-assert "ok" in health_obj
+assert health_obj["ok"] is True and health_obj["stale_jobs"] == [], health_obj
+st, _, _ = req("POST", "/api/jobs/t1/transition", {"status": "ready"}, headers=ah)
+assert st == 200
 
 st, _, brief_raw = req("GET", "/api/brief")
 assert st == 200
