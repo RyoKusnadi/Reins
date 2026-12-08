@@ -13,8 +13,8 @@ board_bin="$root/core/target/debug/reins-board"
 [ -x "$board_bin" ] || { echo "missing reins-board binary"; exit 1; }
 tmp=$(mktemp -d) || exit 1
 tmp=$(cd "$tmp" && pwd -P)
-mkdir -p "$tmp/swift-cache"
-swiftc -module-cache-path "$tmp/swift-cache" -typecheck -framework AppKit -framework WebKit "$root/app/ReinsWindow.swift" >/dev/null 2>&1 || { echo "swiftc typecheck failed"; exit 1; }
+mkdir -p "$root/core/target/swift-cache"
+swiftc -module-cache-path "$root/core/target/swift-cache" -typecheck -framework AppKit -framework WebKit "$root/app/ReinsWindow.swift" >/dev/null 2>&1 || { echo "swiftc typecheck failed"; exit 1; }
 server_pid=""
 cleanup() {
   if [ -n "${server_pid:-}" ]; then

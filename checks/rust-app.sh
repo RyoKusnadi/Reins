@@ -30,9 +30,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
-mkdir -p "$tmp/swift-cache"
-swiftc -module-cache-path "$tmp/swift-cache" -typecheck -framework AppKit -framework WebKit app/ReinsWindow.swift >/dev/null || fail "swiftc -typecheck app/ReinsWindow.swift failed"
-swiftc -module-cache-path "$tmp/swift-cache" -framework AppKit -framework WebKit app/ReinsWindow.swift -o "$tmp/ReinsWindow" >/dev/null || fail "swiftc build app/ReinsWindow.swift failed"
+mkdir -p core/target/swift-cache
+swiftc -module-cache-path core/target/swift-cache -typecheck -framework AppKit -framework WebKit app/ReinsWindow.swift >/dev/null || fail "swiftc -typecheck app/ReinsWindow.swift failed"
+swiftc -module-cache-path core/target/swift-cache -framework AppKit -framework WebKit app/ReinsWindow.swift -o "$tmp/ReinsWindow" >/dev/null || fail "swiftc build app/ReinsWindow.swift failed"
 app/launch --help >/dev/null || fail "app/launch --help failed"
 
 repo="$tmp/repo"
@@ -272,6 +272,17 @@ health_obj = json.loads(health_raw)
 assert health_obj["ok"] is True and health_obj["stale_jobs"] == [], health_obj
 st, _, _ = req("POST", "/api/jobs/t1/transition", {"status": "ready"}, headers=ah)
 assert st == 200
+
+(outside_dir / "secret.md").write_text("SECRET_LEAK\n")
+latest_md = repo / "memory/briefs/latest.md"
+saved_latest = latest_md.read_text()
+latest_md.unlink()
+latest_md.symlink_to(outside_dir / "secret.md")
+st, _, brief_sec_raw = req("GET", "/api/brief")
+assert st == 200
+assert "SECRET_LEAK" not in json.loads(brief_sec_raw).get("markdown", ""), brief_sec_raw
+latest_md.unlink()
+latest_md.write_text(saved_latest)
 
 st, _, brief_raw = req("GET", "/api/brief")
 assert st == 200

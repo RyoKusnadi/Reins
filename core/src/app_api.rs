@@ -573,10 +573,25 @@ fn query_param<'a>(query: Option<&'a str>, key: &str) -> Option<&'a str> {
     None
 }
 
+fn canonical_child_file(canon_root: &Path, path: &Path) -> Option<PathBuf> {
+    if !path.is_file() {
+        return None;
+    }
+    let canon = fs::canonicalize(path).ok()?;
+    if canon.starts_with(canon_root) {
+        Some(canon)
+    } else {
+        None
+    }
+}
+
 fn read_state_files(repo: &Path) -> BTreeMap<String, Value> {
     let mut states = BTreeMap::new();
     let state_dir = repo.join(".reins").join("state");
-    let Ok(entries) = fs::read_dir(&state_dir) else {
+    let Ok(canon_state) = fs::canonicalize(&state_dir) else {
+        return states;
+    };
+    let Ok(entries) = fs::read_dir(&canon_state) else {
         return states;
     };
     let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
@@ -585,10 +600,13 @@ fn read_state_files(repo: &Path) -> BTreeMap<String, Value> {
         if p.extension().and_then(|s| s.to_str()) != Some("json") {
             continue;
         }
+        let Some(safe) = canonical_child_file(&canon_state, &p) else {
+            continue;
+        };
         let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else {
             continue;
         };
-        let Ok(text) = fs::read_to_string(&p) else {
+        let Ok(text) = fs::read_to_string(&safe) else {
             continue;
         };
         if let Ok(val) = json::parse(&text) {
@@ -902,7 +920,9 @@ fn resolve_plan_svg_path(repo: &Path, id: &str) -> Result<Option<PathBuf>, Strin
 }
 
 fn read_plan_decision(plan_dir: &Path) -> (String, String, u64) {
-    let p = plan_dir.join("decision.json");
+    let Some(p) = canonical_child_file(plan_dir, &plan_dir.join("decision.json")) else {
+        return ("pending".to_string(), String::new(), 0);
+    };
     let Ok(text) = fs::read_to_string(&p) else {
         return ("pending".to_string(), String::new(), 0);
     };
@@ -934,8 +954,12 @@ pub fn record_plan_decision(
     note: &str,
 ) -> Result<Value, String> {
     let canon_dir = resolve_plan_dir(repo, id)?;
-    if !canon_dir.join("plan.md").is_file() {
+    if canonical_child_file(&canon_dir, &canon_dir.join("plan.md")).is_none() {
         return Err(format!("plan '{id}' not found"));
+    }
+    let dec_path = canon_dir.join("decision.json");
+    if dec_path.exists() && canonical_child_file(&canon_dir, &dec_path).is_none() {
+        return Err("decision.json escapes plan dir".to_string());
     }
     let mut map = BTreeMap::new();
     map.insert("plan".to_string(), Value::Str(id.to_string()));
@@ -943,7 +967,7 @@ pub fn record_plan_decision(
     map.insert("note".to_string(), Value::Str(note.to_string()));
     map.insert("updated_at".to_string(), Value::Int(now_epoch() as i64));
     let obj = Value::Object(map);
-    atomic_write(&canon_dir.join("decision.json"), obj.to_pretty_string().as_bytes())?;
+    atomic_write(&dec_path, obj.to_pretty_string().as_bytes())?;
     Ok(obj)
 }
 
@@ -971,10 +995,10 @@ fn handle_get_plans(repo: &Path) -> (u16, String, String, Vec<u8>) {
                 if !canon_dir.starts_with(&canon_plans) {
                     continue;
                 }
-                let plan_file = canon_dir.join("plan.md");
-                if !plan_file.is_file() {
+                let Some(plan_file) = canonical_child_file(&canon_dir, &canon_dir.join("plan.md"))
+                else {
                     continue;
-                }
+                };
                 let md = fs::read_to_string(&plan_file).unwrap_or_default();
                 let title = md
                     .lines()
@@ -1053,36 +1077,46 @@ fn handle_plan_decision(
     }
 }
 
-fn find_newest_file_with_ext(dir: &Path, ext: &str, skip_name: Option<&str>) -> Option<PathBuf> {
-    let entries = fs::read_dir(dir).ok()?;
+fn find_newest_file_with_ext(
+    canon_dir: &Path,
+    ext: &str,
+    skip_name: Option<&str>,
+) -> Option<PathBuf> {
+    let entries = fs::read_dir(canon_dir).ok()?;
     let mut candidates: Vec<PathBuf> = entries
         .flatten()
         .map(|e| e.path())
         .filter(|p| {
-            p.is_file()
-                && p.extension().and_then(|s| s.to_str()) == Some(ext)
+            p.extension().and_then(|s| s.to_str()) == Some(ext)
                 && skip_name
                     .map(|sk| p.file_name().and_then(|s| s.to_str()) != Some(sk))
                     .unwrap_or(true)
         })
+        .filter_map(|p| canonical_child_file(canon_dir, &p))
         .collect();
     candidates.sort();
     candidates.pop()
 }
 
-fn handle_get_brief(repo: &Path) -> (u16, String, String, Vec<u8>) {
-    let briefs_dir = repo.join("memory").join("briefs");
-    let latest_md = briefs_dir.join("latest.md");
-    let md_path = if latest_md.is_file() {
-        Some(latest_md)
-    } else {
-        find_newest_file_with_ext(&briefs_dir, "md", Some("latest.md"))
-    };
-    let markdown = md_path
-        .as_ref()
+fn resolve_brief_markdown_path(repo: &Path) -> Option<PathBuf> {
+    let canon_dir = fs::canonicalize(repo.join("memory").join("briefs")).ok()?;
+    let latest_md = canon_dir.join("latest.md");
+    if let Some(safe_latest) = canonical_child_file(&canon_dir, &latest_md) {
+        return Some(safe_latest);
+    }
+    if fs::symlink_metadata(&latest_md).is_ok() {
+        return None;
+    }
+    find_newest_file_with_ext(&canon_dir, "md", Some("latest.md"))
+}
+
+fn collect_brief_payload(repo: &Path) -> Value {
+    let markdown = resolve_brief_markdown_path(repo)
         .and_then(|p| fs::read_to_string(p).ok())
         .unwrap_or_default();
-    let mp4_path = find_newest_file_with_ext(&briefs_dir, "mp4", None);
+    let mp4_path = fs::canonicalize(repo.join("memory").join("briefs"))
+        .ok()
+        .and_then(|d| find_newest_file_with_ext(&d, "mp4", None));
     let video_file = mp4_path
         .as_ref()
         .and_then(|p| p.file_name())
@@ -1094,7 +1128,11 @@ fn handle_get_brief(repo: &Path) -> (u16, String, String, Vec<u8>) {
     root.insert("markdown".to_string(), Value::Str(markdown));
     root.insert("has_video".to_string(), Value::Bool(mp4_path.is_some()));
     root.insert("video_file".to_string(), Value::Str(video_file));
-    json_ok(200, "OK", Value::Object(root))
+    Value::Object(root)
+}
+
+fn handle_get_brief(repo: &Path) -> (u16, String, String, Vec<u8>) {
+    json_ok(200, "OK", collect_brief_payload(repo))
 }
 
 fn resolve_brief_video_path(repo: &Path, query: Option<&str>) -> Result<Option<PathBuf>, String> {
@@ -1107,7 +1145,7 @@ fn resolve_brief_video_path(repo: &Path, query: Option<&str>) -> Result<Option<P
         let clean = decode_percent_segment(date)?;
         briefs_dir.join(format!("{clean}.mp4"))
     } else {
-        match find_newest_file_with_ext(&briefs_dir, "mp4", None) {
+        match find_newest_file_with_ext(&canon_dir, "mp4", None) {
             Some(p) => p,
             None => return Ok(None),
         }
@@ -1234,7 +1272,7 @@ fn handle_brief_video(
 }
 
 fn run_command_with_timeout(cmd: &mut Command, timeout_secs: u64) -> Result<String, String> {
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = cmd.spawn().map_err(|e| format!("spawn usage-gauge: {e}"))?;
     let mut out_pipe = child.stdout.take().ok_or("missing stdout pipe")?;
     let reader = thread::spawn(move || {
@@ -1690,7 +1728,18 @@ mod tests {
             repo.join("memory/briefs/2026-12-08.mp4"),
         )
         .expect("symlink mp4");
-        assert!(resolve_brief_video_path(&repo, Some("2026-12-08")).is_err());
+        assert!(resolve_brief_video_path(&repo, Some("date=2026-12-08")).is_err());
+        assert_eq!(resolve_brief_video_path(&repo, None), Ok(None));
+
+        fs::write(outside.join("secret.md"), "SECRET_LEAK\n").expect("write secret md");
+        std::os::unix::fs::symlink(
+            outside.join("secret.md"),
+            repo.join("memory/briefs/latest.md"),
+        )
+        .expect("symlink brief md");
+        let brief = collect_brief_payload(&repo);
+        let md_text = brief.get("markdown").and_then(|v| v.as_str()).unwrap_or("");
+        assert!(!md_text.contains("SECRET_LEAK"), "brief leaked symlinked secret: {md_text}");
 
         init_board(&repo).expect("init board");
         add_job(&repo, "j1", Some("low"), vec!["src/".to_string()], vec![], false, false)
