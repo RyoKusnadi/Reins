@@ -1,0 +1,1515 @@
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use crate::board::{
+    add_job, atomic_write, init_board, load_board, load_speeds, now_epoch, promote_jobs,
+    transition_job, validate_job_id,
+};
+use crate::health::{parse_iso_utc_epoch, run_health};
+use crate::json::{self, Value};
+use crate::runner::dispatch;
+
+const MAX_HEADER_BYTES: usize = 32 * 1024;
+const MAX_BODY_BYTES: usize = 262_144;
+const MAX_CONCURRENT_CONNS: usize = 32;
+
+#[derive(Clone, Debug)]
+pub struct AppConfig {
+    pub repo: PathBuf,
+    pub host: String,
+    pub port: u16,
+    pub port_file: Option<PathBuf>,
+    pub nonce: String,
+    pub quota_file: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VoiceAction {
+    AddJob {
+        id: String,
+        risk: Option<String>,
+        areas: Vec<String>,
+        depends_on: Vec<String>,
+    },
+    ReadyJob {
+        id: String,
+    },
+    ApprovePlan {
+        id: String,
+        note: String,
+    },
+    RequestChange {
+        id: String,
+        note: String,
+    },
+    PromoteJobs,
+    CheckHealth,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RangeOutcome {
+    Full,
+    Slice { start: u64, end: u64 },
+    Unsatisfiable,
+}
+
+struct ConnGuard {
+    gate: Arc<(Mutex<usize>, Condvar)>,
+}
+
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.gate;
+        if let Ok(mut active) = lock.lock() {
+            *active = active.saturating_sub(1);
+            cvar.notify_one();
+        }
+    }
+}
+
+fn acquire_conn_guard(gate: &Arc<(Mutex<usize>, Condvar)>) -> ConnGuard {
+    let (lock, cvar) = &**gate;
+    let mut active = lock.lock().expect("conn gate lock");
+    while *active >= MAX_CONCURRENT_CONNS {
+        active = cvar.wait(active).expect("conn gate wait");
+    }
+    *active += 1;
+    ConnGuard {
+        gate: Arc::clone(gate),
+    }
+}
+
+pub fn generate_nonce() -> Result<String, String> {
+    let mut file = File::open("/dev/urandom").map_err(|e| format!("open /dev/urandom: {e}"))?;
+    let mut buf = [0u8; 24];
+    file.read_exact(&mut buf)
+        .map_err(|e| format!("read /dev/urandom: {e}"))?;
+    let mut out = String::with_capacity(48);
+    for b in buf {
+        out.push_str(&format!("{b:02x}"));
+    }
+    Ok(out)
+}
+
+pub fn validate_bind_host(host: &str) -> Result<(), String> {
+    if matches!(host, "127.0.0.1" | "localhost" | "::1") {
+        Ok(())
+    } else {
+        Err(format!(
+            "refusing non-loopback host '{host}' (only 127.0.0.1, localhost, or ::1 allowed)"
+        ))
+    }
+}
+
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+pub fn validate_host(host_header: Option<&str>, port: u16) -> bool {
+    let Some(raw) = host_header else {
+        return false;
+    };
+    let trimmed = raw.trim().to_ascii_lowercase();
+    let expected_ip = format!("127.0.0.1:{port}");
+    let expected_name = format!("localhost:{port}");
+    let expected_v6 = format!("[::1]:{port}");
+    trimmed == expected_ip || trimmed == expected_name || trimmed == expected_v6
+}
+
+fn validate_origin(origin_header: Option<&str>, port: u16) -> bool {
+    let Some(raw) = origin_header else {
+        return true;
+    };
+    let trimmed = raw.trim().to_ascii_lowercase();
+    trimmed == format!("http://127.0.0.1:{port}")
+        || trimmed == format!("http://localhost:{port}")
+        || trimmed == format!("http://[::1]:{port}")
+}
+
+pub fn decode_percent_segment(raw: &str) -> Result<String, String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err("incomplete percent escape".to_string());
+            }
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3])
+                .map_err(|_| "invalid utf8 escape".to_string())?;
+            let val = u8::from_str_radix(hex, 16)
+                .map_err(|_| "invalid hex escape".to_string())?;
+            if val == 0 {
+                return Err("null byte in path".to_string());
+            }
+            out.push(val);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    let decoded = String::from_utf8(out).map_err(|_| "non-utf8 segment".to_string())?;
+    if decoded.contains('/') || decoded.contains('\\') || decoded == "." || decoded == ".." {
+        return Err("invalid path separator or traversal".to_string());
+    }
+    validate_job_id(&decoded)?;
+    Ok(decoded)
+}
+
+pub fn parse_byte_range(header: Option<&str>, total: u64) -> RangeOutcome {
+    let Some(raw) = header else {
+        return RangeOutcome::Full;
+    };
+    let trimmed = raw.trim();
+    if total == 0 {
+        return RangeOutcome::Unsatisfiable;
+    }
+    let Some(spec) = trimmed.strip_prefix("bytes=") else {
+        return RangeOutcome::Unsatisfiable;
+    };
+    if spec.contains(',') {
+        return RangeOutcome::Unsatisfiable;
+    }
+    let Some((left, right)) = spec.split_once('-') else {
+        return RangeOutcome::Unsatisfiable;
+    };
+    if left.is_empty() {
+        let Ok(suffix) = right.trim().parse::<u64>() else {
+            return RangeOutcome::Unsatisfiable;
+        };
+        if suffix == 0 {
+            return RangeOutcome::Unsatisfiable;
+        }
+        let start = total.saturating_sub(suffix);
+        return RangeOutcome::Slice {
+            start,
+            end: total - 1,
+        };
+    }
+    let Ok(start) = left.trim().parse::<u64>() else {
+        return RangeOutcome::Unsatisfiable;
+    };
+    if start >= total {
+        return RangeOutcome::Unsatisfiable;
+    }
+    let end = if right.trim().is_empty() {
+        total - 1
+    } else {
+        let Ok(parsed_end) = right.trim().parse::<u64>() else {
+            return RangeOutcome::Unsatisfiable;
+        };
+        parsed_end.min(total - 1)
+    };
+    if start > end {
+        return RangeOutcome::Unsatisfiable;
+    }
+    RangeOutcome::Slice { start, end }
+}
+
+pub fn estimate_cost_usd(
+    input_tokens: i64,
+    output_tokens: i64,
+    cache_creation_tokens: i64,
+    cache_read_tokens: i64,
+) -> f64 {
+    let raw = (input_tokens.max(0) as f64 * 3.0
+        + output_tokens.max(0) as f64 * 15.0
+        + cache_creation_tokens.max(0) as f64 * 3.75
+        + cache_read_tokens.max(0) as f64 * 0.30)
+        / 1_000_000.0;
+    (raw * 1_000_000.0).round() / 1_000_000.0
+}
+
+fn clean_voice_token(tok: &str) -> String {
+    tok.trim_end_matches(|c: char| matches!(c, '.' | '!' | '?' | ',' | ';' | ':'))
+        .to_string()
+}
+
+pub fn parse_voice_command(transcript: &str) -> Result<VoiceAction, String> {
+    let trimmed = transcript
+        .trim()
+        .trim_end_matches(|c: char| matches!(c, '.' | '!' | '?' | ',' | ';'));
+    if trimmed.is_empty() {
+        return Err("empty voice transcript".to_string());
+    }
+    let tokens: Vec<String> = trimmed
+        .split_whitespace()
+        .map(clean_voice_token)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if tokens.is_empty() {
+        return Err("empty voice transcript".to_string());
+    }
+    let lower: Vec<String> = tokens.iter().map(|s| s.to_ascii_lowercase()).collect();
+
+    if lower.len() >= 3 && (lower[0] == "add" || lower[0] == "create") && lower[1] == "job" {
+        let id = tokens[2].clone();
+        validate_job_id(&id)?;
+        let mut risk: Option<String> = None;
+        let mut areas: Vec<String> = Vec::new();
+        let mut depends_on: Vec<String> = Vec::new();
+        let mut i = 3;
+        while i < tokens.len() {
+            match lower[i].as_str() {
+                "risk" => {
+                    if i + 1 >= tokens.len() {
+                        return Err("missing value after risk".to_string());
+                    }
+                    risk = Some(lower[i + 1].clone());
+                    i += 2;
+                }
+                "area" | "areas" => {
+                    if i + 1 >= tokens.len() {
+                        return Err("missing value after areas".to_string());
+                    }
+                    for part in tokens[i + 1].split(',') {
+                        let p = part.trim();
+                        if !p.is_empty() {
+                            areas.push(p.to_string());
+                        }
+                    }
+                    i += 2;
+                }
+                "depend" | "depends" | "depends-on" => {
+                    if i + 1 >= tokens.len() {
+                        return Err("missing value after depends".to_string());
+                    }
+                    for part in tokens[i + 1].split(',') {
+                        let p = part.trim();
+                        if !p.is_empty() {
+                            depends_on.push(p.to_string());
+                        }
+                    }
+                    i += 2;
+                }
+                other => {
+                    return Err(format!("unrecognized add job keyword '{other}'"));
+                }
+            }
+        }
+        return Ok(VoiceAction::AddJob {
+            id,
+            risk,
+            areas,
+            depends_on,
+        });
+    }
+
+    if lower.len() == 3 && (lower[0] == "ready" || lower[0] == "start") && lower[1] == "job" {
+        let id = tokens[2].clone();
+        validate_job_id(&id)?;
+        return Ok(VoiceAction::ReadyJob { id });
+    }
+
+    if lower.len() >= 3 && lower[0] == "approve" && lower[1] == "plan" {
+        let id = tokens[2].clone();
+        validate_job_id(&id)?;
+        let note = if tokens.len() > 3 {
+            tokens[3..].join(" ")
+        } else {
+            "Approved via voice".to_string()
+        };
+        return Ok(VoiceAction::ApprovePlan { id, note });
+    }
+
+    if lower.len() >= 3 && lower[0] == "request" && (lower[1] == "change" || lower[1] == "changes") {
+        let (idx, id) = if lower.get(2).map(String::as_str) == Some("plan") && tokens.len() >= 4 {
+            (3, tokens[3].clone())
+        } else {
+            (2, tokens[2].clone())
+        };
+        validate_job_id(&id)?;
+        let note = if tokens.len() > idx + 1 {
+            tokens[idx + 1..].join(" ")
+        } else {
+            "Changes requested via voice".to_string()
+        };
+        return Ok(VoiceAction::RequestChange { id, note });
+    }
+
+    if lower.len() >= 2 && lower[0] == "promote" && (lower[1] == "jobs" || lower[1] == "board") {
+        return Ok(VoiceAction::PromoteJobs);
+    }
+
+    if lower.len() >= 2 && (lower[0] == "run" || lower[0] == "check") && lower[1] == "health" {
+        return Ok(VoiceAction::CheckHealth);
+    }
+
+    Err(format!("unsupported voice command: '{trimmed}'"))
+}
+
+pub fn create_job_on_board(
+    repo: &Path,
+    id: &str,
+    risk: Option<&str>,
+    areas: Vec<String>,
+    depends_on: Vec<String>,
+    manual: bool,
+    second_yes: bool,
+) -> Result<Value, String> {
+    if !repo.join(".reins").join("board").join("board.json").is_file() {
+        init_board(repo)?;
+    }
+    let job = add_job(repo, id, risk, areas, depends_on, manual, second_yes)?;
+    Ok(job.to_value())
+}
+
+fn json_error(status: u16, reason: &str, message: &str) -> (u16, String, String, Vec<u8>) {
+    let mut map = BTreeMap::new();
+    map.insert("ok".to_string(), Value::Bool(false));
+    map.insert("error".to_string(), Value::Str(message.to_string()));
+    (
+        status,
+        reason.to_string(),
+        "application/json; charset=utf-8".to_string(),
+        Value::Object(map).to_pretty_string().into_bytes(),
+    )
+}
+
+fn json_ok(status: u16, reason: &str, value: Value) -> (u16, String, String, Vec<u8>) {
+    (
+        status,
+        reason.to_string(),
+        "application/json; charset=utf-8".to_string(),
+        value.to_pretty_string().into_bytes(),
+    )
+}
+
+fn write_http_response(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    content_type: &str,
+    extra_headers: &[(&str, String)],
+    body: &[u8],
+    content_len_override: Option<u64>,
+) {
+    let len = content_len_override.unwrap_or(body.len() as u64);
+    let mut head = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {len}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n"
+    );
+    for (k, v) in extra_headers {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    head.push_str("\r\n");
+    let _ = stream.write_all(head.as_bytes());
+    if !body.is_empty() {
+        let _ = stream.write_all(body);
+    }
+    let _ = stream.flush();
+}
+
+struct ParsedRequest {
+    method: String,
+    target: String,
+    headers: BTreeMap<String, String>,
+    body: Vec<u8>,
+}
+
+enum ReadError {
+    BadRequest(String),
+    HeaderTooLarge,
+    PayloadTooLarge,
+    NotImplemented(String),
+}
+
+fn find_header_end(buf: &[u8]) -> Option<usize> {
+    buf.windows(4).position(|w| w == b"\r\n\r\n")
+}
+
+fn read_http_request(stream: &mut TcpStream) -> Result<ParsedRequest, ReadError> {
+    let mut buf = Vec::with_capacity(2048);
+    let mut chunk = [0u8; 2048];
+    let header_end = loop {
+        if let Some(pos) = find_header_end(&buf) {
+            break pos;
+        }
+        if buf.len() >= MAX_HEADER_BYTES {
+            return Err(ReadError::HeaderTooLarge);
+        }
+        let n = stream
+            .read(&mut chunk)
+            .map_err(|e| ReadError::BadRequest(format!("read request: {e}")))?;
+        if n == 0 {
+            return Err(ReadError::BadRequest("unexpected EOF reading headers".to_string()));
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if buf.len() > MAX_HEADER_BYTES && find_header_end(&buf).is_none() {
+            return Err(ReadError::HeaderTooLarge);
+        }
+    };
+
+    let head_str = std::str::from_utf8(&buf[..header_end])
+        .map_err(|_| ReadError::BadRequest("non-utf8 headers".to_string()))?;
+    let mut lines = head_str.split("\r\n");
+    let req_line = lines
+        .next()
+        .ok_or_else(|| ReadError::BadRequest("missing request line".to_string()))?;
+    let mut parts = req_line.split_whitespace();
+    let method = parts
+        .next()
+        .ok_or_else(|| ReadError::BadRequest("missing method".to_string()))?
+        .to_ascii_uppercase();
+    let target = parts
+        .next()
+        .ok_or_else(|| ReadError::BadRequest("missing target".to_string()))?
+        .to_string();
+    let version = parts
+        .next()
+        .ok_or_else(|| ReadError::BadRequest("missing version".to_string()))?;
+    if !version.starts_with("HTTP/1.") {
+        return Err(ReadError::BadRequest("unsupported http version".to_string()));
+    }
+
+    let mut headers = BTreeMap::new();
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        let Some((k, v)) = line.split_once(':') else {
+            return Err(ReadError::BadRequest("malformed header line".to_string()));
+        };
+        headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+    }
+
+    if let Some(te) = headers.get("transfer-encoding") {
+        if te.to_ascii_lowercase().contains("chunked") {
+            return Err(ReadError::NotImplemented(
+                "chunked transfer-encoding not supported".to_string(),
+            ));
+        }
+    }
+
+    let content_len = match headers.get("content-length") {
+        Some(raw) => {
+            let n = raw
+                .parse::<usize>()
+                .map_err(|_| ReadError::BadRequest("invalid content-length".to_string()))?;
+            if n > MAX_BODY_BYTES {
+                return Err(ReadError::PayloadTooLarge);
+            }
+            n
+        }
+        None => 0,
+    };
+
+    let already = buf[header_end + 4..].to_vec();
+    let mut body = Vec::with_capacity(content_len);
+    if already.len() >= content_len {
+        body.extend_from_slice(&already[..content_len]);
+    } else {
+        body.extend_from_slice(&already);
+        let mut remaining = content_len - already.len();
+        let mut tmp = vec![0u8; remaining.min(8192)];
+        while remaining > 0 {
+            let to_read = remaining.min(tmp.len());
+            let n = stream
+                .read(&mut tmp[..to_read])
+                .map_err(|e| ReadError::BadRequest(format!("read body: {e}")))?;
+            if n == 0 {
+                return Err(ReadError::BadRequest("truncated request body".to_string()));
+            }
+            body.extend_from_slice(&tmp[..n]);
+            remaining -= n;
+        }
+    }
+
+    Ok(ParsedRequest {
+        method,
+        target,
+        headers,
+        body,
+    })
+}
+
+fn split_target(target: &str) -> (&str, Option<&str>) {
+    match target.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (target, None),
+    }
+}
+
+fn query_param<'a>(query: Option<&'a str>, key: &str) -> Option<&'a str> {
+    let q = query?;
+    for pair in q.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == key {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+fn read_state_files(repo: &Path) -> BTreeMap<String, Value> {
+    let mut states = BTreeMap::new();
+    let state_dir = repo.join(".reins").join("state");
+    let Ok(entries) = fs::read_dir(&state_dir) else {
+        return states;
+    };
+    let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    files.sort();
+    for p in files {
+        if p.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let Ok(text) = fs::read_to_string(&p) else {
+            continue;
+        };
+        if let Ok(val) = json::parse(&text) {
+            states.insert(stem.to_string(), val);
+        }
+    }
+    states
+}
+
+fn handle_get_jobs(repo: &Path) -> (u16, String, String, Vec<u8>) {
+    let jobs = match load_board(repo) {
+        Ok(b) => b.jobs.into_iter().map(|j| j.to_value()).collect(),
+        Err(_) => Vec::new(),
+    };
+    let speeds = load_speeds(repo).unwrap_or_default().to_value();
+    let states = read_state_files(repo);
+    let mut root = BTreeMap::new();
+    root.insert("ok".to_string(), Value::Bool(true));
+    root.insert("jobs".to_string(), Value::Array(jobs));
+    root.insert("speeds".to_string(), speeds);
+    root.insert("states".to_string(), Value::Object(states));
+    json_ok(200, "OK", Value::Object(root))
+}
+
+fn parse_string_list(obj: &Value, key: &str) -> Vec<String> {
+    obj.get(key)
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn handle_post_jobs(repo: &Path, body: &[u8]) -> (u16, String, String, Vec<u8>) {
+    let Ok(text) = std::str::from_utf8(body) else {
+        return json_error(400, "Bad Request", "request body must be utf-8 json");
+    };
+    let val = match json::parse(text) {
+        Ok(v) => v,
+        Err(e) => return json_error(400, "Bad Request", &format!("invalid json: {e}")),
+    };
+    let Some(id) = val.get("id").and_then(|v| v.as_str()).map(str::trim) else {
+        return json_error(400, "Bad Request", "missing string field 'id'");
+    };
+    let risk = val.get("risk").and_then(|v| v.as_str());
+    let areas = parse_string_list(&val, "areas");
+    let depends_on = parse_string_list(&val, "depends_on");
+    let manual = val.get("manual").and_then(|v| v.as_bool()).unwrap_or(false);
+    let second_yes = val.get("second_yes").and_then(|v| v.as_bool()).unwrap_or(false);
+    match create_job_on_board(repo, id, risk, areas, depends_on, manual, second_yes) {
+        Ok(job_val) => {
+            let mut root = BTreeMap::new();
+            root.insert("ok".to_string(), Value::Bool(true));
+            root.insert("job".to_string(), job_val);
+            json_ok(200, "OK", Value::Object(root))
+        }
+        Err(e) => json_error(400, "Bad Request", &e),
+    }
+}
+
+fn handle_transition_job(
+    repo: &Path,
+    raw_id: &str,
+    body: &[u8],
+) -> (u16, String, String, Vec<u8>) {
+    let id = match decode_percent_segment(raw_id) {
+        Ok(id) => id,
+        Err(e) => return json_error(400, "Bad Request", &e),
+    };
+    let Ok(text) = std::str::from_utf8(body) else {
+        return json_error(400, "Bad Request", "request body must be utf-8 json");
+    };
+    let val = match json::parse(text) {
+        Ok(v) => v,
+        Err(e) => return json_error(400, "Bad Request", &format!("invalid json: {e}")),
+    };
+    let Some(status) = val.get("status").and_then(|v| v.as_str()) else {
+        return json_error(400, "Bad Request", "missing field 'status'");
+    };
+    if !matches!(
+        status,
+        "inbox"
+            | "ready"
+            | "claimed"
+            | "building"
+            | "checking"
+            | "review"
+            | "verified"
+            | "queued"
+            | "done"
+            | "parked"
+    ) {
+        return json_error(400, "Bad Request", &format!("unknown job status '{status}'"));
+    }
+    let commit = val.get("commit").and_then(|v| v.as_str());
+    let note = val.get("note").and_then(|v| v.as_str());
+    match transition_job(repo, &id, status, commit, note) {
+        Ok(job) => {
+            let mut root = BTreeMap::new();
+            root.insert("ok".to_string(), Value::Bool(true));
+            root.insert("job".to_string(), job.to_value());
+            json_ok(200, "OK", Value::Object(root))
+        }
+        Err(e) => json_error(400, "Bad Request", &e),
+    }
+}
+
+fn handle_promote_jobs(repo: &Path) -> (u16, String, String, Vec<u8>) {
+    match promote_jobs(repo) {
+        Ok(promoted) => {
+            let mut root = BTreeMap::new();
+            root.insert("ok".to_string(), Value::Bool(true));
+            root.insert(
+                "promoted".to_string(),
+                Value::Array(promoted.into_iter().map(Value::Str).collect()),
+            );
+            json_ok(200, "OK", Value::Object(root))
+        }
+        Err(e) => json_error(400, "Bad Request", &e),
+    }
+}
+
+fn handle_dispatch_jobs(repo: &Path, body: &[u8]) -> (u16, String, String, Vec<u8>) {
+    let mut workers = 1usize;
+    let mut tool: Option<String> = None;
+    if !body.is_empty() {
+        if let Ok(text) = std::str::from_utf8(body) {
+            if let Ok(val) = json::parse(text) {
+                if let Some(w) = val.get("max_workers").and_then(|v| v.as_i64()) {
+                    workers = (w.clamp(1, 8)) as usize;
+                }
+                tool = val.get("tool").and_then(|v| v.as_str()).map(str::to_string);
+            }
+        }
+    }
+    let repo_clone = repo.to_path_buf();
+    thread::spawn(move || {
+        let _ = dispatch(&repo_clone, workers, tool.as_deref());
+    });
+    let mut root = BTreeMap::new();
+    root.insert("ok".to_string(), Value::Bool(true));
+    root.insert("started".to_string(), Value::Bool(true));
+    root.insert("max_workers".to_string(), Value::Int(workers as i64));
+    json_ok(202, "Accepted", Value::Object(root))
+}
+
+fn pid_is_alive(pid: i64) -> bool {
+    if pid <= 1 {
+        return false;
+    }
+    Command::new("/bin/ps")
+        .args(["-p", &pid.to_string(), "-o", "pid="])
+        .output()
+        .map(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+        .unwrap_or(false)
+}
+
+fn handle_get_health(repo: &Path) -> (u16, String, String, Vec<u8>) {
+    let board = load_board(repo).unwrap_or_default();
+    let now = now_epoch();
+    let mut active_jobs = Vec::new();
+    let mut stale_jobs = Vec::new();
+    for j in board.jobs.iter().filter(|j| j.is_active()) {
+        let hb_path = repo
+            .join(".reins")
+            .join("runtime")
+            .join(&j.id)
+            .join("heartbeat.txt");
+        let pid_path = repo
+            .join(".reins")
+            .join("runtime")
+            .join(&j.id)
+            .join("worker.pid");
+        let hb_epoch = fs::read_to_string(&hb_path)
+            .ok()
+            .and_then(|s| parse_iso_utc_epoch(s.lines().next().unwrap_or("")));
+        let pid = fs::read_to_string(&pid_path)
+            .ok()
+            .and_then(|s| s.lines().next().and_then(|l| l.trim().parse::<i64>().ok()));
+        let alive = pid.map(pid_is_alive).unwrap_or(false);
+        let stale = !alive || hb_epoch.map(|t| now.saturating_sub(t) > 600).unwrap_or(true);
+        let mut entry = BTreeMap::new();
+        entry.insert("id".to_string(), Value::Str(j.id.clone()));
+        entry.insert("status".to_string(), Value::Str(j.status.clone()));
+        entry.insert(
+            "owner".to_string(),
+            j.owner.clone().map(Value::Str).unwrap_or(Value::Null),
+        );
+        entry.insert("alive".to_string(), Value::Bool(alive));
+        entry.insert("stale".to_string(), Value::Bool(stale));
+        if stale {
+            stale_jobs.push(Value::Str(j.id.clone()));
+        }
+        active_jobs.push(Value::Object(entry));
+    }
+
+    let states: Vec<Value> = read_state_files(repo).into_values().collect();
+    let mut root = BTreeMap::new();
+    root.insert("ok".to_string(), Value::Bool(stale_jobs.is_empty()));
+    root.insert("active_jobs".to_string(), Value::Array(active_jobs));
+    root.insert("stale_jobs".to_string(), Value::Array(stale_jobs));
+    root.insert("states".to_string(), Value::Array(states));
+    json_ok(200, "OK", Value::Object(root))
+}
+
+fn handle_post_health(repo: &Path, body: &[u8]) -> (u16, String, String, Vec<u8>) {
+    let mut stale_seconds: u64 = 600;
+    if !body.is_empty() {
+        if let Ok(text) = std::str::from_utf8(body) {
+            if let Ok(val) = json::parse(text) {
+                if let Some(s) = val.get("stale_seconds").and_then(|v| v.as_i64()) {
+                    if s > 0 {
+                        stale_seconds = s as u64;
+                    }
+                }
+            }
+        }
+    }
+    match run_health(repo, stale_seconds) {
+        Ok(res) => json_ok(200, "OK", res),
+        Err(e) => json_error(500, "Internal Server Error", &e),
+    }
+}
+
+fn extract_section(md: &str, heading: &str) -> String {
+    let target = format!("## {heading}");
+    let mut in_sec = false;
+    let mut out = Vec::new();
+    for line in md.lines() {
+        let trimmed = line.trim();
+        if trimmed == target {
+            in_sec = true;
+            continue;
+        }
+        if in_sec {
+            if trimmed.starts_with("## ") {
+                break;
+            }
+            if !trimmed.is_empty() {
+                out.push(trimmed.to_string());
+            }
+        }
+    }
+    out.join(" ")
+}
+
+fn resolve_plan_svg_path(repo: &Path, id: &str) -> Result<Option<PathBuf>, String> {
+    let plan_dir = repo.join("plans").join(id);
+    if !plan_dir.is_dir() {
+        return Err("unknown plan".to_string());
+    }
+    let canon_dir = fs::canonicalize(&plan_dir).map_err(|e| format!("bad plan dir: {e}"))?;
+    for rel in [Path::new("tla-out").join("picture.svg"), PathBuf::from("picture.svg")] {
+        let candidate = plan_dir.join(rel);
+        if candidate.is_file() {
+            let canon_file = fs::canonicalize(&candidate).map_err(|e| format!("bad svg: {e}"))?;
+            if !canon_file.starts_with(&canon_dir) {
+                return Err("svg path escapes plan dir".to_string());
+            }
+            return Ok(Some(canon_file));
+        }
+    }
+    Ok(None)
+}
+
+fn read_plan_decision(plan_dir: &Path) -> (String, String, u64) {
+    let p = plan_dir.join("decision.json");
+    let Ok(text) = fs::read_to_string(&p) else {
+        return ("pending".to_string(), String::new(), 0);
+    };
+    let Ok(val) = json::parse(&text) else {
+        return ("pending".to_string(), String::new(), 0);
+    };
+    let dec = val
+        .get("decision")
+        .and_then(|v| v.as_str())
+        .unwrap_or("pending")
+        .to_string();
+    let note = val
+        .get("note")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let updated = val
+        .get("updated_at")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0)
+        .max(0) as u64;
+    (dec, note, updated)
+}
+
+pub fn record_plan_decision(
+    repo: &Path,
+    id: &str,
+    decision: &str,
+    note: &str,
+) -> Result<Value, String> {
+    validate_job_id(id)?;
+    let plan_dir = repo.join("plans").join(id);
+    if !plan_dir.join("plan.md").is_file() {
+        return Err(format!("plan '{id}' not found"));
+    }
+    let mut map = BTreeMap::new();
+    map.insert("plan".to_string(), Value::Str(id.to_string()));
+    map.insert("decision".to_string(), Value::Str(decision.to_string()));
+    map.insert("note".to_string(), Value::Str(note.to_string()));
+    map.insert("updated_at".to_string(), Value::Int(now_epoch() as i64));
+    let obj = Value::Object(map);
+    atomic_write(&plan_dir.join("decision.json"), obj.to_pretty_string().as_bytes())?;
+    Ok(obj)
+}
+
+fn handle_get_plans(repo: &Path) -> (u16, String, String, Vec<u8>) {
+    let mut items = Vec::new();
+    let plans_dir = repo.join("plans");
+    if let Ok(entries) = fs::read_dir(&plans_dir) {
+        let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+        dirs.sort();
+        for dir in dirs {
+            let plan_file = dir.join("plan.md");
+            if !plan_file.is_file() {
+                continue;
+            }
+            let Some(id) = dir.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let md = fs::read_to_string(&plan_file).unwrap_or_default();
+            let title = md
+                .lines()
+                .find(|l| l.starts_with("# "))
+                .map(|l| l.trim_start_matches("# ").trim().to_string())
+                .unwrap_or_else(|| id.to_string());
+            let ask = extract_section(&md, "Ask");
+            let risk = extract_section(&md, "Risk");
+            let areas = extract_section(&md, "Areas it touches");
+            let has_svg = resolve_plan_svg_path(repo, id).ok().flatten().is_some();
+            let (decision, note, updated_at) = read_plan_decision(&dir);
+            let mut m = BTreeMap::new();
+            m.insert("id".to_string(), Value::Str(id.to_string()));
+            m.insert("title".to_string(), Value::Str(title));
+            m.insert("ask".to_string(), Value::Str(ask));
+            m.insert("risk".to_string(), Value::Str(risk));
+            m.insert("areas".to_string(), Value::Str(areas));
+            m.insert("has_svg".to_string(), Value::Bool(has_svg));
+            m.insert("decision".to_string(), Value::Str(decision));
+            m.insert("note".to_string(), Value::Str(note));
+            m.insert("updated_at".to_string(), Value::Int(updated_at as i64));
+            items.push(Value::Object(m));
+        }
+    }
+    let mut root = BTreeMap::new();
+    root.insert("ok".to_string(), Value::Bool(true));
+    root.insert("plans".to_string(), Value::Array(items));
+    json_ok(200, "OK", Value::Object(root))
+}
+
+fn handle_get_plan_svg(repo: &Path, raw_id: &str) -> (u16, String, String, Vec<u8>) {
+    let id = match decode_percent_segment(raw_id) {
+        Ok(id) => id,
+        Err(e) => return json_error(403, "Forbidden", &e),
+    };
+    match resolve_plan_svg_path(repo, &id) {
+        Ok(Some(path)) => match fs::read(&path) {
+            Ok(bytes) => (200, "OK".to_string(), "image/svg+xml".to_string(), bytes),
+            Err(e) => json_error(500, "Internal Server Error", &format!("read svg: {e}")),
+        },
+        Ok(None) => json_error(404, "Not Found", "plan svg not found"),
+        Err(e) => json_error(404, "Not Found", &e),
+    }
+}
+
+fn handle_plan_decision(
+    repo: &Path,
+    raw_id: &str,
+    decision: &str,
+    body: &[u8],
+) -> (u16, String, String, Vec<u8>) {
+    let id = match decode_percent_segment(raw_id) {
+        Ok(id) => id,
+        Err(e) => return json_error(400, "Bad Request", &e),
+    };
+    let mut note = String::new();
+    if !body.is_empty() {
+        if let Ok(text) = std::str::from_utf8(body) {
+            if let Ok(val) = json::parse(text) {
+                if let Some(s) = val.get("note").and_then(|v| v.as_str()) {
+                    note = s.to_string();
+                }
+            }
+        }
+    }
+    match record_plan_decision(repo, &id, decision, &note) {
+        Ok(dec_val) => {
+            let mut root = BTreeMap::new();
+            root.insert("ok".to_string(), Value::Bool(true));
+            root.insert("decision".to_string(), dec_val);
+            json_ok(200, "OK", Value::Object(root))
+        }
+        Err(e) => json_error(404, "Not Found", &e),
+    }
+}
+
+fn find_newest_file_with_ext(dir: &Path, ext: &str, skip_name: Option<&str>) -> Option<PathBuf> {
+    let entries = fs::read_dir(dir).ok()?;
+    let mut candidates: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.extension().and_then(|s| s.to_str()) == Some(ext)
+                && skip_name
+                    .map(|sk| p.file_name().and_then(|s| s.to_str()) != Some(sk))
+                    .unwrap_or(true)
+        })
+        .collect();
+    candidates.sort();
+    candidates.pop()
+}
+
+fn handle_get_brief(repo: &Path) -> (u16, String, String, Vec<u8>) {
+    let briefs_dir = repo.join("memory").join("briefs");
+    let latest_md = briefs_dir.join("latest.md");
+    let md_path = if latest_md.is_file() {
+        Some(latest_md)
+    } else {
+        find_newest_file_with_ext(&briefs_dir, "md", Some("latest.md"))
+    };
+    let markdown = md_path
+        .as_ref()
+        .and_then(|p| fs::read_to_string(p).ok())
+        .unwrap_or_default();
+    let mp4_path = find_newest_file_with_ext(&briefs_dir, "mp4", None);
+    let video_file = mp4_path
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_string();
+    let mut root = BTreeMap::new();
+    root.insert("ok".to_string(), Value::Bool(true));
+    root.insert("markdown".to_string(), Value::Str(markdown));
+    root.insert("has_video".to_string(), Value::Bool(mp4_path.is_some()));
+    root.insert("video_file".to_string(), Value::Str(video_file));
+    json_ok(200, "OK", Value::Object(root))
+}
+
+fn resolve_brief_video_path(repo: &Path, query: Option<&str>) -> Result<Option<PathBuf>, String> {
+    let briefs_dir = repo.join("memory").join("briefs");
+    if !briefs_dir.is_dir() {
+        return Ok(None);
+    }
+    let canon_dir = fs::canonicalize(&briefs_dir).map_err(|e| format!("bad briefs dir: {e}"))?;
+    let candidate = if let Some(date) = query_param(query, "date") {
+        let clean = decode_percent_segment(date)?;
+        briefs_dir.join(format!("{clean}.mp4"))
+    } else {
+        match find_newest_file_with_ext(&briefs_dir, "mp4", None) {
+            Some(p) => p,
+            None => return Ok(None),
+        }
+    };
+    if !candidate.is_file() {
+        return Ok(None);
+    }
+    let canon_file = fs::canonicalize(&candidate).map_err(|e| format!("bad video path: {e}"))?;
+    if !canon_file.starts_with(&canon_dir) {
+        return Err("video path escapes briefs dir".to_string());
+    }
+    Ok(Some(canon_file))
+}
+
+fn handle_brief_video(
+    stream: &mut TcpStream,
+    repo: &Path,
+    method: &str,
+    query: Option<&str>,
+    range_header: Option<&str>,
+) {
+    let path = match resolve_brief_video_path(repo, query) {
+        Ok(Some(p)) => p,
+        Ok(None) => {
+            let (st, rs, ct, body) = json_error(404, "Not Found", "brief video not found");
+            write_http_response(stream, st, &rs, &ct, &[], &body, None);
+            return;
+        }
+        Err(e) => {
+            let (st, rs, ct, body) = json_error(403, "Forbidden", &e);
+            write_http_response(stream, st, &rs, &ct, &[], &body, None);
+            return;
+        }
+    };
+    let Ok(mut file) = File::open(&path) else {
+        let (st, rs, ct, body) = json_error(500, "Internal Server Error", "open brief video");
+        write_http_response(stream, st, &rs, &ct, &[], &body, None);
+        return;
+    };
+    let Ok(meta) = file.metadata() else {
+        let (st, rs, ct, body) = json_error(500, "Internal Server Error", "stat brief video");
+        write_http_response(stream, st, &rs, &ct, &[], &body, None);
+        return;
+    };
+    let total = meta.len();
+    let accept_ranges = ("Accept-Ranges", "bytes".to_string());
+
+    if method == "HEAD" {
+        write_http_response(
+            stream,
+            200,
+            "OK",
+            "video/mp4",
+            &[accept_ranges],
+            &[],
+            Some(total),
+        );
+        return;
+    }
+
+    match parse_byte_range(range_header, total) {
+        RangeOutcome::Full => {
+            let mut bytes = Vec::with_capacity(total as usize);
+            if file.read_to_end(&mut bytes).is_err() {
+                let (st, rs, ct, body) =
+                    json_error(500, "Internal Server Error", "read brief video");
+                write_http_response(stream, st, &rs, &ct, &[], &body, None);
+                return;
+            }
+            write_http_response(stream, 200, "OK", "video/mp4", &[accept_ranges], &bytes, None);
+        }
+        RangeOutcome::Slice { start, end } => {
+            let len = (end - start + 1) as usize;
+            let mut bytes = vec![0u8; len];
+            if file.seek(SeekFrom::Start(start)).is_err() || file.read_exact(&mut bytes).is_err() {
+                let (st, rs, ct, body) =
+                    json_error(500, "Internal Server Error", "read video range");
+                write_http_response(stream, st, &rs, &ct, &[], &body, None);
+                return;
+            }
+            let content_range = ("Content-Range", format!("bytes {start}-{end}/{total}"));
+            write_http_response(
+                stream,
+                206,
+                "Partial Content",
+                "video/mp4",
+                &[accept_ranges, content_range],
+                &bytes,
+                None,
+            );
+        }
+        RangeOutcome::Unsatisfiable => {
+            let content_range = ("Content-Range", format!("bytes */{total}"));
+            write_http_response(
+                stream,
+                416,
+                "Range Not Satisfiable",
+                "video/mp4",
+                &[accept_ranges, content_range],
+                &[],
+                Some(0),
+            );
+        }
+    }
+}
+
+fn handle_get_usage(config: &AppConfig) -> (u16, String, String, Vec<u8>) {
+    let ug = config
+        .repo
+        .join(".agents")
+        .join("skills")
+        .join("night-run")
+        .join("usage-gauge");
+    if !ug.is_file() {
+        return json_error(500, "Internal Server Error", "missing night-run/usage-gauge");
+    }
+    let mut cmd = Command::new("python3");
+    cmd.arg(&ug).arg("--repo").arg(&config.repo).arg("--json");
+    if let Some(ref qf) = config.quota_file {
+        cmd.arg("--quota-file").arg(qf);
+    }
+    let Ok(out) = cmd.output() else {
+        return json_error(500, "Internal Server Error", "failed executing usage-gauge");
+    };
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let parsed = match json::parse(&stdout) {
+        Ok(v) => v,
+        Err(e) => {
+            return json_error(
+                500,
+                "Internal Server Error",
+                &format!("bad usage-gauge json: {e}"),
+            )
+        }
+    };
+
+    let mut jobs_list = Vec::new();
+    let mut total_cost = 0.0f64;
+    if let Some(by_job) = parsed.get("by_job").and_then(|v| v.as_object()) {
+        for (job_id, b) in by_job {
+            let inp = b.get("input_tokens").and_then(|v| v.as_i64()).unwrap_or(0);
+            let outp = b.get("output_tokens").and_then(|v| v.as_i64()).unwrap_or(0);
+            let cc = b
+                .get("cache_creation_tokens")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            let cr = b
+                .get("cache_read_tokens")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            let tot = b.get("total_tokens").and_then(|v| v.as_i64()).unwrap_or(0);
+            let mem_pct = b.get("memory_pct").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let reuse_pct = b.get("reuse_pct").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let zone = b
+                .get("memory_zone")
+                .and_then(|v| v.as_str())
+                .unwrap_or("sharp");
+            let cost = estimate_cost_usd(inp, outp, cc, cr);
+            total_cost += cost;
+
+            let mut row = BTreeMap::new();
+            row.insert("id".to_string(), Value::Str(job_id.clone()));
+            row.insert("total_tokens".to_string(), Value::Int(tot));
+            row.insert("memory_pct".to_string(), Value::Float(mem_pct));
+            row.insert("memory_zone".to_string(), Value::Str(zone.to_string()));
+            row.insert("reuse_pct".to_string(), Value::Float(reuse_pct));
+            row.insert("cost_usd".to_string(), Value::Float(cost));
+            jobs_list.push(Value::Object(row));
+        }
+    }
+    let rounded_total_cost = (total_cost * 1_000_000.0).round() / 1_000_000.0;
+
+    let mut root = BTreeMap::new();
+    root.insert("ok".to_string(), Value::Bool(true));
+    for key in [
+        "weekly_remaining_pct",
+        "five_hour_remaining_pct",
+        "weekly_reserve_pct",
+        "five_hour_reserve_pct",
+        "headroom_ok",
+        "stop_reason",
+        "total_tokens",
+        "overall_reuse_pct",
+        "max_memory_pct",
+        "max_memory_zone",
+        "reuse_drop_alarm",
+        "alarm_reasons",
+    ] {
+        if let Some(val) = parsed.get(key) {
+            root.insert(key.to_string(), val.clone());
+        }
+    }
+    root.insert("total_cost_usd".to_string(), Value::Float(rounded_total_cost));
+    root.insert("jobs".to_string(), Value::Array(jobs_list));
+    json_ok(200, "OK", Value::Object(root))
+}
+
+fn handle_post_voice(repo: &Path, body: &[u8]) -> (u16, String, String, Vec<u8>) {
+    let Ok(text) = std::str::from_utf8(body) else {
+        return json_error(400, "Bad Request", "request body must be utf-8 json");
+    };
+    let val = match json::parse(text) {
+        Ok(v) => v,
+        Err(e) => return json_error(400, "Bad Request", &format!("invalid json: {e}")),
+    };
+    let Some(transcript) = val.get("transcript").and_then(|v| v.as_str()) else {
+        return json_error(400, "Bad Request", "missing string field 'transcript'");
+    };
+    let action = match parse_voice_command(transcript) {
+        Ok(a) => a,
+        Err(e) => return json_error(400, "Bad Request", &e),
+    };
+    match action {
+        VoiceAction::AddJob {
+            id,
+            risk,
+            areas,
+            depends_on,
+        } => match create_job_on_board(repo, &id, risk.as_deref(), areas, depends_on, false, false) {
+            Ok(job) => {
+                let mut root = BTreeMap::new();
+                root.insert("ok".to_string(), Value::Bool(true));
+                root.insert("action".to_string(), Value::Str("add_job".to_string()));
+                root.insert("job".to_string(), job);
+                json_ok(200, "OK", Value::Object(root))
+            }
+            Err(e) => json_error(400, "Bad Request", &e),
+        },
+        VoiceAction::ReadyJob { id } => match transition_job(repo, &id, "ready", None, None) {
+            Ok(job) => {
+                let mut root = BTreeMap::new();
+                root.insert("ok".to_string(), Value::Bool(true));
+                root.insert("action".to_string(), Value::Str("ready_job".to_string()));
+                root.insert("job".to_string(), job.to_value());
+                json_ok(200, "OK", Value::Object(root))
+            }
+            Err(e) => json_error(400, "Bad Request", &e),
+        },
+        VoiceAction::ApprovePlan { id, note } => {
+            match record_plan_decision(repo, &id, "approved", &note) {
+                Ok(dec) => {
+                    let mut root = BTreeMap::new();
+                    root.insert("ok".to_string(), Value::Bool(true));
+                    root.insert("action".to_string(), Value::Str("approve_plan".to_string()));
+                    root.insert("decision".to_string(), dec);
+                    json_ok(200, "OK", Value::Object(root))
+                }
+                Err(e) => json_error(404, "Not Found", &e),
+            }
+        }
+        VoiceAction::RequestChange { id, note } => {
+            match record_plan_decision(repo, &id, "changes_requested", &note) {
+                Ok(dec) => {
+                    let mut root = BTreeMap::new();
+                    root.insert("ok".to_string(), Value::Bool(true));
+                    root.insert("action".to_string(), Value::Str("request_change".to_string()));
+                    root.insert("decision".to_string(), dec);
+                    json_ok(200, "OK", Value::Object(root))
+                }
+                Err(e) => json_error(404, "Not Found", &e),
+            }
+        }
+        VoiceAction::PromoteJobs => handle_promote_jobs(repo),
+        VoiceAction::CheckHealth => handle_get_health(repo),
+    }
+}
+
+fn handle_client(mut stream: TcpStream, config: Arc<AppConfig>, bound_port: u16) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+
+    let req = match read_http_request(&mut stream) {
+        Ok(r) => r,
+        Err(ReadError::HeaderTooLarge) => {
+            let (st, rs, ct, body) =
+                json_error(431, "Request Header Fields Too Large", "headers exceed 32 KiB");
+            write_http_response(&mut stream, st, &rs, &ct, &[], &body, None);
+            return;
+        }
+        Err(ReadError::PayloadTooLarge) => {
+            let (st, rs, ct, body) =
+                json_error(413, "Payload Too Large", "body exceeds 256 KiB limit");
+            write_http_response(&mut stream, st, &rs, &ct, &[], &body, None);
+            return;
+        }
+        Err(ReadError::NotImplemented(msg)) => {
+            let (st, rs, ct, body) = json_error(501, "Not Implemented", &msg);
+            write_http_response(&mut stream, st, &rs, &ct, &[], &body, None);
+            return;
+        }
+        Err(ReadError::BadRequest(msg)) => {
+            let (st, rs, ct, body) = json_error(400, "Bad Request", &msg);
+            write_http_response(&mut stream, st, &rs, &ct, &[], &body, None);
+            return;
+        }
+    };
+
+    if !validate_host(req.headers.get("host").map(String::as_str), bound_port) {
+        let (st, rs, ct, body) = json_error(403, "Forbidden", "invalid or missing Host header");
+        write_http_response(&mut stream, st, &rs, &ct, &[], &body, None);
+        return;
+    }
+
+    if matches!(req.method.as_str(), "POST" | "PUT" | "DELETE") {
+        if !validate_origin(req.headers.get("origin").map(String::as_str), bound_port) {
+            let (st, rs, ct, body) = json_error(403, "Forbidden", "disallowed Origin");
+            write_http_response(&mut stream, st, &rs, &ct, &[], &body, None);
+            return;
+        }
+        let provided = req
+            .headers
+            .get("x-reins-nonce")
+            .map(|s| s.trim().as_bytes())
+            .unwrap_or(&[]);
+        if !constant_time_eq(provided, config.nonce.as_bytes()) {
+            let (st, rs, ct, body) =
+                json_error(403, "Forbidden", "missing or invalid X-Reins-Nonce");
+            write_http_response(&mut stream, st, &rs, &ct, &[], &body, None);
+            return;
+        }
+    }
+
+    let (path, query) = split_target(&req.target);
+    let segments: Vec<&str> = path.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
+
+    if (req.method == "GET" || req.method == "HEAD") && path == "/api/brief/video" {
+        handle_brief_video(
+            &mut stream,
+            &config.repo,
+            &req.method,
+            query,
+            req.headers.get("range").map(String::as_str),
+        );
+        return;
+    }
+
+    let (status, reason, content_type, resp_body) = match (req.method.as_str(), segments.as_slice()) {
+        ("GET", []) => {
+            let html = include_str!("ui.html").replace("__REINS_NONCE__", &config.nonce);
+            (
+                200,
+                "OK".to_string(),
+                "text/html; charset=utf-8".to_string(),
+                html.into_bytes(),
+            )
+        }
+        ("GET", ["api", "jobs"]) => handle_get_jobs(&config.repo),
+        ("POST", ["api", "jobs"]) => handle_post_jobs(&config.repo, &req.body),
+        ("POST", ["api", "jobs", "promote"]) => handle_promote_jobs(&config.repo),
+        ("POST", ["api", "jobs", "dispatch"]) => handle_dispatch_jobs(&config.repo, &req.body),
+        ("POST", ["api", "jobs", raw_id, "transition"]) => {
+            handle_transition_job(&config.repo, raw_id, &req.body)
+        }
+        ("GET", ["api", "health"]) => handle_get_health(&config.repo),
+        ("POST", ["api", "health"]) => handle_post_health(&config.repo, &req.body),
+        ("GET", ["api", "plans"]) => handle_get_plans(&config.repo),
+        ("GET", ["api", "plans", raw_id, "svg"]) => handle_get_plan_svg(&config.repo, raw_id),
+        ("POST", ["api", "plans", raw_id, "approve"]) => {
+            handle_plan_decision(&config.repo, raw_id, "approved", &req.body)
+        }
+        ("POST", ["api", "plans", raw_id, "request-change"]) => {
+            handle_plan_decision(&config.repo, raw_id, "changes_requested", &req.body)
+        }
+        ("GET", ["api", "brief"]) => handle_get_brief(&config.repo),
+        ("GET", ["api", "usage"]) => handle_get_usage(&config),
+        ("POST", ["api", "voice"]) => handle_post_voice(&config.repo, &req.body),
+        _ => json_error(404, "Not Found", &format!("no route for {} {path}", req.method)),
+    };
+
+    write_http_response(&mut stream, status, &reason, &content_type, &[], &resp_body, None);
+}
+
+pub fn run_server(config: AppConfig) -> Result<(), String> {
+    validate_bind_host(&config.host)?;
+    let listener = TcpListener::bind(format!("{}:{}", config.host, config.port))
+        .map_err(|e| format!("bind {}:{}: {e}", config.host, config.port))?;
+    let bound_port = listener
+        .local_addr()
+        .map_err(|e| format!("local_addr: {e}"))?
+        .port();
+    if let Some(ref pf) = config.port_file {
+        atomic_write(pf, format!("{bound_port}\n").as_bytes())?;
+    }
+    println!("REINS_APP_URL=http://{}:{bound_port}", config.host);
+    println!("REINS_APP_NONCE={}", config.nonce);
+    let _ = std::io::stdout().flush();
+
+    let shared = Arc::new(config);
+    let gate = Arc::new((Mutex::new(0usize), Condvar::new()));
+    for incoming in listener.incoming() {
+        let Ok(stream) = incoming else {
+            continue;
+        };
+        let guard = acquire_conn_guard(&gate);
+        let cfg = Arc::clone(&shared);
+        thread::spawn(move || {
+            let _hold = guard;
+            handle_client(stream, cfg, bound_port);
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn voice_parser_normalizes_and_parses_all_commands() {
+        assert_eq!(
+            parse_voice_command("Add job demo-1 risk low areas web/,core/src/lib.rs."),
+            Ok(VoiceAction::AddJob {
+                id: "demo-1".to_string(),
+                risk: Some("low".to_string()),
+                areas: vec!["web/".to_string(), "core/src/lib.rs".to_string()],
+                depends_on: Vec::new(),
+            })
+        );
+        assert_eq!(
+            parse_voice_command("Ready job demo-1!"),
+            Ok(VoiceAction::ReadyJob {
+                id: "demo-1".to_string(),
+            })
+        );
+        assert_eq!(
+            parse_voice_command("Approve plan step7 looks good"),
+            Ok(VoiceAction::ApprovePlan {
+                id: "step7".to_string(),
+                note: "looks good".to_string(),
+            })
+        );
+        assert_eq!(
+            parse_voice_command("Request change plan step7 add unit tests."),
+            Ok(VoiceAction::RequestChange {
+                id: "step7".to_string(),
+                note: "add unit tests".to_string(),
+            })
+        );
+        assert_eq!(parse_voice_command("Run health?"), Ok(VoiceAction::CheckHealth));
+        assert!(parse_voice_command("add job ../etc").is_err());
+    }
+
+    #[test]
+    fn security_host_nonce_and_percent_segment() {
+        assert!(validate_host(Some("127.0.0.1:7420"), 7420));
+        assert!(validate_host(Some("LOCALHOST:7420"), 7420));
+        assert!(!validate_host(Some("127.0.0.1:9999"), 7420));
+        assert!(!validate_host(Some("evil.example:7420"), 7420));
+        assert!(constant_time_eq(b"abc123", b"abc123"));
+        assert!(!constant_time_eq(b"abc123", b"abc124"));
+        assert!(!constant_time_eq(b"abc", b"abcd"));
+        assert!(decode_percent_segment("..%2fAGENTS.md").is_err());
+        assert!(decode_percent_segment("step7%00").is_err());
+        assert_eq!(decode_percent_segment("reins-mvp-step7").as_deref(), Ok("reins-mvp-step7"));
+    }
+
+    #[test]
+    fn byte_ranges_and_cost_math() {
+        assert_eq!(parse_byte_range(None, 100), RangeOutcome::Full);
+        assert_eq!(
+            parse_byte_range(Some("bytes=2-5"), 10),
+            RangeOutcome::Slice { start: 2, end: 5 }
+        );
+        assert_eq!(
+            parse_byte_range(Some("bytes=5-"), 10),
+            RangeOutcome::Slice { start: 5, end: 9 }
+        );
+        assert_eq!(
+            parse_byte_range(Some("bytes=-3"), 10),
+            RangeOutcome::Slice { start: 7, end: 9 }
+        );
+        assert_eq!(
+            parse_byte_range(Some("bytes=2-999"), 10),
+            RangeOutcome::Slice { start: 2, end: 9 }
+        );
+        assert_eq!(parse_byte_range(Some("bytes=10-12"), 10), RangeOutcome::Unsatisfiable);
+        assert_eq!(parse_byte_range(Some("bytes=0-1"), 0), RangeOutcome::Unsatisfiable);
+        let cost = estimate_cost_usd(1_000, 250, 500, 2_000);
+        assert!((cost - 0.009225).abs() < 1e-9);
+    }
+}

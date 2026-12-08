@@ -5,6 +5,7 @@ pub enum Value {
     Null,
     Bool(bool),
     Int(i64),
+    Float(f64),
     Str(String),
     Array(Vec<Value>),
     Object(BTreeMap<String, Value>),
@@ -21,6 +22,14 @@ impl Value {
     pub fn as_i64(&self) -> Option<i64> {
         match self {
             Value::Int(n) => Some(*n),
+            _ => None,
+        }
+    }
+
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            Value::Float(f) => Some(*f),
+            Value::Int(n) => Some(*n as f64),
             _ => None,
         }
     }
@@ -62,6 +71,17 @@ impl Value {
             Value::Null => out.push_str("null"),
             Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
             Value::Int(n) => out.push_str(&n.to_string()),
+            Value::Float(f) => {
+                if f.is_finite() {
+                    let s = f.to_string();
+                    out.push_str(&s);
+                    if !s.contains('.') && !s.contains('e') && !s.contains('E') {
+                        out.push_str(".0");
+                    }
+                } else {
+                    out.push_str("null");
+                }
+            }
             Value::Str(s) => write_escaped_str(out, s),
             Value::Array(items) => {
                 if items.is_empty() {
@@ -286,7 +306,7 @@ impl<'a> Parser<'a> {
         let raw = std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|e| e.to_string())?;
         if is_float {
             let f: f64 = raw.parse().map_err(|e| format!("bad number '{raw}': {e}"))?;
-            Ok(Value::Int(f as i64))
+            Ok(Value::Float(f))
         } else {
             let n: i64 = raw.parse().map_err(|e| format!("bad integer '{raw}': {e}"))?;
             Ok(Value::Int(n))
@@ -356,6 +376,18 @@ mod tests {
         let src = r#"{"a": [1, true, null, "hi\n\"x\""], "b": {"c": -42}}"#;
         let parsed = parse(src).expect("parse ok");
         assert_eq!(parsed.get("b").and_then(|v| v.get("c")).and_then(|v| v.as_i64()), Some(-42));
+        let printed = parsed.to_pretty_string();
+        let reparsed = parse(&printed).expect("reparse ok");
+        assert_eq!(parsed, reparsed);
+    }
+
+    #[test]
+    fn roundtrip_floats_preserve_precision() {
+        let src = r#"{"weekly": 75.5, "memory": 12.5, "count": -42}"#;
+        let parsed = parse(src).expect("parse ok");
+        assert_eq!(parsed.get("weekly").and_then(|v| v.as_f64()), Some(75.5));
+        assert_eq!(parsed.get("memory").and_then(|v| v.as_f64()), Some(12.5));
+        assert_eq!(parsed.get("count").and_then(|v| v.as_i64()), Some(-42));
         let printed = parsed.to_pretty_string();
         let reparsed = parse(&printed).expect("reparse ok");
         assert_eq!(parsed, reparsed);

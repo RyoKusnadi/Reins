@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "min_score": 13,
-  "total": 13,
+  "min_score": 14,
+  "total": 14,
   "cases": [
     "01-rulebook-integrity.sh",
     "02-plan-shape.sh",
@@ -15,6 +15,7 @@
     "10-done-lock-and-always-ask.sh",
     "11-autopilot-speed1.sh",
     "12-board-and-merge-queue.sh",
-    "13-night-runs.sh"
+    "13-night-runs.sh",
+    "14-rust-app.sh"
   ]
 }

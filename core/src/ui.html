@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="reins-nonce" content="__REINS_NONCE__">
+<title>Reins Workshop</title>
+<style>
+  :root{--bg:#120b18;--panel:#1c1124;--card:#24162b;--line:#3d2a45;--ink:#f7f2fa;--muted:#b9a7c7;--accent:#ff8fa3;--ok:#7ee0a8;--warn:#ffd166}
+  *{box-sizing:border-box}
+  body{margin:0;font:14px/1.5 -apple-system,BlinkMacSystemFont,Inter,sans-serif;background:var(--bg);color:var(--ink)}
+  header{display:flex;align-items:center;justify-content:space-between;padding:14px 22px;border-bottom:1px solid var(--line);background:var(--panel);position:sticky;top:0;z-index:5}
+  .brand{font-weight:700;font-size:17px;letter-spacing:.3px}
+  nav{display:flex;gap:8px;flex-wrap:wrap}
+  nav button,.btn{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:7px 13px;cursor:pointer;font-weight:600}
+  nav button.active,.btn.primary{background:var(--accent);color:#1a0f1f;border-color:var(--accent)}
+  .talk-btn{background:#5e4b75;color:#fff;border:1px solid var(--accent);border-radius:999px;padding:7px 16px;cursor:pointer;font-weight:700}
+  .talk-btn.live{background:var(--accent);color:#1a0f1f}
+  main{max-width:1100px;margin:20px auto;padding:0 18px}
+  .view{display:none}.view.active{display:block}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:14px}
+  .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  input,select,textarea{background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:inherit}
+  table{width:100%;border-collapse:collapse}
+  th,td{text-align:left;padding:9px 8px;border-bottom:1px solid var(--line)}
+  .pill{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:600;background:#32213d;color:var(--accent)}
+  .pill.ok{background:#1b3b2b;color:var(--ok)}
+  .bar{height:12px;border-radius:999px;background:var(--bg);overflow:hidden;border:1px solid var(--line);margin:8px 0}
+  .bar>span{display:block;height:100%;background:var(--accent)}
+  pre{white-space:pre-wrap;background:var(--bg);padding:12px;border-radius:8px;border:1px solid var(--line)}
+  svg,img,video{max-width:100%;border-radius:8px;background:var(--bg)}
+  #voiceBar{display:none;background:var(--panel);border-bottom:1px solid var(--line);padding:12px 22px}
+  #voiceBar.open{display:block}
+  .muted{color:var(--muted)}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">Reins Workshop</div>
+  <nav>
+    <button class="active" data-tab="jobs">Jobs</button>
+    <button data-tab="health">Health</button>
+    <button data-tab="plans">Plans</button>
+    <button data-tab="brief">Brief</button>
+    <button data-tab="usage">Usage</button>
+  </nav>
+  <button id="talkToggle" class="talk-btn" type="button">Talk</button>
+</header>
+<section id="voiceBar">
+  <form id="voiceForm" class="row">
+    <input id="voiceInput" style="flex:1;min-width:260px" placeholder="Say or type: Add job demo-1 risk low areas web/">
+    <button id="micBtn" class="btn" type="button">Mic</button>
+    <button class="btn primary" type="submit">Send Voice Command</button>
+    <span id="voiceStatus" class="muted"></span>
+  </form>
+</section>
+<main>
+  <section id="tab-jobs" class="view active">
+    <div class="card">
+      <form id="addJobForm" class="row">
+        <input id="jobId" placeholder="Job id" required>
+        <select id="jobRisk"><option value="low">low</option><option value="medium">medium</option><option value="high">high</option></select>
+        <input id="jobAreas" placeholder="Areas (comma separated)" value="web/">
+        <button class="btn primary" type="submit">Add job</button>
+        <button id="promoteBtn" class="btn" type="button">Promote inbox</button>
+        <button id="dispatchBtn" class="btn" type="button">Run ready</button>
+      </form>
+    </div>
+    <div class="card"><table><thead><tr><th>Job</th><th>Status</th><th>Risk</th><th>Areas</th><th>Owner</th><th>Action</th></tr></thead><tbody id="jobsBody"></tbody></table></div>
+  </section>
+  <section id="tab-health" class="view">
+    <div class="card row"><strong id="healthSummary">Checking...</strong><button id="repairBtn" class="btn" type="button">Run repair check</button></div>
+    <div id="healthBody" class="card"></div>
+  </section>
+  <section id="tab-plans" class="view"><div id="plansBody"></div></section>
+  <section id="tab-brief" class="view">
+    <div class="card"><video id="briefVideo" controls style="display:none;width:100%;max-height:360px"></video><pre id="briefMd">Loading brief...</pre></div>
+  </section>
+  <section id="tab-usage" class="view"><div id="usageBody" class="card">Loading usage...</div></section>
+</main>
+<script>
+const nonce = document.querySelector('meta[name="reins-nonce"]').getAttribute('content');
+async function api(path, opts = {}) {
+  const headers = Object.assign({}, opts.headers || {});
+  if (opts.method && opts.method !== 'GET' && opts.method !== 'HEAD') {
+    headers['X-Reins-Nonce'] = nonce;
+    if (!headers['Content-Type']) headers['Content-Type'] = 'application/json';
+  }
+  const r = await fetch(path, Object.assign({}, opts, { headers }));
+  return r.json();
+}
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+document.querySelectorAll('nav button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
+    refreshAll();
+  });
+});
+document.getElementById('talkToggle').addEventListener('click', () => {
+  document.getElementById('voiceBar').classList.toggle('open');
+});
+document.getElementById('micBtn').addEventListener('click', () => {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const st = document.getElementById('voiceStatus');
+  if (!SR) { st.textContent = 'Type transcript directly in box.'; return; }
+  const rec = new SR();
+  rec.lang = 'en-US';
+  rec.onresult = e => {
+    document.getElementById('voiceInput').value = e.results[0][0].transcript;
+    st.textContent = 'Captured speech.';
+  };
+  rec.onerror = e => { st.textContent = 'Mic error: ' + e.error; };
+  rec.start();
+  st.textContent = 'Listening...';
+});
+document.getElementById('voiceForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const res = await api('/api/voice', { method: 'POST', body: JSON.stringify({ transcript: document.getElementById('voiceInput').value }) });
+  document.getElementById('voiceStatus').textContent = res.ok ? 'Done: ' + (res.action || 'ok') : ('Error: ' + res.error);
+  refreshAll();
+});
+document.getElementById('addJobForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const areas = document.getElementById('jobAreas').value.split(',').map(s => s.trim()).filter(Boolean);
+  await api('/api/jobs', { method: 'POST', body: JSON.stringify({ id: document.getElementById('jobId').value, risk: document.getElementById('jobRisk').value, areas }) });
+  document.getElementById('jobId').value = '';
+  refreshAll();
+});
+document.getElementById('promoteBtn').addEventListener('click', async () => { await api('/api/jobs/promote', { method: 'POST', body: '{}' }); refreshAll(); });
+document.getElementById('dispatchBtn').addEventListener('click', async () => { await api('/api/jobs/dispatch', { method: 'POST', body: '{"max_workers":1}' }); refreshAll(); });
+document.getElementById('repairBtn').addEventListener('click', async () => { await api('/api/health', { method: 'POST', body: '{"stale_seconds":600}' }); refreshAll(); });
+
+async function readyJob(id) {
+  await api('/api/jobs/' + encodeURIComponent(id) + '/transition', { method: 'POST', body: JSON.stringify({ status: 'ready' }) });
+  refreshAll();
+}
+async function decidePlan(id, mode) {
+  const note = mode === 'request-change' ? (prompt('What should change?', 'Tighten checks') || '') : 'Approved in app';
+  await api('/api/plans/' + encodeURIComponent(id) + '/' + mode, { method: 'POST', body: JSON.stringify({ note }) });
+  refreshAll();
+}
+async function refreshAll() {
+  const [jobsData, healthData, plansData, briefData, usageData] = await Promise.all([
+    api('/api/jobs'), api('/api/health'), api('/api/plans'), api('/api/brief'), api('/api/usage')
+  ]);
+  document.getElementById('jobsBody').innerHTML = (jobsData.jobs || []).map(j => `<tr><td>${esc(j.id)}</td><td><span class="pill">${esc(j.status)}</span></td><td>${esc(j.risk)}</td><td>${esc((j.areas || []).join(', '))}</td><td>${esc(j.owner || '-')}</td><td>${j.status !== 'ready' && j.status !== 'done' ? `<button class="btn" onclick="readyJob('${esc(j.id)}')">Ready</button>` : ''}</td></tr>`).join('');
+  document.getElementById('healthSummary').textContent = healthData.ok ? 'All workers healthy' : 'Attention needed';
+  document.getElementById('healthBody').innerHTML = '<pre>' + esc(JSON.stringify(healthData, null, 2)) + '</pre>';
+  document.getElementById('plansBody').innerHTML = (plansData.plans || []).map(p => `<div class="card"><h3>${esc(p.title)} <span class="pill ${p.decision === 'approved' ? 'ok' : ''}">${esc(p.decision)}</span></h3><p>${esc(p.ask)}</p><p class="muted">Risk: ${esc(p.risk)} | Areas: ${esc(p.areas)}</p>${p.has_svg ? `<img src="/api/plans/${encodeURIComponent(p.id)}/svg" alt="TLA+ picture">` : ''}<div class="row" style="margin-top:10px"><button class="btn primary" onclick="decidePlan('${esc(p.id)}','approve')">Yes</button><button class="btn" onclick="decidePlan('${esc(p.id)}','request-change')">Change</button></div></div>`).join('') || '<div class="card">No plans yet.</div>';
+  document.getElementById('briefMd').textContent = briefData.markdown || 'No brief generated yet.';
+  const vid = document.getElementById('briefVideo');
+  if (briefData.has_video) { vid.src = '/api/brief/video'; vid.style.display = 'block'; } else { vid.style.display = 'none'; }
+  const mem = usageData.max_memory_pct ?? 0;
+  document.getElementById('usageBody').innerHTML = `<p>Weekly left: <strong>${esc(usageData.weekly_remaining_pct ?? 'unknown')}%</strong> | 5h left: <strong>${esc(usageData.five_hour_remaining_pct ?? 'unknown')}%</strong> | Est total cost: <strong>$${esc(usageData.total_cost_usd ?? 0)}</strong></p><div class="bar"><span style="width:${Math.min(100, Number(mem))}%"></span></div><p class="muted">Peak memory: ${esc(mem)}% (${esc(usageData.max_memory_zone || 'sharp')}) | Cache reuse: ${esc(usageData.overall_reuse_pct ?? 0)}%</p><table><thead><tr><th>Job</th><th>Tokens</th><th>Memory %</th><th>Reuse %</th><th>Est Cost</th></tr></thead><tbody>${(usageData.jobs || []).map(j => `<tr><td>${esc(j.id)}</td><td>${esc(j.total_tokens)}</td><td>${esc(j.memory_pct)}%</td><td>${esc(j.reuse_pct)}%</td><td>$${esc(j.cost_usd)}</td></tr>`).join('')}</tbody></table>`;
+}
+refreshAll();
+setInterval(refreshAll, 3000);
+</script>
+</body>
+</html>

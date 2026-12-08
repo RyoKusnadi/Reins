@@ -30,8 +30,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
-swiftc -typecheck -framework AppKit -framework WebKit app/ReinsWindow.swift >/dev/null || fail "swiftc -typecheck app/ReinsWindow.swift failed"
-swiftc -framework AppKit -framework WebKit app/ReinsWindow.swift -o "$tmp/ReinsWindow" >/dev/null || fail "swiftc build app/ReinsWindow.swift failed"
+mkdir -p "$tmp/swift-cache"
+swiftc -module-cache-path "$tmp/swift-cache" -typecheck -framework AppKit -framework WebKit app/ReinsWindow.swift >/dev/null || fail "swiftc -typecheck app/ReinsWindow.swift failed"
+swiftc -module-cache-path "$tmp/swift-cache" -framework AppKit -framework WebKit app/ReinsWindow.swift -o "$tmp/ReinsWindow" >/dev/null || fail "swiftc build app/ReinsWindow.swift failed"
 app/launch --help >/dev/null || fail "app/launch --help failed"
 
 repo="$tmp/repo"
