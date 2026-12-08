@@ -393,6 +393,16 @@ def main() -> None:
     agents_lines = len((repo / "AGENTS.md").read_text(encoding="utf-8").splitlines()) if (repo / "AGENTS.md").is_file() else 0
 
     md_text = render_markdown(args.date, args.stop_reason, args.waves_run, needs_human, shipped, decisions, usage, gardener_md)
+    scan = here.parent / "secrets" / "secret-scan"
+    if scan.is_file():
+        cmd = [str(scan), "--repo", str(repo), "--text-stdin"]
+        cfg = here.parent / "reviewer" / "gitleaks.toml"
+        if cfg.is_file():
+            cmd.extend(["--config", str(cfg)])
+        scan_res = subprocess.run(cmd, input=md_text, capture_output=True, text=True)
+        if scan_res.returncode != 0:
+            sys.stderr.write(scan_res.stderr or "morning-brief: secret or canary detected\n")
+            sys.exit(1)
     briefs_dir = repo / "memory" / "briefs"
     repo_real = Path(os.path.realpath(repo))
     for check_p in (repo / "memory", briefs_dir):

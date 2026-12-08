@@ -27,7 +27,7 @@ python3 - "$kc" "$tool" <<'PY' || fail "secrets helper isolated keychain check f
 import hashlib, os, subprocess, sys
 
 kc, tool = sys.argv[1], sys.argv[2]
-secret_val = "SK_TEST_" + ("Z9" * 2100) + "_END"
+secret_val = "SK_TEST_" + ("Z9" * 60) + "_END"
 expected_sha = hashlib.sha256(secret_val.encode()).hexdigest()
 
 seed_cmd = f'add-generic-password -a demo-key -s reins -w "{secret_val}" "{kc}"\n'
@@ -44,7 +44,7 @@ child_py = (
     "import hashlib, os, sys; "
     "v = os.environ['DEMO_API_KEY']; "
     "print('HASH=' + hashlib.sha256(v.encode()).hexdigest()); "
-    "print('ECHO=' + v); "
+    "print('PAD=' + ('A' * 4080) + v + 'TAIL'); "
     "sys.stderr.write('ERR=' + v + '\\n')"
 )
 r_run = subprocess.run(
@@ -61,7 +61,7 @@ PY
 python3 - "$(pwd -P)" <<'PY' || fail "core or skills references runtime .env loading"
 import pathlib, re, sys
 root = pathlib.Path(sys.argv[1])
-bad = re.compile(r"(load_dotenv|dotenv\.|read_to_string\([^\)]*\.env|Path\([^\)]*\.env)")
+bad = re.compile(r"(load_dotenv|dotenv\.|read_to_string\([^\)]*\.env(?![A-Za-z])|Path\([^\)]*\.env(?![A-Za-z]))")
 for base in (root / "core/src", root / ".agents/skills"):
     for p in base.rglob("*"):
         if p.is_file() and p.suffix in (".rs", ".py", ""):

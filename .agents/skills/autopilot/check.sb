@@ -34,4 +34,7 @@
   (regex #"/\.[Gg][Ii][Tt]-[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll][Ss]$")
   (regex #"/\.[Dd][Oo][Cc][Kk][Ee][Rr]/[Cc][Oo][Nn][Ff][Ii][Gg]\.[Jj][Ss][Oo][Nn]$")
   (regex #"/\.[Cc][Oo][Nn][Ff][Ii][Gg]/[Gg][Hh](/|$)")
-  (regex #"/\.[Ee][Nn][Vv](\.[^/]*)?$"))
+  (regex #"/\.[Ee][Nn][Vv](\.[^/]*)?$")
+  (regex #"/\.[^/]*_history$")
+  (regex #"/\.history$")
+  (regex #"/\.lesshst$"))

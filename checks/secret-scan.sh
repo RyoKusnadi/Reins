@@ -63,6 +63,7 @@ subprocess.run(["git", "-C", str(r), "reset", "-q", "--", ".env"], check=True)
 subprocess.run(["git", "-C", str(r), "add", "app.py"], check=True)
 st_can = subprocess.run([scan, "--repo", str(r), "--staged"], capture_output=True, text=True)
 assert st_can.returncode != 0, "Gate 1 allowed staged canary"
+subprocess.run(["git", "-C", str(r), "reset", "-q", "HEAD", "--", "app.py"], check=True)
 subprocess.run(["git", "-C", str(r), "checkout", "-q", "--", "app.py"], check=True)
 
 r_clean = subprocess.run([scan, "--repo", str(r), "--notes"], capture_output=True, text=True)

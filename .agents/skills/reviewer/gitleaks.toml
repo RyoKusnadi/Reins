@@ -1,2 +1,7 @@
 [extend]
 useDefault = true
+
+[[rules]]
+id = "reins-canary"
+description = "Reins decoy canary key"
+regex = '''REINS_CANARY_KEY_[A-F0-9]{24}'''

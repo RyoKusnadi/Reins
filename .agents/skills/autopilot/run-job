@@ -465,7 +465,23 @@ def assert_branch_not_symref(main_dir: Path, job_dir: Path, branch: str, env: di
         )
 
 
-def write_runtime_log(runtime_dir: Path, content: str) -> None:
+def scan_secret_text(main_dir: Path, content: str) -> bool:
+    if not content:
+        return True
+    scan = main_dir / ".agents" / "skills" / "secrets" / "secret-scan"
+    if not scan.is_file():
+        return True
+    cfg = main_dir / ".agents" / "skills" / "reviewer" / "gitleaks.toml"
+    res = subprocess.run(
+        [str(scan), "--repo", str(main_dir), "--config", str(cfg), "--text-stdin"],
+        input=content, capture_output=True, text=True,
+    )
+    return res.returncode == 0
+
+
+def write_runtime_log(runtime_dir: Path, content: str, main_dir: Path | None = None) -> None:
+    if main_dir is not None and not scan_secret_text(main_dir, content):
+        return
     runtime_dir.mkdir(parents=True, exist_ok=True)
     log_path = runtime_dir / "last.log"
     if log_path.is_symlink():
@@ -533,11 +549,13 @@ def run_sandboxed_checks(sandbox: Path, main_dir: Path, job_dir: Path, runtime_d
                     cwd=str(exp_done), env=env, capture_output=True, text=True, timeout=chk_timeout,
                 )
             except subprocess.TimeoutExpired:
-                write_runtime_log(runtime_dir, f"locked Done check {rel} timed out\n")
+                write_runtime_log(runtime_dir, f"locked Done check {rel} timed out\n", main_dir)
                 return False, f"locked Done check {rel} timed out"
             if res.returncode != 0:
                 diag = read_export_log(exp_done) or (res.stdout + "\n" + res.stderr).strip()
-                write_runtime_log(runtime_dir, diag + "\n")
+                if not scan_secret_text(main_dir, diag):
+                    return False, "secret or canary detected in locked Done check output"
+                write_runtime_log(runtime_dir, diag + "\n", main_dir)
                 return False, f"locked Done check {rel} failed: {diag}"
         finally:
             shutil.rmtree(exp_done, ignore_errors=True)
@@ -553,11 +571,13 @@ def run_sandboxed_checks(sandbox: Path, main_dir: Path, job_dir: Path, runtime_d
                 cwd=str(exp_run), env=env, capture_output=True, text=True, timeout=chk_timeout,
             )
         except subprocess.TimeoutExpired:
-            write_runtime_log(runtime_dir, "checks/run timed out\n")
+            write_runtime_log(runtime_dir, "checks/run timed out\n", main_dir)
             return False, "checks/run timed out"
         if chk_res.returncode != 0:
             diag = read_export_log(exp_run) or (chk_res.stdout + "\n" + chk_res.stderr).strip()
-            write_runtime_log(runtime_dir, diag + "\n")
+            if not scan_secret_text(main_dir, diag):
+                return False, "secret or canary detected in checks/run output"
+            write_runtime_log(runtime_dir, diag + "\n", main_dir)
             return False, diag
         summary = (chk_res.stdout.strip().splitlines() or ["checks passed"])[-1]
     finally:
@@ -727,6 +747,9 @@ def main() -> None:
                 f"job branch changed from '{branch}' to '{cur_branch}'",
                 runtime_dir, round_num, total_tokens, try_mode=try_mode,
             )
+
+        if not scan_secret_text(main_dir, ai_stdout):
+            halt_with_stop(main_dir, env, job, "1", "secret or canary detected in builder output", runtime_dir, round_num, total_tokens, try_mode=try_mode)
 
         parsed_details = parse_usage_details(ai_stdout)
         if parsed_details is None:

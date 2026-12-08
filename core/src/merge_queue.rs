@@ -223,6 +223,29 @@ fn run_batch_checks(repo: &Path, wt: &Path, batch: &[Job]) -> Result<(), String>
             return Err(format!("locked done check {rel} failed"));
         }
     }
+    let secret_scan = repo
+        .join(".agents")
+        .join("skills")
+        .join("secrets")
+        .join("secret-scan");
+    if secret_scan.is_file() {
+        let cfg = repo
+            .join(".agents")
+            .join("skills")
+            .join("reviewer")
+            .join("gitleaks.toml");
+        let res = Command::new("python3")
+            .arg(&secret_scan)
+            .arg("--repo")
+            .arg(wt)
+            .arg("--config")
+            .arg(&cfg)
+            .output()
+            .map_err(|e| format!("secret-scan: {e}"))?;
+        if !res.status.success() {
+            return Err("secret or canary detected in batch".to_string());
+        }
+    }
     Ok(())
 }
 
