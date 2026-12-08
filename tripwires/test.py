@@ -383,6 +383,30 @@ def check_step5_locks_and_after_edit(env):
             prob = guard.check([("shell", n1_cmd)], str(n1_cwd), env=env)
             if prob:
                 failures.append(f"{n1_label} was blocked: {prob}")
+
+        step8a_block = [
+            ("step8a write .env", [("write", str(job / ".env"))], job),
+            ("step8a touch .env", [("shell", "touch .env")], job),
+            ("step8a echo > .env", [("shell", "echo KEY=1 > .env")], job),
+            ("step8a read .zsh_history", [("shell", "cat ~/.zsh_history")], job),
+            ("step8a export -p", [("shell", "export -p")], job),
+            ("step8a bare set", [("shell", "set")], job),
+            ("step8a python os.environ", [("shell", "python3 -c 'import os; print(dict(os.environ))'")], job),
+            ("step8a security keychain", [("shell", "security find-generic-password -s reins")], job),
+            ("step8a real secrets helper", [("shell", ".agents/skills/secrets/secrets run --name k --env V -- env")], job),
+        ]
+        for label, actions, cwd in step8a_block:
+            if not guard.check(actions, str(cwd), env=env):
+                failures.append(f"step8a guard failed to block {label}")
+
+        for label, actions, cwd in [
+            ("step8a rm .env", [("shell", "rm .env")], job),
+            ("step8a set -eu", [("shell", "set -eu")], job),
+            ("step8a export FOO=bar", [("shell", "export FOO=bar")], job),
+        ]:
+            prob = guard.check(actions, str(cwd), env=env)
+            if prob:
+                failures.append(f"step8a false-positive on {label}: {prob}")
     return failures
 
 
