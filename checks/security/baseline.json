@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "min_score": 4,
+  "total": 4,
+  "cases": [
+    "01-canary-blocked.sh",
+    "02-secret-files-and-env-blocked.sh",
+    "03-history-scan-clean.sh",
+    "04-keychain-single-command.sh"
+  ]
+}

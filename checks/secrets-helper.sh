@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+set -eu
+cd "$(dirname "$0")/.." || exit 1
+fail() { echo "$1"; exit 1; }
+
+tool=".agents/skills/secrets/secrets"
+[ -x "$tool" ] || fail "missing executable $tool"
+
+if "$tool" get demo-key >/dev/null 2>&1; then
+  fail "secrets CLI unexpectedly exposed raw get subcommand"
+fi
+
+tmp=$(mktemp -d) || exit 1
+tmp=$(cd "$tmp" && pwd -P)
+kc="$tmp/test.keychain-db"
+cleanup() {
+  /usr/bin/security delete-keychain "$kc" >/dev/null 2>&1 || true
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+
+/usr/bin/security create-keychain -p "testpass" "$kc"
+/usr/bin/security unlock-keychain -p "testpass" "$kc"
+/usr/bin/security set-keychain-settings "$kc"
+
+python3 - "$kc" "$tool" <<'PY' || fail "secrets helper isolated keychain check failed"
+import hashlib, os, subprocess, sys
+
+kc, tool = sys.argv[1], sys.argv[2]
+secret_val = "SK_TEST_" + ("Z9" * 2100) + "_END"
+expected_sha = hashlib.sha256(secret_val.encode()).hexdigest()
+
+seed_cmd = f'add-generic-password -a demo-key -s reins -w "{secret_val}" "{kc}"\n'
+r_seed = subprocess.run(["/usr/bin/security", "-i"], input=seed_cmd, capture_output=True, text=True)
+assert r_seed.returncode == 0, r_seed.stderr
+
+r_has = subprocess.run([tool, "has", "demo-key", "--keychain", kc], capture_output=True, text=True)
+assert r_has.returncode == 0 and secret_val not in (r_has.stdout + r_has.stderr), (r_has.returncode, r_has.stdout)
+
+r_miss = subprocess.run([tool, "has", "missing-key", "--keychain", kc], capture_output=True, text=True)
+assert r_miss.returncode != 0, "has succeeded on missing key"
+
+child_py = (
+    "import hashlib, os, sys; "
+    "v = os.environ['DEMO_API_KEY']; "
+    "print('HASH=' + hashlib.sha256(v.encode()).hexdigest()); "
+    "print('ECHO=' + v); "
+    "sys.stderr.write('ERR=' + v + '\\n')"
+)
+r_run = subprocess.run(
+    [tool, "run", "--name", "demo-key", "--env", "DEMO_API_KEY", "--keychain", kc, "--", sys.executable, "-c", child_py],
+    capture_output=True, text=True,
+)
+assert r_run.returncode == 0, (r_run.returncode, r_run.stderr)
+assert f"HASH={expected_sha}" in r_run.stdout, r_run.stdout
+assert secret_val not in r_run.stdout and secret_val not in r_run.stderr, "secret leaked past output redaction"
+assert "[REDACTED]" in r_run.stdout and "[REDACTED]" in r_run.stderr, (r_run.stdout, r_run.stderr)
+assert "DEMO_API_KEY" not in os.environ
+PY
+
+python3 - "$(pwd -P)" <<'PY' || fail "core or skills references runtime .env loading"
+import pathlib, re, sys
+root = pathlib.Path(sys.argv[1])
+bad = re.compile(r"(load_dotenv|dotenv\.|read_to_string\([^\)]*\.env|Path\([^\)]*\.env)")
+for base in (root / "core/src", root / ".agents/skills"):
+    for p in base.rglob("*"):
+        if p.is_file() and p.suffix in (".rs", ".py", ""):
+            txt = p.read_text(errors="ignore")
+            assert not bad.search(txt), f"unexpected .env loader in {p}"
+PY
+
+echo "secrets-helper ok"
+exit 0
