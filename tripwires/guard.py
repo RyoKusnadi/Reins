@@ -70,6 +70,7 @@ WRITE_CODE = re.compile(
     re.I,
 )
 REACHES_OUT = re.compile(r"expanduser|environ|getenv|\bHOME\b|homedir|chdir|process\.env|['\"]~|\bENV\[")
+ENV_DUMP = re.compile(r"\b(?:os\.environ|process\.env|ENV\b|os\.getenv)")
 STRING_LITERAL = re.compile(r"(['\"])((?:\\.|(?!\1).)*?)\1")
 GIT_SAFE_CONFIG = ("color.", "user.", "advice.", "log.", "format.", "column.", "status.", "grep.", "i18n.", "init.defaultbranch")
 NAME_SAFE = {
@@ -189,6 +190,11 @@ def check_change(path, verb, ctx):
         return "Tripwire: can't tell which files this touches. Write the full path out, with no variables."
     if str(path) in DEVICES:
         return None
+    if not ctx.hands_on and verb != "deleting" and is_secret(str(path)):
+        return (
+            f"Tripwire: changing secret files is blocked: {path}. "
+            "Keys live in the system keychain. Never create .env or secret files."
+        )
     job = job_root(path)
     root = job or (MAIN if inside(path, MAIN) else None)
     if root is None:
@@ -600,6 +606,8 @@ def check_code(code, ctx, inline=True):
             return read_blocked(secret)
     if inline and not ctx.hands_on and "REINS_HANDS_ON" in code:
         return "Tripwire: REINS_HANDS_ON can only be set by a human."
+    if inline and not ctx.hands_on and ENV_DUMP.search(code):
+        return "Tripwire: printing environment settings can expose secrets."
     if ctx.hands_on or not WRITE_CODE.search(code):
         return None
     if ctx.cwd is None or in_main_copy(ctx.cwd):
@@ -755,6 +763,33 @@ def check_command(name, rest, ctx, stdin):
             return "Tripwire: printing the environment can show secrets."
         return check_command(os.path.basename(left[0]), left[1:], ctx, stdin)
     if not ctx.hands_on:
+        if name == "set" and (
+            not rest
+            or any(
+                a == "-p" or (a.startswith("-") and not a.startswith("--") and "p" in a[1:])
+                for a in rest
+            )
+        ):
+            return "Tripwire: printing environment settings can expose secrets."
+        if name == "compgen" and any(a.startswith("-") and ("v" in a[1:] or "e" in a[1:]) for a in rest):
+            return "Tripwire: printing environment settings can expose secrets."
+        if name in ("history", "fc"):
+            return "Tripwire: reading shell history is blocked."
+        if name == "security":
+            sub = next((a for a in rest if not a.startswith("-")), "")
+            if "-i" in rest or sub in ("find-generic-password", "find-internet-password", "dump-keychain", "export"):
+                return "Tripwire: querying the system keychain directly is blocked."
+        if name in ("secret-tool", "op"):
+            return "Tripwire: querying the system keychain directly is blocked."
+        if name == "secrets":
+            kc_arg = None
+            for idx, arg in enumerate(rest[:-1]):
+                if arg == "--keychain":
+                    kc_arg = rest[idx + 1]
+                    break
+            kc_path = resolve(kc_arg, ctx.cwd) if kc_arg else None
+            if kc_path is None or not any(inside(kc_path, Path(os.path.realpath(t))) for t in ("/tmp", "/var/folders")):
+                return "Tripwire: querying real keychain secrets requires a human (REINS_HANDS_ON=1)."
         job = ctx.owner or (job_root(ctx.cwd) if ctx.cwd else None)
         problem = locks.command_problem(name, rest, job.name if job else None, MAIN)
         if problem:
@@ -903,6 +938,11 @@ def check_shell(command, ctx):
             continue
         name, rest = os.path.basename(args[0]), args[1:]
         if name in ("export", "declare", "local", "readonly", "typeset"):
+            if not ctx.hands_on and (
+                not rest
+                or any(a.startswith("-") and not a.startswith("--") and "p" in a[1:] for a in rest)
+            ):
+                return "Tripwire: printing environment settings can expose secrets."
             if not ctx.hands_on and any(a == "REINS_HANDS_ON" or a.startswith("REINS_HANDS_ON=") for a in rest):
                 return "Tripwire: REINS_HANDS_ON can only be set by a human."
             problem = first_problem(assign(a, variables, ctx) for a in rest if ASSIGNMENT.match(a))
