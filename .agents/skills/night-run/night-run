@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from datetime import date
 from pathlib import Path
 
@@ -147,6 +148,13 @@ def main() -> None:
         )
         return
 
+    if args.dry_run:
+        ok, reason, usage = check_headroom(here, repo, args.weekly_reserve, args.five_hour_reserve, args.quota_file)
+        ready_jobs = [j["id"] for j in load_board_jobs(repo) if j.get("status") == "ready"]
+        out = {"mode": "dry-run", "headroom_ok": ok, "stop_reason": reason, "ready_jobs": ready_jobs, "usage": usage}
+        print(json.dumps(out, indent=2) if args.json else f"dry-run: ready={len(ready_jobs)}, headroom_ok={ok}, stop_reason={reason}")
+        return
+
     rb_prefix = find_reins_board(repo, args.reins_board)
     prom_res = run_board(rb_prefix, repo, ["promote"], check=False)
     health_res = run_board(rb_prefix, repo, ["health"], check=False)
@@ -160,15 +168,10 @@ def main() -> None:
         print(json.dumps(summary, indent=2) if args.json else f"night-run evening ok: {args.date}")
         return
 
-    if args.dry_run:
-        ok, reason, usage = check_headroom(here, repo, args.weekly_reserve, args.five_hour_reserve, args.quota_file)
-        ready_jobs = [j["id"] for j in load_board_jobs(repo) if j.get("status") == "ready"]
-        out = {"mode": "dry-run", "headroom_ok": ok, "stop_reason": reason, "ready_jobs": ready_jobs, "usage": usage}
-        print(json.dumps(out, indent=2) if args.json else f"dry-run: ready={len(ready_jobs)}, headroom_ok={ok}, stop_reason={reason}")
-        return
-
     waves_run = 0
     stop_reason = "none"
+    last_usage: dict | None = None
+    usage_fresh = False
     for _wave in range(max(0, args.max_waves)):
         jobs_now = load_board_jobs(repo)
         ready_now = [j for j in jobs_now if j.get("status") == "ready"]
@@ -176,11 +179,14 @@ def main() -> None:
             stop_reason = "done"
             break
 
-        ok, reason, _usage = check_headroom(here, repo, args.weekly_reserve, args.five_hour_reserve, args.quota_file)
+        ok, reason, usage_data = check_headroom(here, repo, args.weekly_reserve, args.five_hour_reserve, args.quota_file)
+        last_usage = usage_data if usage_data else None
+        usage_fresh = last_usage is not None
         if not ok:
             stop_reason = reason
             break
 
+        usage_fresh = False
         pre_verified = {str(j["id"]) for j in jobs_now if j.get("status") == "verified"}
         disp_args = ["dispatch", "--max-workers", str(args.max_workers)]
         if args.tool:
@@ -241,11 +247,21 @@ def main() -> None:
         mb_cmd.extend(["--quota-file", args.quota_file])
     if args.no_video:
         mb_cmd.append("--no-video")
+    usage_tmp: str | None = None
     try:
-        mb_res = subprocess.run(mb_cmd, capture_output=True, text=True, timeout=120)
-    except subprocess.TimeoutExpired:
-        print("night-run: morning-brief timed out", file=sys.stderr)
-        sys.exit(1)
+        if usage_fresh and last_usage is not None:
+            fd, usage_tmp = tempfile.mkstemp(prefix=".reins-usage-", suffix=".json")
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(last_usage))
+            mb_cmd.extend(["--usage-file", usage_tmp])
+        try:
+            mb_res = subprocess.run(mb_cmd, capture_output=True, text=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            print("night-run: morning-brief timed out", file=sys.stderr)
+            sys.exit(1)
+    finally:
+        if usage_tmp and os.path.exists(usage_tmp):
+            os.unlink(usage_tmp)
     if mb_res.returncode != 0:
         sys.stderr.write(mb_res.stderr)
         sys.exit(mb_res.returncode or 1)

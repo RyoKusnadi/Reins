@@ -12,13 +12,17 @@ def resolve_repo(repo_arg: str | None) -> Path:
         return Path(os.path.realpath(repo_arg))
     if os.environ.get("REINS_MAIN"):
         return Path(os.path.realpath(os.environ["REINS_MAIN"]))
-    res = subprocess.run(
-        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-        capture_output=True,
-        text=True,
-    )
-    if res.returncode == 0 and res.stdout.strip():
-        return Path(os.path.realpath(res.stdout.strip())).parent
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            return Path(os.path.realpath(res.stdout.strip())).parent
+    except (OSError, subprocess.SubprocessError):
+        pass
     return Path(os.path.realpath(os.getcwd()))
 
 

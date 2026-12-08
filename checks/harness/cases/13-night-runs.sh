@@ -33,7 +33,7 @@ fi
 
 printf '{"version":1,"jobs":[{"id":"j1","status":"verified","risk":"low","areas":["a.py"]}]}\n' > "$repo/.reins/board/board.json"
 printf '{"job":"j2","status":"stopped (sign 2)","rounds":3,"restarts":2,"tokens":500}\n' > "$repo/.reins/state/j2.json"
-"$mb" --repo "$repo" --date 2026-12-08 --no-video >/dev/null || { echo "morning-brief failed"; exit 1; }
+"$mb" --repo "$repo" --date 2026-12-08 --quota-file "$tmp/q_low.json" --no-video >/dev/null || { echo "morning-brief failed"; exit 1; }
 grep -q "j1" "$repo/memory/briefs/2026-12-08.md" || { echo "missing verified job j1 in brief"; exit 1; }
 grep -q "j2" "$repo/memory/briefs/2026-12-08.md" || { echo "missing stopped job j2 in brief"; exit 1; }
 

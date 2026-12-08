@@ -151,7 +151,8 @@ if command -v ffmpeg >/dev/null 2>&1; then
   grep -qa "ftyp" "$mp4" || fail "mp4 missing ftyp header"
 fi
 
-"$mb" --repo "$repo" --date 2026-12-08 --no-video >/dev/null || fail "morning-brief --no-video failed"
+printf '{"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":0.50},{"window":"5h","remaining_fraction":0.70}]}]}}}\n' > "$tmp/q_static.json"
+"$mb" --repo "$repo" --date 2026-12-08 --quota-file "$tmp/q_static.json" --no-video >/dev/null || fail "morning-brief --no-video failed"
 
 plist_xml=$("$nr" --repo "$repo" --render-plist) || fail "night-run render-plist failed"
 python3 - "$plist_xml" <<'PY' || fail "invalid night-run launchd plist"

@@ -363,6 +363,7 @@ def main() -> None:
     parser.add_argument("--date", default=date.today().isoformat())
     parser.add_argument("--since")
     parser.add_argument("--quota-file")
+    parser.add_argument("--usage-file")
     parser.add_argument("--stop-reason", default="done")
     parser.add_argument("--waves-run", type=int, default=0)
     parser.add_argument("--no-video", action="store_true")
@@ -378,7 +379,16 @@ def main() -> None:
 
     needs_human, shipped = collect_jobs(repo)
     decisions = collect_decisions(repo, since_date)
-    usage = load_usage(here, repo, args.quota_file)
+    usage = None
+    if args.usage_file:
+        try:
+            loaded_u = json.loads(Path(args.usage_file).read_text(encoding="utf-8"))
+            if isinstance(loaded_u, dict):
+                usage = loaded_u
+        except (OSError, json.JSONDecodeError):
+            usage = None
+    if usage is None:
+        usage = load_usage(here, repo, args.quota_file)
     gardener_md = load_gardener(here, repo, args.date)
     agents_lines = len((repo / "AGENTS.md").read_text(encoding="utf-8").splitlines()) if (repo / "AGENTS.md").is_file() else 0
 
