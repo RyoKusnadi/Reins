@@ -8,9 +8,14 @@
   :root{--bg:#120b18;--panel:#1c1124;--card:#24162b;--line:#3d2a45;--ink:#f7f2fa;--muted:#b9a7c7;--accent:#ff8fa3;--ok:#7ee0a8;--warn:#ffd166}
   *{box-sizing:border-box}
   body{margin:0;font:14px/1.5 -apple-system,BlinkMacSystemFont,Inter,sans-serif;background:var(--bg);color:var(--ink)}
-  header{display:flex;align-items:center;justify-content:space-between;padding:14px 22px;border-bottom:1px solid var(--line);background:var(--panel);position:sticky;top:0;z-index:5}
-  .brand{font-weight:700;font-size:17px;letter-spacing:.3px}
-  nav{display:flex;gap:8px;flex-wrap:wrap}
+  body{display:grid;grid-template-columns:210px 1fr;min-height:100vh}
+  aside{background:var(--panel);border-right:1px solid var(--line);padding:18px 12px;position:sticky;top:0;height:100vh;display:flex;flex-direction:column;gap:14px}
+  .brand{font-weight:700;font-size:17px;letter-spacing:.3px;padding:0 8px}
+  nav{display:flex;flex-direction:column;gap:14px}
+  .group{display:flex;flex-direction:column;gap:4px}
+  .group>small{color:var(--muted);text-transform:uppercase;letter-spacing:.8px;font-size:11px;padding:0 8px}
+  nav button{text-align:left;width:100%}
+  .shell{min-width:0}
   nav button,.btn{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:7px 13px;cursor:pointer;font-weight:600}
   nav button.active,.btn.primary{background:var(--accent);color:#1a0f1f;border-color:var(--accent)}
   .talk-btn{background:#5e4b75;color:#fff;border:1px solid var(--accent);border-radius:999px;padding:7px 16px;cursor:pointer;font-weight:700}
@@ -28,23 +33,44 @@
   .bar>span{display:block;height:100%;background:var(--accent)}
   pre{white-space:pre-wrap;background:var(--bg);padding:12px;border-radius:8px;border:1px solid var(--line)}
   svg,img,video{max-width:100%;border-radius:8px;background:var(--bg)}
+  .ask textarea{width:100%;resize:none;font-size:16px;min-height:52px}
+  .tags,.recipe,.opts{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px}
+  .tag{display:inline-block;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;background:#32213d;color:var(--ink)}
+  .tag.low{background:#1b3b2b;color:var(--ok)}.tag.medium,.tag.warning{background:#3d3416;color:var(--warn)}.tag.high,.tag.danger{background:#47202a;color:var(--accent)}.tag.info{background:#1d2c45;color:#9cc3ff}
+  .mono{font-family:ui-monospace,Menlo,monospace}
+  .opt{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted)}
+  .seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+  .seg button{background:var(--bg);color:var(--ink);border:0;border-right:1px solid var(--line);padding:5px 10px;cursor:pointer;font:inherit;font-size:12px}
+  .seg button:last-child{border-right:0}
+  .seg button.on{background:var(--accent);color:#1a0f1f;font-weight:700}
+  .rcp{display:inline-flex;flex-direction:column;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:5px 10px;font-size:12px}
+  .rcp small{color:var(--muted);font-size:10px;text-transform:uppercase;letter-spacing:.6px}
+  .rcp.maybe,.rcp.off{opacity:.55;border-style:dashed}
+  .you{color:var(--warn);font-size:12px}
+  h2{font-size:15px;margin:22px 0 10px}
   #voiceBar{display:none;background:var(--panel);border-bottom:1px solid var(--line);padding:12px 22px}
   #voiceBar.open{display:block}
   .muted{color:var(--muted)}
 </style>
 </head>
 <body>
-<header>
+<aside>
   <div class="brand">Reins Workshop</div>
   <nav>
-    <button class="active" data-tab="jobs">Jobs</button>
-    <button data-tab="health">Health</button>
-    <button data-tab="plans">Plans</button>
-    <button data-tab="brief">Brief</button>
-    <button data-tab="usage">Usage</button>
+    <div class="group"><small>Work</small>
+      <button class="active" data-tab="plans">Plans</button>
+      <button data-tab="jobs">Jobs</button>
+      <button data-tab="brief">Brief</button>
+    </div>
+    <div class="group" id="workshopGroup"><small>Workshop</small></div>
+    <div class="group"><small>System</small>
+      <button data-tab="health">Health</button>
+      <button data-tab="usage">Usage</button>
+    </div>
   </nav>
   <button id="talkToggle" class="talk-btn" type="button">Talk</button>
-</header>
+</aside>
+<div class="shell">
 <section id="voiceBar">
   <form id="voiceForm" class="row">
     <input id="voiceInput" style="flex:1;min-width:260px" placeholder="Say or type: Add job demo-1 risk low areas web/">
@@ -54,7 +80,24 @@
   </form>
 </section>
 <main>
-  <section id="tab-jobs" class="view active">
+  <section id="tab-plans" class="view active">
+    <form id="askForm" class="card ask">
+      <textarea id="askInput" maxlength="500" rows="2" placeholder="What should the workshop do? One sentence."></textarea>
+      <div id="askLive" hidden>
+        <div id="askRead" class="tags"></div>
+        <div id="askOpts" class="opts"></div>
+        <div id="askRecipe" class="recipe"></div>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <button id="askStart" class="btn primary" type="submit" disabled>Start</button>
+        <span id="askStatus" class="muted"></span>
+      </div>
+    </form>
+    <h2>Asks waiting for a plan</h2><div id="asksBody"></div>
+    <h2>Needs your yes</h2><div id="plansWaiting"></div>
+    <h2>All plans</h2><div id="plansBody"></div>
+  </section>
+  <section id="tab-jobs" class="view">
     <div class="card">
       <form id="addJobForm" class="row">
         <input id="jobId" placeholder="Job id" required>
@@ -71,15 +114,15 @@
     <div class="card row"><strong id="healthSummary">Checking...</strong><button id="repairBtn" class="btn" type="button">Run repair check</button></div>
     <div id="healthBody" class="card"></div>
   </section>
-  <section id="tab-plans" class="view"><div id="plansBody"></div></section>
   <section id="tab-brief" class="view">
     <div class="card"><video id="briefVideo" controls style="display:none;width:100%;max-height:360px"></video><pre id="briefMd">Loading brief...</pre></div>
   </section>
   <section id="tab-usage" class="view"><div id="usageBody" class="card">Loading usage...</div></section>
 </main>
+</div>
 <script>
 let webNonce = '';
-let activeTab = 'jobs';
+let activeTab = 'plans';
 let inFlight = false;
 let lastUsageDone = false;
 let lastVideoFile = '';
@@ -123,6 +166,71 @@ document.querySelectorAll('nav button').forEach(btn => {
     refreshAll();
   });
 });
+const ASK_OPTS = [
+  ['size', 'Size', [['auto', 'Auto'], ['tiny', 'Tiny'], ['full', 'Full']]],
+  ['formal', 'Formal Check', [['auto', 'Auto'], ['always', 'Always'], ['skip', 'Skip']]],
+  ['builder', 'Builder', [['claude-code', 'Claude Code'], ['antigravity', 'Antigravity']]],
+  ['effort', 'Effort', [['auto', 'Auto'], ['small', 'Small'], ['medium', 'Medium'], ['large', 'Large']]],
+  ['when', 'When', [['now', 'Now'], ['tonight', 'Tonight']]]
+];
+const askOpts = { size: 'auto', formal: 'auto', builder: 'claude-code', effort: 'auto', when: 'now' };
+const titleCase = s => String(s).replace(/\b\w/g, c => c.toUpperCase());
+let askTimer = null;
+let askSeq = 0;
+function askText() { return document.getElementById('askInput').value.trim(); }
+function renderAskReading(res) {
+  const r = res.reading, v = res.resolved;
+  const tags = [`<span class="tag ${esc(r.risk)}">Risk ${esc(titleCase(r.risk))} · ${esc(r.why)}</span>`];
+  (r.areas.length ? r.areas : ['Captain Finds The Files']).forEach(a => tags.push(`<span class="tag"><span class="mono">${esc(a)}</span></span>`));
+  r.asks.forEach(a => tags.push(`<span class="tag warning">Needs Your Yes · ${esc(a)}</span>`));
+  r.busy.forEach(b => tags.push(`<span class="tag info">Waits For ${esc(b)} · Same Files</span>`));
+  if (r.humans_only) tags.push('<span class="tag danger">Tripwires · Only Humans Change These</span>');
+  document.getElementById('askRead').innerHTML = tags.join('');
+  const hint = { size: v.tiny ? 'Tiny' : 'Full', formal: v.formal ? 'Needed' : 'Skip', effort: titleCase(v.effort) };
+  document.getElementById('askOpts').innerHTML = ASK_OPTS.map(([key, label, choices]) => `<div class="opt">${label}<div class="seg">${choices.map(([val, txt]) => `<button type="button" class="${askOpts[key] === val ? 'on' : ''}" data-opt="${key}" data-val="${val}">${txt}${val === 'auto' ? ` · ${esc(hint[key])}` : ''}</button>`).join('')}</div></div>`).join('');
+  document.getElementById('askRecipe').innerHTML = res.recipe.map(s => s.kind === 'yes'
+    ? `<b class="you" title="${esc(s.why)}">Your Yes</b>`
+    : `<span class="rcp ${esc(s.kind)}" title="${esc(s.why)}"><small>${esc(s.stage)}</small>${esc(s.name)}</span>`).join('<span class="muted">→</span>');
+  const start = document.getElementById('askStart');
+  start.disabled = r.humans_only;
+  start.textContent = r.humans_only ? 'Humans Only' : askOpts.when === 'tonight' ? 'Queue Tonight' : 'Start';
+}
+async function readAskNow() {
+  const text = askText();
+  const live = document.getElementById('askLive');
+  const start = document.getElementById('askStart');
+  if (!text) { live.hidden = true; start.disabled = true; start.textContent = 'Start'; return; }
+  const seq = ++askSeq;
+  const res = await api('/api/ask/read', { method: 'POST', body: JSON.stringify({ text, options: askOpts }) });
+  if (seq !== askSeq) return;
+  if (!res.ok) { document.getElementById('askStatus').textContent = res.error || 'Could not read the ask'; return; }
+  document.getElementById('askStatus').textContent = '';
+  live.hidden = false;
+  renderAskReading(res);
+}
+document.getElementById('askInput').addEventListener('input', () => { clearTimeout(askTimer); askTimer = setTimeout(readAskNow, 200); });
+document.getElementById('askInput').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); document.getElementById('askForm').requestSubmit(); } });
+document.getElementById('askOpts').addEventListener('click', e => {
+  const b = e.target.closest('[data-opt]');
+  if (!b) return;
+  askOpts[b.dataset.opt] = b.dataset.val;
+  readAskNow();
+});
+document.getElementById('askForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const text = askText();
+  if (!text || document.getElementById('askStart').disabled) return;
+  const res = await api('/api/ask', { method: 'POST', body: JSON.stringify({ text, options: askOpts }) });
+  const st = document.getElementById('askStatus');
+  if (!res.ok) { st.textContent = res.error || 'Could not start'; return; }
+  st.textContent = `Asked as ${res.id}. The Captain writes its plan next.`;
+  document.getElementById('askInput').value = '';
+  document.getElementById('askLive').hidden = true;
+  document.getElementById('askStart').disabled = true;
+  document.getElementById('askStart').textContent = 'Start';
+  lastPlansSig = '';
+  refreshAll();
+});
 document.getElementById('talkToggle').addEventListener('click', () => {
   document.getElementById('voiceBar').classList.toggle('open');
 });
@@ -162,7 +270,7 @@ document.getElementById('jobsBody').addEventListener('click', async e => {
   await api('/api/jobs/' + encodeURIComponent(btn.dataset.readyId) + '/transition', { method: 'POST', body: JSON.stringify({ status: 'ready' }) });
   refreshAll();
 });
-document.getElementById('plansBody').addEventListener('click', async e => {
+document.getElementById('tab-plans').addEventListener('click', async e => {
   const btn = e.target.closest('button[data-plan-id]');
   if (!btn) return;
   const mode = btn.dataset.planMode;
@@ -184,7 +292,7 @@ async function refreshAll(forceAll = true) {
     const [jobsData, healthData, plansData, briefData, usageData] = await Promise.all([
       needJobs ? api('/api/jobs') : Promise.resolve(null),
       needHealth ? api('/api/health') : Promise.resolve(null),
-      needPlans ? api('/api/plans') : Promise.resolve(null),
+      needPlans ? Promise.all([api('/api/plans'), api('/api/asks')]).then(([p, a]) => Object.assign(p, { asks: a.asks || [] })) : Promise.resolve(null),
       needBrief ? api('/api/brief') : Promise.resolve(null),
       needUsage ? api('/api/usage') : Promise.resolve(null)
     ]);
@@ -198,10 +306,14 @@ async function refreshAll(forceAll = true) {
       document.getElementById('healthBody').innerHTML = '<pre>' + esc(JSON.stringify(healthData, null, 2)) + '</pre>';
     }
     if (plansData) {
-      const plansSig = JSON.stringify(plansData.plans || []);
+      const plansSig = JSON.stringify([plansData.plans || [], plansData.asks]);
       if (plansSig !== lastPlansSig) {
         lastPlansSig = plansSig;
-        document.getElementById('plansBody').innerHTML = (plansData.plans || []).map(p => `<div class="card"><h3>${esc(p.title)} <span class="pill ${p.decision === 'approved' ? 'ok' : ''}">${esc(p.decision)}</span></h3><p>${esc(p.ask)}</p><p class="muted">Risk: ${esc(p.risk)} | Areas: ${esc(p.areas)}</p>${p.has_svg ? `<img src="/api/plans/${encodeURIComponent(p.id)}/svg" alt="TLA+ picture">` : ''}<div class="row" style="margin-top:10px"><button class="btn primary" data-plan-id="${esc(p.id)}" data-plan-mode="approve">Yes</button><button class="btn" data-plan-id="${esc(p.id)}" data-plan-mode="request-change">Change</button></div></div>`).join('') || '<div class="card">No plans yet.</div>';
+        document.getElementById('asksBody').innerHTML = plansData.asks.map(a => `<div class="card"><strong>${esc(a.text)}</strong><div class="tags"><span class="tag ${esc(a.reading?.risk)}">Risk ${esc(titleCase(a.reading?.risk || ''))} · ${esc(a.reading?.why)}</span><span class="tag mono">${esc(a.id)}</span></div></div>`).join('') || '<div class="card muted">None.</div>';
+        const planCard = p => `<div class="card"><h3>${esc(p.title)} <span class="pill ${p.decision === 'approved' ? 'ok' : ''}">${esc(p.decision)}</span></h3><p>${esc(p.ask)}</p><p class="muted">Risk: ${esc(p.risk)} | Areas: ${esc(p.areas)}</p>${p.has_svg ? `<img src="/api/plans/${encodeURIComponent(p.id)}/svg" alt="TLA+ picture">` : ''}<div class="row" style="margin-top:10px"><button class="btn primary" data-plan-id="${esc(p.id)}" data-plan-mode="approve">Yes</button><button class="btn" data-plan-id="${esc(p.id)}" data-plan-mode="request-change">Change</button></div></div>`;
+        const plans = plansData.plans || [];
+        document.getElementById('plansWaiting').innerHTML = plans.filter(p => p.decision === 'pending').map(planCard).join('') || '<div class="card muted">None.</div>';
+        document.getElementById('plansBody').innerHTML = plans.map(planCard).join('') || '<div class="card muted">No plans yet.</div>';
       }
     }
     if (briefData) {

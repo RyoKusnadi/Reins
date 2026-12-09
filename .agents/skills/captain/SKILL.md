@@ -5,6 +5,15 @@ description: Leads a job. Turns a human's one-sentence ask into a plan they can 
 
 # Captain
 
+## 0. Asks from the app
+
+The ask box in the app writes `plans/<id>/ask.json` (text, options, the app's reading, time) and adds board job `<id>` in `inbox` with the note `waiting for its plan`. `GET /api/asks` lists them.
+
+- Use `<id>` as the job name and the ask's `text` as the plan's Ask.
+- The reading is a first guess. Check its risk against the floor below; you may raise it, never lower it.
+- The options are the human's choices: `size`, `formal`, `builder`, `effort`, `when`. A chosen value beats the reading. `auto` means you decide.
+- After the plan's yes and lock, run `reins-board transition <id> ready --note "plan approved"`. Until a `plan.md` exists, the app won't move the job to `ready`, and `promote` skips it.
+
 ## 1. Size the job
 
 - **Tiny** (a typo, a one-line rename, no new behaviour): skip research and the plan. Build in a job copy, run `checks/run`, get a review, and ask a human to merge.

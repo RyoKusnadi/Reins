@@ -9,8 +9,12 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::ask::{
+    ask_id_base, check_ask_text, read_ask, recipe, resolve, Options, Reading, RecipeStep,
+    WAITING_FOR_PLAN,
+};
 use crate::board::{
-    add_job, atomic_write, init_board, load_board, load_speeds, now_epoch, promote_jobs,
+    add_ask_job, add_job, atomic_write, init_board, load_board, load_speeds, now_epoch, promote_jobs,
     transition_job, validate_job_id,
 };
 use crate::health::{parse_iso_utc_epoch, run_health};
@@ -695,6 +699,13 @@ fn app_transition_job(
         .iter()
         .find(|j| j.id == id)
         .ok_or_else(|| (404, format!("job '{id}' not found on board")))?;
+    if cur.status == "inbox"
+        && new_status == "ready"
+        && cur.note == WAITING_FOR_PLAN
+        && !repo.join("plans").join(id).join("plan.md").is_file()
+    {
+        return Err((409, format!("job '{id}' is waiting for its plan")));
+    }
     let legal = match cur.status.as_str() {
         "inbox" => matches!(new_status, "ready" | "parked"),
         "parked" => new_status == "ready",
@@ -1075,6 +1086,149 @@ fn handle_get_plans(repo: &Path) -> (u16, String, String, Vec<u8>) {
     let mut root = BTreeMap::new();
     root.insert("ok".to_string(), Value::Bool(true));
     root.insert("plans".to_string(), Value::Array(items));
+    json_ok(200, "OK", Value::Object(root))
+}
+
+fn parse_ask_body(body: &[u8]) -> Result<Value, (u16, String, String, Vec<u8>)> {
+    let text = std::str::from_utf8(body)
+        .map_err(|_| json_error(400, "Bad Request", "request body must be utf-8 json"))?;
+    json::parse(text).map_err(|e| json_error(400, "Bad Request", &format!("invalid json: {e}")))
+}
+
+fn read_ask_request(
+    repo: &Path,
+    val: &Value,
+) -> Result<(String, Options, Reading), (u16, String, String, Vec<u8>)> {
+    let raw = val.get("text").and_then(|v| v.as_str()).unwrap_or("");
+    let text = check_ask_text(raw).map_err(|e| json_error(400, "Bad Request", &e))?;
+    let opts = Options::from_value(val.get("options"))
+        .map_err(|e| json_error(400, "Bad Request", &e))?;
+    let board = load_board(repo).ok();
+    let reading = read_ask(text, board.as_ref());
+    Ok((text.to_string(), opts, reading))
+}
+
+fn ask_payload(reading: &Reading, opts: &Options) -> BTreeMap<String, Value> {
+    let mut root = BTreeMap::new();
+    root.insert("ok".to_string(), Value::Bool(true));
+    root.insert("reading".to_string(), reading.to_value());
+    root.insert("resolved".to_string(), resolve(reading, opts).to_value());
+    root.insert(
+        "recipe".to_string(),
+        Value::Array(recipe(reading, opts).iter().map(RecipeStep::to_value).collect()),
+    );
+    root
+}
+
+fn handle_read_ask(repo: &Path, body: &[u8]) -> (u16, String, String, Vec<u8>) {
+    let val = match parse_ask_body(body) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    match read_ask_request(repo, &val) {
+        Ok((_, opts, reading)) => json_ok(200, "OK", Value::Object(ask_payload(&reading, &opts))),
+        Err(e) => e,
+    }
+}
+
+const MAX_ASK_ID_TRIES: usize = 100;
+
+fn claim_ask_dir(repo: &Path, text: &str) -> Result<(String, PathBuf), String> {
+    let plans_root = repo.join("plans");
+    fs::create_dir_all(&plans_root).map_err(|e| format!("can't make plans/: {e}"))?;
+    let board = load_board(repo).ok();
+    let base = ask_id_base(text);
+    for n in 1..=MAX_ASK_ID_TRIES {
+        let id = if n == 1 { base.clone() } else { format!("{base}-{n}") };
+        validate_job_id(&id)?;
+        if board.as_ref().and_then(|b| b.find(&id)).is_some() {
+            continue;
+        }
+        let dir = plans_root.join(&id);
+        match fs::create_dir(&dir) {
+            Ok(()) => return Ok((id, dir)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("can't make plans/{id}: {e}")),
+        }
+    }
+    Err("too many asks with the same words".to_string())
+}
+
+fn handle_post_ask(repo: &Path, body: &[u8]) -> (u16, String, String, Vec<u8>) {
+    let val = match parse_ask_body(body) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let (text, opts, reading) = match read_ask_request(repo, &val) {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
+    if reading.humans_only {
+        return json_error(
+            403,
+            "Forbidden",
+            "this ask changes tripwires: only humans change these, by hand",
+        );
+    }
+    if !repo.join(".reins").join("board").join("board.json").is_file() {
+        if let Err(e) = init_board(repo) {
+            return json_error(500, "Internal Server Error", &e);
+        }
+    }
+    let (id, dir) = match claim_ask_dir(repo, &text) {
+        Ok(c) => c,
+        Err(e) => return json_error(409, "Conflict", &e),
+    };
+    let mut record = BTreeMap::new();
+    record.insert("id".to_string(), Value::Str(id.clone()));
+    record.insert("text".to_string(), Value::Str(text));
+    record.insert("options".to_string(), opts.to_value());
+    record.insert("reading".to_string(), reading.to_value());
+    record.insert("asked_at".to_string(), Value::Int(now_epoch() as i64));
+    let record = Value::Object(record);
+    if let Err(e) = atomic_write(&dir.join("ask.json"), record.to_pretty_string().as_bytes()) {
+        let _ = fs::remove_dir(&dir);
+        return json_error(500, "Internal Server Error", &e);
+    }
+    let job = match add_ask_job(repo, &id, &reading.risk, reading.areas.clone()) {
+        Ok(j) => j,
+        Err(e) => return json_error(409, "Conflict", &e),
+    };
+    let mut root = ask_payload(&reading, &opts);
+    root.insert("id".to_string(), Value::Str(id));
+    root.insert("job".to_string(), job.to_value());
+    json_ok(200, "OK", Value::Object(root))
+}
+
+fn handle_get_asks(repo: &Path) -> (u16, String, String, Vec<u8>) {
+    let mut items = Vec::new();
+    if let Ok(canon_plans) = fs::canonicalize(repo.join("plans")) {
+        let mut dirs: Vec<PathBuf> = fs::read_dir(&canon_plans)
+            .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect())
+            .unwrap_or_default();
+        dirs.sort();
+        for dir in dirs {
+            let Some(id) = dir.file_name().and_then(|s| s.to_str()) else { continue };
+            if validate_job_id(id).is_err() || dir.join("plan.md").exists() {
+                continue;
+            }
+            let Some(ask_file) = canonical_child_file(&canon_plans, &dir.join("ask.json")) else {
+                continue;
+            };
+            let Ok(val) = fs::read_to_string(&ask_file).map_err(|_| ()).and_then(|s| json::parse(&s).map_err(|_| ())) else {
+                continue;
+            };
+            let mut m = BTreeMap::new();
+            m.insert("id".to_string(), Value::Str(id.to_string()));
+            for key in ["text", "reading", "options", "asked_at"] {
+                m.insert(key.to_string(), val.get(key).cloned().unwrap_or(Value::Null));
+            }
+            items.push(Value::Object(m));
+        }
+    }
+    let mut root = BTreeMap::new();
+    root.insert("ok".to_string(), Value::Bool(true));
+    root.insert("asks".to_string(), Value::Array(items));
     json_ok(200, "OK", Value::Object(root))
 }
 
@@ -1628,6 +1782,9 @@ fn handle_client(mut stream: TcpStream, config: Arc<AppConfig>, bound_port: u16)
         ("POST", ["api", "plans", raw_id, "request-change"]) => {
             handle_plan_decision(&config.repo, raw_id, "changes_requested", &req.body)
         }
+        ("GET", ["api", "asks"]) => handle_get_asks(&config.repo),
+        ("POST", ["api", "ask"]) => handle_post_ask(&config.repo, &req.body),
+        ("POST", ["api", "ask", "read"]) => handle_read_ask(&config.repo, &req.body),
         ("GET", ["api", "brief"]) => handle_get_brief(&config.repo),
         ("GET", ["api", "usage"]) => handle_get_usage(&config),
         ("POST", ["api", "voice"]) => handle_post_voice(&config.repo, &req.body),
