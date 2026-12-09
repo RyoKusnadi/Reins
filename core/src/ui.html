@@ -51,6 +51,12 @@
   #voiceBar{display:none;background:var(--panel);border-bottom:1px solid var(--line);padding:12px 22px}
   #voiceBar.open{display:block}
   .muted{color:var(--muted)}
+  .linkbtn{background:none;border:0;padding:0;color:var(--accent);font:inherit;font-family:ui-monospace,Menlo,monospace;cursor:pointer;text-decoration:underline}
+  .jobhead{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px}.jobhead h2{margin:0;font-family:ui-monospace,Menlo,monospace}
+  .leg{border-left:4px solid var(--line)}.leg.done{border-left-color:var(--ok)}.leg.now{border-left-color:#9cc3ff}.leg.waits{border-left-color:var(--warn)}.leg.parked{border-left-color:var(--accent)}.leg.wait{opacity:.65}
+  .leg h3{margin:0}.leg pre{margin:10px 0 0;max-height:220px;overflow:auto}
+  .no-proves .proves{display:none}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px}.grid .card{margin:0}
 </style>
 </head>
 <body>
@@ -62,7 +68,12 @@
       <button data-tab="jobs">Jobs</button>
       <button data-tab="brief">Brief</button>
     </div>
-    <div class="group" id="workshopGroup"><small>Workshop</small></div>
+    <div class="group" id="workshopGroup"><small>Workshop</small>
+      <button data-tab="playbook">Playbook</button>
+      <button data-tab="lessons">Lessons</button>
+      <button data-tab="checks">Checks</button>
+      <button data-tab="rules">Rules</button>
+    </div>
     <div class="group"><small>System</small>
       <button data-tab="health">Health</button>
       <button data-tab="usage">Usage</button>
@@ -110,6 +121,15 @@
     </div>
     <div class="card"><div id="speedsSummary" class="muted" style="margin-bottom:8px"></div><table><thead><tr><th>Job</th><th>Status</th><th>Risk</th><th>Areas</th><th>Owner</th><th>Action</th></tr></thead><tbody id="jobsBody"></tbody></table></div>
   </section>
+  <section id="tab-job" class="view">
+    <div class="row" style="margin-bottom:12px"><button id="jobBack" class="btn" type="button">← Jobs</button></div>
+    <div id="jobPageHead" class="jobhead"></div>
+    <div id="jobPageBody"></div>
+  </section>
+  <section id="tab-playbook" class="view"><div id="playbookBody" class="grid"></div></section>
+  <section id="tab-lessons" class="view"><div class="card"><table><thead><tr><th style="width:110px">Date</th><th style="width:200px">Job</th><th>Lesson</th></tr></thead><tbody id="lessonsBody"></tbody></table></div></section>
+  <section id="tab-checks" class="view"><div id="checksSummary" class="card"></div><div class="card"><table><thead><tr><th style="width:200px">Check</th><th class="proves">Proves</th><th style="width:90px">Result</th><th>Last line</th></tr></thead><tbody id="checksBody"></tbody></table></div></section>
+  <section id="tab-rules" class="view"><div id="rulesBody" class="grid"></div></section>
   <section id="tab-health" class="view">
     <div class="card row"><strong id="healthSummary">Checking...</strong><button id="repairBtn" class="btn" type="button">Run repair check</button></div>
     <div id="healthBody" class="card"></div>
@@ -156,16 +176,59 @@ async function api(path, opts = {}) {
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
-document.querySelectorAll('nav button').forEach(btn => {
-  btn.addEventListener('click', () => {
-    document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
-    document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
-    btn.classList.add('active');
-    activeTab = btn.dataset.tab;
-    document.getElementById('tab-' + activeTab).classList.add('active');
-    refreshAll();
-  });
-});
+const WORKSHOP_TABS = ['playbook', 'lessons', 'checks', 'rules'];
+let openJobId = '';
+function showView(name) {
+  const navTab = name === 'job' ? 'jobs' : name;
+  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b.dataset.tab === navTab));
+  document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+  activeTab = name;
+  document.getElementById('tab-' + name).classList.add('active');
+  refreshAll();
+}
+document.querySelectorAll('nav button').forEach(btn => btn.addEventListener('click', () => showView(btn.dataset.tab)));
+function openJob(id) {
+  openJobId = id;
+  document.getElementById('jobPageHead').innerHTML = '';
+  document.getElementById('jobPageBody').innerHTML = '<div class="card muted">Loading...</div>';
+  showView('job');
+}
+document.getElementById('jobBack').addEventListener('click', () => showView('jobs'));
+const LEG_WORD = { done: 'Done', now: 'Now', waits: 'Waits for your yes', parked: 'Parked', '': 'Not yet' };
+const LEG_TONE = { done: 'low', now: 'info', waits: 'warning', parked: 'danger', '': '' };
+function renderJobPage(d) {
+  const head = document.getElementById('jobPageHead');
+  const body = document.getElementById('jobPageBody');
+  if (!d || !d.ok) {
+    head.innerHTML = '';
+    body.innerHTML = `<div class="card">${esc(d?.error || 'Job not found')}</div>`;
+    return;
+  }
+  const j = d.job;
+  head.innerHTML = `<h2>${esc(j.id)}</h2><span class="tag ${esc(j.risk)}">Risk ${esc(j.risk)}</span><span class="pill">${esc(j.status)}</span>${j.note ? `<span class="muted">${esc(j.note)}</span>` : ''}`;
+  body.innerHTML = (d.legs || []).map(l => {
+    const st = LEG_WORD[l.state] ? l.state : '';
+    return `<div class="card leg ${st || 'wait'}">
+      <div class="row"><h3>${esc(l.name)}</h3><span class="muted">${esc(l.who)}</span><span style="flex:1"></span><span class="tag ${LEG_TONE[st]}">${LEG_WORD[st]}</span></div>
+      ${l.file ? `<div class="mono muted" style="margin-top:6px">${esc(l.file)}</div>` : ''}
+      ${l.excerpt ? `<pre>${esc(l.excerpt)}</pre>` : (l.file && st ? '<p class="muted" style="margin:8px 0 0">No file.</p>' : '')}
+      ${(l.tags || []).length ? `<div class="row" style="margin-top:10px">${l.tags.map(t => `<span class="tag">${esc(t)}</span>`).join('')}</div>` : ''}
+    </div>`;
+  }).join('');
+}
+const RESULT_TONE = { pass: 'low', fail: 'danger' };
+function renderWorkshop(w) {
+  if (!w || !w.ok) return;
+  document.getElementById('playbookBody').innerHTML = (w.playbook || []).map(s => `<div class="card"><h3>${esc(s.name)}</h3><p>${esc(s.description)}</p><span class="mono muted">${esc(s.folder)}</span></div>`).join('') || '<div class="card muted">No recipes yet.</div>';
+  document.getElementById('lessonsBody').innerHTML = (w.lessons || []).map(l => `<tr><td class="muted">${esc(l.date)}</td><td class="mono">${esc(l.job)}</td><td>${esc(l.text)}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">No lessons yet.</td></tr>';
+  const checks = w.checks || [];
+  const failed = checks.filter(c => c.result === 'fail').length;
+  const notRun = checks.filter(c => c.result === 'not run').length;
+  document.getElementById('tab-checks').classList.toggle('no-proves', !checks.some(c => c.proves));
+  document.getElementById('checksSummary').innerHTML = `<strong>${failed ? `${failed} of ${checks.length} checks failed` : `${checks.length - notRun} of ${checks.length} checks pass`}</strong><span class="muted">${notRun ? ` · ${notRun} not run yet` : ''} · from the last <span class="mono">checks/run</span></span>`;
+  document.getElementById('checksBody').innerHTML = checks.map(c => `<tr><td class="mono">${esc(c.name)}</td><td class="proves">${esc(c.proves)}</td><td><span class="tag ${RESULT_TONE[c.result] || ''}">${esc(c.result)}</span></td><td class="muted">${esc(c.detail)}</td></tr>`).join('');
+  document.getElementById('rulesBody').innerHTML = (w.rules || []).map(g => `<div class="card"><h3>${esc(g.heading)}</h3>${g.lead ? `<p class="muted">${esc(g.lead)}</p>` : ''}<ul>${(g.items || []).map(i => `<li>${esc(i)}</li>`).join('')}</ul></div>`).join('') || '<div class="card muted">No rules found in AGENTS.md.</div>';
+}
 const ASK_OPTS = [
   ['size', 'Size', [['auto', 'Auto'], ['tiny', 'Tiny'], ['full', 'Full']]],
   ['formal', 'Formal Check', [['auto', 'Auto'], ['always', 'Always'], ['skip', 'Skip']]],
@@ -265,6 +328,8 @@ document.getElementById('promoteBtn').addEventListener('click', async () => { aw
 document.getElementById('dispatchBtn').addEventListener('click', async () => { await api('/api/jobs/dispatch', { method: 'POST', body: '{"max_workers":1}' }); refreshAll(); });
 document.getElementById('repairBtn').addEventListener('click', async () => { await api('/api/health', { method: 'POST', body: '{"stale_seconds":600}' }); refreshAll(); });
 document.getElementById('jobsBody').addEventListener('click', async e => {
+  const open = e.target.closest('button[data-job-id]');
+  if (open) return openJob(open.dataset.jobId);
   const btn = e.target.closest('button[data-ready-id]');
   if (!btn) return;
   await api('/api/jobs/' + encodeURIComponent(btn.dataset.readyId) + '/transition', { method: 'POST', body: JSON.stringify({ status: 'ready' }) });
@@ -289,17 +354,23 @@ async function refreshAll(forceAll = true) {
     const needPlans = forceAll || activeTab === 'plans';
     const needBrief = forceAll || activeTab === 'brief';
     const needUsage = !lastUsageDone || activeTab === 'usage';
-    const [jobsData, healthData, plansData, briefData, usageData] = await Promise.all([
+    const needJobPage = activeTab === 'job' && openJobId;
+    const needWorkshop = WORKSHOP_TABS.includes(activeTab);
+    const [jobsData, healthData, plansData, briefData, usageData, jobPageData, workshopData] = await Promise.all([
       needJobs ? api('/api/jobs') : Promise.resolve(null),
       needHealth ? api('/api/health') : Promise.resolve(null),
       needPlans ? Promise.all([api('/api/plans'), api('/api/asks')]).then(([p, a]) => Object.assign(p, { asks: a.asks || [] })) : Promise.resolve(null),
       needBrief ? api('/api/brief') : Promise.resolve(null),
-      needUsage ? api('/api/usage') : Promise.resolve(null)
+      needUsage ? api('/api/usage') : Promise.resolve(null),
+      needJobPage ? api('/api/jobs/' + encodeURIComponent(openJobId) + '/page') : Promise.resolve(null),
+      needWorkshop ? api('/api/workshop') : Promise.resolve(null)
     ]);
+    if (jobPageData) renderJobPage(jobPageData);
+    if (workshopData) renderWorkshop(workshopData);
     if (jobsData) {
       const sp = jobsData.speeds || {};
       document.getElementById('speedsSummary').textContent = ['low', 'medium', 'high'].map(r => `${r}: speed ${sp[r]?.speed ?? 1} (streak ${sp[r]?.streak ?? 0})`).join(' | ');
-      document.getElementById('jobsBody').innerHTML = (jobsData.jobs || []).map(j => `<tr><td>${esc(j.id)}</td><td><span class="pill">${esc(j.status)}</span></td><td>${esc(j.risk)}</td><td>${esc((j.areas || []).join(', '))}</td><td>${esc(j.owner || '-')}</td><td>${(j.status === 'inbox' || j.status === 'parked') ? `<button class="btn" data-ready-id="${esc(j.id)}">Ready</button>` : ''}</td></tr>`).join('');
+      document.getElementById('jobsBody').innerHTML = (jobsData.jobs || []).map(j => `<tr><td><button class="linkbtn" data-job-id="${esc(j.id)}">${esc(j.id)}</button></td><td><span class="pill">${esc(j.status)}</span></td><td>${esc(j.risk)}</td><td>${esc((j.areas || []).join(', '))}</td><td>${esc(j.owner || '-')}</td><td>${(j.status === 'inbox' || j.status === 'parked') ? `<button class="btn" data-ready-id="${esc(j.id)}">Ready</button>` : ''}</td></tr>`).join('');
     }
     if (healthData) {
       document.getElementById('healthSummary').textContent = healthData.ok ? 'All workers healthy' : 'Attention needed';

@@ -58,6 +58,8 @@ check(st == 200, f"GET / returned {st}")
 for needle in ('<small>Work</small>', '<small>Workshop</small>', '<small>System</small>', 'id="askInput"',
                'id="askRead"', 'id="askOpts"', 'id="askRecipe"', 'Humans Only',
                'Asks waiting for a plan', 'Needs your yes', 'All plans',
+               'id="tab-job"', 'id="jobBack"', 'data-job-id', 'data-tab="playbook"', 'data-tab="lessons"',
+               'data-tab="checks"', 'data-tab="rules"', '/api/workshop',
                'data-tab="jobs"', 'data-tab="health"', 'data-tab="brief"', 'data-tab="usage"', 'Talk'):
     check(needle in page, f"the page is missing {needle}")
 
@@ -112,6 +114,44 @@ st, asks = call("GET", "/api/asks")
 check(first not in [a["id"] for a in asks["asks"]], "an ask with a plan is still listed as waiting")
 st, res = call("POST", f"/api/jobs/{first}/transition", {"status": "ready"})
 check(st == 200, f"an ask with a plan couldn't be made ready ({st} {res})")
+st, page = call("GET", f"/api/jobs/{first}/page", nonce=None)
+check(st == 200, f"the job page needs no nonce, but got {st}")
+legs = {l["key"]: l for l in page["legs"]}
+check([l["key"] for l in page["legs"]] == ["ask", "research", "plan", "build", "check", "review", "merge", "learn"], f"job page legs are {list(legs)}")
+check(legs["ask"]["excerpt"] == "Fix the typo in the brief title", f"the ask leg shows {legs['ask']['excerpt']!r}")
+check(legs["build"]["state"] == "now", f"a ready job's build leg is {legs['build']['state']!r}")
+st, res = call("GET", "/api/jobs/..%2Fetc/page", nonce=None)
+check(st == 400, f"a bad job id got {st}")
+st, res = call("GET", "/api/jobs/no-such-job/page", nonce=None)
+check(st == 404, f"an unknown job got {st}")
+st, res = call("POST", f"/api/jobs/{first}/page", {})
+check(st == 404, f"POST to the job page got {st}")
+
+(repo / "plans" / "etc-passwd").mkdir(exist_ok=True)
+(repo / "reviews").mkdir(exist_ok=True)
+outside = repo.parent / "outside.md"
+outside.write_text("OUTSIDE-SECRET")
+(repo / "reviews" / "etc-passwd.md").symlink_to(outside)
+st, page = call("GET", "/api/jobs/etc-passwd/page", nonce=None)
+check(st == 200 and "OUTSIDE-SECRET" not in json.dumps(page), "the job page followed a symlink out of the repo")
+legs = {l["key"]: l for l in page["legs"]}
+check(legs["plan"]["state"] == "now" and "Captain" in legs["plan"]["excerpt"], f"a waiting ask's plan leg is {legs['plan']}")
+
+skill = repo / ".agents" / "skills" / "captain"
+skill.mkdir(parents=True, exist_ok=True)
+(skill / "SKILL.md").write_text("---\nname: captain\ndescription: Leads a <b>job</b>.\n---\n")
+(repo / "memory").mkdir(exist_ok=True)
+(repo / "memory" / "lessons.md").write_text("# Lessons\n\n- 2026-12-10, demo: test first.\n")
+(repo / "checks").mkdir(exist_ok=True)
+(repo / "checks" / "folders.sh").write_text("#!/usr/bin/env bash\n# Every folder exists.\n")
+(repo / "checks" / "last.log").write_text("== folders (exit 1)\nmissing research/\n")
+(repo / "AGENTS.md").write_text("## Tripwires\n\nThey block:\n\n- sudo\n")
+st, shop = call("GET", "/api/workshop", nonce=None)
+check(st == 200, f"/api/workshop got {st}")
+check(shop["playbook"][0]["description"] == "Leads a <b>job</b>.", f"playbook is {shop['playbook']}")
+check(shop["lessons"][0]["job"] == "demo", f"lessons are {shop['lessons']}")
+check(shop["checks"][0]["result"] == "fail" and shop["checks"][0]["detail"] == "missing research/", f"checks are {shop['checks']}")
+check(shop["rules"][0]["items"] == ["sudo"], f"rules are {shop['rules']}")
 PY
 
 rg -q 'plans/<id>/ask.json' "$root/.agents/skills/captain/SKILL.md" || fail "the captain skill doesn't say how to pick up an ask"

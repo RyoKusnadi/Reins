@@ -1773,6 +1773,16 @@ fn handle_client(mut stream: TcpStream, config: Arc<AppConfig>, bound_port: u16)
         ("POST", ["api", "jobs", raw_id, "transition"]) => {
             handle_transition_job(&config.repo, raw_id, &req.body)
         }
+        ("GET", ["api", "jobs", raw_id, "page"]) => match crate::job_page::job_page(&config.repo, raw_id) {
+            Ok(page) => json_ok(200, "OK", page),
+            Err((400, e)) => json_error(400, "Bad Request", &e),
+            Err((404, e)) => json_error(404, "Not Found", &e),
+            Err((_, e)) => json_error(500, "Internal Server Error", &e),
+        },
+        ("GET", ["api", "workshop"]) => match crate::workshop::workshop(&config.repo) {
+            Ok(shop) => json_ok(200, "OK", shop),
+            Err(e) => json_error(500, "Internal Server Error", &e),
+        },
         ("GET", ["api", "health"]) => handle_get_health(&config.repo),
         ("POST", ["api", "health"]) => handle_post_health(&config.repo, &req.body),
         ("GET", ["api", "plans"]) => handle_get_plans(&config.repo),

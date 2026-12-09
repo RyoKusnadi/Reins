@@ -1,0 +1,386 @@
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use crate::ask::WAITING_FOR_PLAN;
+use crate::board::{load_board, validate_job_id, Job};
+use crate::json::{self, Value};
+
+pub const MAX_READ_BYTES: u64 = 65_536;
+pub const MAX_EXCERPT_CHARS: usize = 600;
+const READABLE_EXTENSIONS: &[&str] = &["md", "json", "log"];
+const MAX_LEARN_LINES: usize = 5;
+
+pub const LOOP: &[(&str, &str, &str)] = &[
+    ("ask", "Ask", "You"),
+    ("research", "Research", "Researcher"),
+    ("plan", "Plan", "Captain"),
+    ("build", "Build", "Autopilot"),
+    ("check", "Check", "Gates"),
+    ("review", "Review", "Reviewer"),
+    ("merge", "Merge", "You"),
+    ("learn", "Learn", "Memory"),
+];
+
+pub const DONE: &str = "done";
+pub const NOW: &str = "now";
+pub const WAITS: &str = "waits";
+pub const PARKED: &str = "parked";
+pub const NOT_YET: &str = "";
+
+pub fn read_inside(canon_repo: &Path, rel: &Path) -> Option<String> {
+    read_inside_with(canon_repo, rel, READABLE_EXTENSIONS)
+}
+
+pub fn read_inside_with(canon_repo: &Path, rel: &Path, extensions: &[&str]) -> Option<String> {
+    let ext = rel.extension()?.to_str()?;
+    if !extensions.contains(&ext) {
+        return None;
+    }
+    let canon = fs::canonicalize(canon_repo.join(rel)).ok()?;
+    let runtime = canon_repo.join(".reins").join("runtime");
+    if !canon.starts_with(canon_repo) || canon.starts_with(&runtime) || !canon.is_file() {
+        return None;
+    }
+    let canon_ext = canon.extension().and_then(|e| e.to_str())?;
+    if !extensions.contains(&canon_ext) {
+        return None;
+    }
+    let mut text = Vec::new();
+    File::open(&canon).ok()?.take(MAX_READ_BYTES).read_to_end(&mut text).ok()?;
+    Some(String::from_utf8_lossy(&text).into_owned())
+}
+
+fn clip(lines: Vec<&str>) -> String {
+    clip_text(&lines.join("\n"))
+}
+
+pub fn clip_text(joined: &str) -> String {
+    if joined.chars().count() <= MAX_EXCERPT_CHARS {
+        return joined.to_string();
+    }
+    let mut out: String = joined.chars().take(MAX_EXCERPT_CHARS - 1).collect();
+    out.push('…');
+    out
+}
+
+pub fn excerpt(text: &str) -> String {
+    clip(text.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).collect())
+}
+
+fn excerpt_tail(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).collect();
+    let mut kept: Vec<&str> = Vec::new();
+    let mut size = 0;
+    for line in lines.iter().rev() {
+        size += line.chars().count() + 1;
+        if size > MAX_EXCERPT_CHARS && !kept.is_empty() {
+            break;
+        }
+        kept.push(line);
+    }
+    kept.reverse();
+    clip(kept)
+}
+
+fn section(md: &str, heading: &str) -> String {
+    let target = format!("## {heading}");
+    md.lines()
+        .skip_while(|l| l.trim() != target)
+        .skip(1)
+        .take_while(|l| !l.trim_start().starts_with("## "))
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub fn leg_states(status: &str, has_plan: bool, decision: &str) -> Vec<&'static str> {
+    let (current, state) = match status {
+        "inbox" if !has_plan => ("plan", NOW),
+        "inbox" if decision == "approved" => ("build", NOT_YET),
+        "inbox" => ("plan", WAITS),
+        "ready" | "claimed" | "building" => ("build", NOW),
+        "checking" => ("check", NOW),
+        "review" => ("review", NOW),
+        "verified" => ("merge", WAITS),
+        "merge_queue" => ("merge", NOW),
+        "done" => return LOOP.iter().map(|_| DONE).collect(),
+        "parked" => ("build", PARKED),
+        _ => ("ask", NOW),
+    };
+    let at = LOOP.iter().position(|(k, _, _)| *k == current).unwrap_or(0);
+    LOOP.iter()
+        .enumerate()
+        .map(|(i, _)| match i.cmp(&at) {
+            std::cmp::Ordering::Less => DONE,
+            std::cmp::Ordering::Equal => state,
+            std::cmp::Ordering::Greater => NOT_YET,
+        })
+        .collect()
+}
+
+struct Leg {
+    file: String,
+    excerpt: String,
+    tags: Vec<String>,
+}
+
+impl Leg {
+    fn new(file: &str, excerpt: String) -> Self {
+        Self { file: file.to_string(), excerpt, tags: Vec::new() }
+    }
+}
+
+fn read_json(canon_repo: &Path, rel: &Path) -> Option<Value> {
+    json::parse(&read_inside(canon_repo, rel)?).ok()
+}
+
+fn research_note(canon_repo: &Path, id: &str, plan_md: &str) -> Option<(String, String)> {
+    let own = format!("research/{id}.md");
+    let mut candidates = vec![own];
+    for word in plan_md.split(|c: char| c.is_whitespace() || matches!(c, '`' | '(' | ')' | ',' | '[' | ']')) {
+        let word = word.trim_end_matches(['.', ':', ';']);
+        if word.starts_with("research/") && word.ends_with(".md") && !candidates.iter().any(|c| c == word) {
+            candidates.push(word.to_string());
+        }
+    }
+    candidates.into_iter().find_map(|rel| {
+        let text = read_inside(canon_repo, Path::new(&rel))?;
+        Some((rel, excerpt(&text)))
+    })
+}
+
+fn mentions(text: &str, id: &str) -> bool {
+    text.match_indices(id).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + id.len()..].chars().next();
+        let edge = |c: Option<char>| c.map_or(true, |c| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+        edge(before) && edge(after)
+    })
+}
+
+fn learn_lines(canon_repo: &Path, id: &str) -> String {
+    let mut found = Vec::new();
+    for rel in ["memory/lessons.md", "memory/decisions.md"] {
+        if let Some(text) = read_inside(canon_repo, Path::new(rel)) {
+            found.extend(text.lines().filter(|l| mentions(l, id)).map(|l| l.trim().to_string()));
+        }
+    }
+    found.truncate(MAX_LEARN_LINES);
+    clip(found.iter().map(String::as_str).collect())
+}
+
+pub fn job_page(repo: &Path, id: &str) -> Result<Value, (u16, String)> {
+    validate_job_id(id).map_err(|e| (400, e))?;
+    let canon_repo: PathBuf = fs::canonicalize(repo).map_err(|e| (500, format!("can't read the repo: {e}")))?;
+    let board = load_board(repo).map_err(|e| (404, e))?;
+    let job: &Job = board.find(id).ok_or_else(|| (404, format!("job '{id}' not found on board")))?;
+    let plan_dir = Path::new("plans").join(id);
+
+    let plan_md = read_inside(&canon_repo, &plan_dir.join("plan.md"));
+    let decision = read_json(&canon_repo, &plan_dir.join("decision.json"))
+        .and_then(|v| v.get("decision").and_then(|d| d.as_str()).map(str::to_string))
+        .unwrap_or_else(|| "pending".to_string());
+    let ask = read_json(&canon_repo, &plan_dir.join("ask.json"));
+    let state = read_json(&canon_repo, &Path::new(".reins").join("state").join(format!("{id}.json")));
+    let plan_text = plan_md.clone().unwrap_or_default();
+
+    let ask_leg = match ask.as_ref().and_then(|a| a.get("text")).and_then(|t| t.as_str()) {
+        Some(text) => Leg::new(&format!("plans/{id}/ask.json"), excerpt(text)),
+        None => Leg::new(&format!("plans/{id}/plan.md"), excerpt(&section(&plan_text, "Ask"))),
+    };
+    let research_leg = match research_note(&canon_repo, id, &plan_text) {
+        Some((file, text)) => Leg::new(&file, text),
+        None => Leg::new(&format!("research/{id}.md"), String::new()),
+    };
+    let mut plan_leg = match &plan_md {
+        Some(md) => {
+            let title = md.lines().find(|l| l.starts_with("# ")).unwrap_or("").trim_start_matches("# ");
+            let mut leg = Leg::new(&format!("plans/{id}/plan.md"), excerpt(&format!("{title}\nRisk: {}", section(md, "Risk"))));
+            leg.tags.push(format!("Decision · {decision}"));
+            leg
+        }
+        None if job.note == WAITING_FOR_PLAN => Leg::new(&format!("plans/{id}/plan.md"), "Waits for the Captain to write the plan.".to_string()),
+        None => Leg::new(&format!("plans/{id}/plan.md"), String::new()),
+    };
+    if plan_md.is_some() && job.locked_risk != job.risk && !job.locked_risk.is_empty() {
+        plan_leg.tags.push(format!("Locked risk · {}", job.locked_risk));
+    }
+    let mut build_leg = Leg::new(
+        &format!("plans/{id}/progress.md"),
+        read_inside(&canon_repo, &plan_dir.join("progress.md")).map(|t| excerpt(&t)).unwrap_or_default(),
+    );
+    if let Some(st) = &state {
+        for key in ["status", "rounds", "tokens"] {
+            match st.get(key) {
+                Some(Value::Str(s)) => build_leg.tags.push(format!("{key} · {s}")),
+                Some(Value::Int(n)) => build_leg.tags.push(format!("{key} · {n}")),
+                _ => {}
+            }
+        }
+    }
+    let check_rel = Path::new(".reins").join("jobs").join(id).join("checks").join("last.log");
+    let check_leg = Leg::new(
+        &format!(".reins/jobs/{id}/checks/last.log"),
+        read_inside(&canon_repo, &check_rel).map(|t| excerpt_tail(&t)).unwrap_or_default(),
+    );
+    let review_leg = Leg::new(
+        &format!("reviews/{id}.md"),
+        read_inside(&canon_repo, &Path::new("reviews").join(format!("{id}.md"))).map(|t| excerpt(&t)).unwrap_or_default(),
+    );
+    let mut merge_leg = Leg::new("", String::new());
+    if job.risk == "high" {
+        merge_leg.tags.push("High risk · always by hand".to_string());
+    }
+    if !job.merge_commit.is_empty() {
+        merge_leg.tags.push(format!("Merged · {}", job.merge_commit));
+    } else if !job.commit_hash.is_empty() {
+        merge_leg.tags.push(format!("Commit · {}", job.commit_hash));
+    }
+    let learn_leg = Leg::new("memory/lessons.md · memory/decisions.md", learn_lines(&canon_repo, id));
+
+    let legs = [ask_leg, research_leg, plan_leg, build_leg, check_leg, review_leg, merge_leg, learn_leg];
+    let states = leg_states(&job.status, plan_md.is_some(), &decision);
+    let leg_values: Vec<Value> = LOOP
+        .iter()
+        .zip(legs)
+        .zip(states)
+        .map(|(((key, name, who), leg), st)| {
+            let mut m = BTreeMap::new();
+            m.insert("key".to_string(), Value::Str(key.to_string()));
+            m.insert("name".to_string(), Value::Str(name.to_string()));
+            m.insert("who".to_string(), Value::Str(who.to_string()));
+            m.insert("state".to_string(), Value::Str(st.to_string()));
+            m.insert("file".to_string(), Value::Str(leg.file));
+            m.insert("excerpt".to_string(), Value::Str(leg.excerpt));
+            m.insert("tags".to_string(), Value::Array(leg.tags.into_iter().map(Value::Str).collect()));
+            Value::Object(m)
+        })
+        .collect();
+
+    let mut root = BTreeMap::new();
+    root.insert("ok".to_string(), Value::Bool(true));
+    root.insert("job".to_string(), job.to_value());
+    root.insert("state".to_string(), state.unwrap_or(Value::Null));
+    root.insert("legs".to_string(), Value::Array(leg_values));
+    Ok(Value::Object(root))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::board::{add_ask_job, add_job, init_board, transition_job};
+
+    fn temp_repo(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("reins-jobpage-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("plans")).unwrap();
+        init_board(&dir).unwrap();
+        fs::canonicalize(&dir).unwrap()
+    }
+
+    fn states(v: &Value) -> Vec<String> {
+        v.get("legs").unwrap().as_array().unwrap().iter().map(|l| l.get("state").unwrap().as_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn every_status_maps_to_legs() {
+        let at = |status: &str, plan: bool, decision: &str| {
+            let s = leg_states(status, plan, decision);
+            assert_eq!(s.len(), LOOP.len());
+            s.iter().position(|x| *x != DONE).map(|i| (LOOP[i].0, s[i]))
+        };
+        assert_eq!(at("inbox", false, "pending"), Some(("plan", NOW)));
+        assert_eq!(at("inbox", true, "pending"), Some(("plan", WAITS)));
+        assert_eq!(at("inbox", true, "approved"), Some(("build", NOT_YET)));
+        for s in ["ready", "claimed", "building"] {
+            assert_eq!(at(s, true, "approved"), Some(("build", NOW)), "{s}");
+        }
+        assert_eq!(at("checking", true, "approved"), Some(("check", NOW)));
+        assert_eq!(at("review", true, "approved"), Some(("review", NOW)));
+        assert_eq!(at("verified", true, "approved"), Some(("merge", WAITS)));
+        assert_eq!(at("merge_queue", true, "approved"), Some(("merge", NOW)));
+        assert_eq!(at("done", true, "approved"), None);
+        assert_eq!(at("parked", true, "approved"), Some(("build", PARKED)));
+        assert_eq!(leg_states("parked", true, "approved").last(), Some(&NOT_YET));
+    }
+
+    #[test]
+    fn waiting_ask_shows_the_ask() {
+        let repo = temp_repo("ask");
+        fs::create_dir_all(repo.join("plans/fix-typo")).unwrap();
+        fs::write(repo.join("plans/fix-typo/ask.json"), r#"{"text":"Fix the <b>typo</b>"}"#).unwrap();
+        add_ask_job(&repo, "fix-typo", "low", vec![]).unwrap();
+        let page = job_page(&repo, "fix-typo").unwrap();
+        let legs = page.get("legs").unwrap().as_array().unwrap();
+        assert_eq!(legs[0].get("excerpt").unwrap().as_str(), Some("Fix the <b>typo</b>"));
+        assert_eq!(legs[2].get("excerpt").unwrap().as_str(), Some("Waits for the Captain to write the plan."));
+        assert_eq!(&states(&page)[..3], ["done", "done", "now"]);
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn full_job_reads_its_files() {
+        let repo = temp_repo("full");
+        fs::create_dir_all(repo.join("plans/demo")).unwrap();
+        fs::create_dir_all(repo.join("reviews")).unwrap();
+        fs::create_dir_all(repo.join("memory")).unwrap();
+        fs::create_dir_all(repo.join("research")).unwrap();
+        fs::create_dir_all(repo.join(".reins/state")).unwrap();
+        fs::create_dir_all(repo.join(".reins/jobs/demo/checks")).unwrap();
+        fs::write(repo.join("plans/demo/plan.md"), "# Plan: demo\n\n## Ask\n\nAdd it.\n\n## Risk\n\nLow. Notes in `research/demo-notes.md`.\n").unwrap();
+        fs::write(repo.join("plans/demo/decision.json"), r#"{"decision":"approved"}"#).unwrap();
+        fs::write(repo.join("plans/demo/progress.md"), "# Progress\n\n- [x] Step 1\n").unwrap();
+        fs::write(repo.join("research/demo-notes.md"), "# Notes\nFound it.\n").unwrap();
+        fs::write(repo.join("reviews/demo.md"), "# Review\n\n## Round 1: PASS\n").unwrap();
+        fs::write(repo.join("memory/lessons.md"), "# Lessons\n\n- 2026-12-10, demo: test first.\n- 2026-12-10, demo-two: other.\n").unwrap();
+        fs::write(repo.join(".reins/state/demo.json"), r#"{"status":"active","rounds":2,"tokens":900}"#).unwrap();
+        let log: String = (0..400).map(|i| format!("line {i}\n")).collect();
+        fs::write(repo.join(".reins/jobs/demo/checks/last.log"), log).unwrap();
+        add_job(&repo, "demo", Some("low"), vec!["app.py".into()], vec![], false, false).unwrap();
+        transition_job(&repo, "demo", "review", None, None).unwrap();
+
+        let page = job_page(&repo, "demo").unwrap();
+        let legs = page.get("legs").unwrap().as_array().unwrap();
+        let ex = |i: usize| legs[i].get("excerpt").unwrap().as_str().unwrap().to_string();
+        assert_eq!(ex(0), "Add it.");
+        assert!(ex(1).contains("Found it."));
+        assert!(ex(2).starts_with("Plan: demo"));
+        assert!(ex(3).contains("Step 1"));
+        assert!(ex(4).ends_with("line 399"), "{}", ex(4));
+        assert!(ex(4).chars().count() <= MAX_EXCERPT_CHARS);
+        assert!(ex(5).contains("PASS"));
+        assert_eq!(ex(7), "- 2026-12-10, demo: test first.");
+        assert_eq!(states(&page), ["done", "done", "done", "done", "done", "now", "", ""]);
+        let tags = legs[3].get("tags").unwrap().as_array().unwrap();
+        assert!(tags.iter().any(|t| t.as_str() == Some("rounds · 2")));
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn reads_stay_inside_the_repo() {
+        let repo = temp_repo("walls");
+        let outside = repo.with_extension("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("secret.md"), "outside words").unwrap();
+        fs::create_dir_all(repo.join("reviews")).unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.md"), repo.join("reviews/leak.md")).unwrap();
+        assert_eq!(read_inside(&repo, Path::new("reviews/leak.md")), None);
+        fs::write(repo.join("reviews/key.pem"), "x").unwrap();
+        assert_eq!(read_inside(&repo, Path::new("reviews/key.pem")), None);
+        std::os::unix::fs::symlink(repo.join("reviews/key.pem"), repo.join("reviews/key.md")).unwrap();
+        assert_eq!(read_inside(&repo, Path::new("reviews/key.md")), None);
+        fs::create_dir_all(repo.join(".reins/runtime/demo")).unwrap();
+        fs::write(repo.join(".reins/runtime/demo/web.json"), "{}").unwrap();
+        std::os::unix::fs::symlink(repo.join(".reins/runtime/demo/web.json"), repo.join("reviews/runtime.json")).unwrap();
+        assert_eq!(read_inside(&repo, Path::new("reviews/runtime.json")), None);
+        fs::write(repo.join("reviews/big.md"), "x".repeat(200_000)).unwrap();
+        assert_eq!(read_inside(&repo, Path::new("reviews/big.md")).unwrap().len() as u64, MAX_READ_BYTES);
+        assert!(matches!(job_page(&repo, "../etc"), Err((400, _))));
+        assert!(matches!(job_page(&repo, "nope"), Err((404, _))));
+        let _ = fs::remove_dir_all(&repo);
+        let _ = fs::remove_dir_all(&outside);
+    }
+}
