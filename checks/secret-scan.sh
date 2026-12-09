@@ -84,6 +84,26 @@ assert st_can.returncode != 0, "Gate 1 allowed staged canary"
 subprocess.run(["git", "-C", str(r), "reset", "-q", "HEAD", "--", "app.py"], check=True)
 subprocess.run(["git", "-C", str(r), "checkout", "-q", "--", "app.py"], check=True)
 
+for odd_name, odd_bytes in (
+    ("big.txt", b"x" * (11 * 1024 * 1024) + canary.encode()),
+    ("wide.txt", b"\xff\xfe" + f"k = {canary}\n".encode("utf-16-le")),
+    ("wide-be.txt", f"k = {canary}\n".encode("utf-16-be")),
+    ("blob.bin", b"\x00\x01" + canary.encode() + b"\x00"),
+):
+    (r / odd_name).write_bytes(odd_bytes)
+    subprocess.run(["git", "-C", str(r), "add", odd_name], check=True)
+    st_odd = subprocess.run([scan, "--repo", str(r), "--staged"], capture_output=True, text=True)
+    assert st_odd.returncode != 0, f"Gate 1 missed canary in {odd_name}"
+    subprocess.run(["git", "-C", str(r), "rm", "-q", "--cached", odd_name], check=True)
+    (r / odd_name).unlink()
+
+(r / ".ENV").write_text("SECRET=1\n")
+subprocess.run(["git", "-C", str(r), "add", "-f", ".ENV"], check=True)
+st_upper = subprocess.run([scan, "--repo", str(r), "--staged"], capture_output=True, text=True)
+assert st_upper.returncode != 0 and "banned" in st_upper.stderr, "Gate 1 allowed staged .ENV"
+subprocess.run(["git", "-C", str(r), "rm", "-q", "--cached", ".ENV"], check=True)
+(r / ".ENV").unlink()
+
 r_clean = subprocess.run([scan, "--repo", str(r), "--notes", "--logs"], capture_output=True, text=True)
 assert r_clean.returncode == 0, f"decoy file in .reins/canary caused false positive: {r_clean.stdout} {r_clean.stderr}"
 
