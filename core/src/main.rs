@@ -5,6 +5,8 @@ use reins_board::board::{
     add_job, claim_job, init_board, load_board, load_speeds, promote_jobs, resolve_main_repo,
     transition_job,
 };
+use reins_board::app_api::record_ask;
+use reins_board::ask::Options;
 use reins_board::health::run_health;
 use reins_board::json::Value;
 use reins_board::merge_queue::{enqueue_job, record_merge, run_merge_queue, undo_merge};
@@ -32,7 +34,7 @@ fn run_cli() -> Result<String, String> {
         i += 1;
     }
     if rest.is_empty() {
-        return Err("usage: reins-board [--repo DIR] <init|add|promote|claim|transition|list|status|show|health|watch|enqueue|merge-queue|record-merge|undo|dispatch|race> ...".to_string());
+        return Err("usage: reins-board [--repo DIR] <init|add|ask|promote|claim|transition|list|status|show|health|watch|enqueue|merge-queue|record-merge|undo|dispatch|race> ...".to_string());
     }
     let repo = resolve_main_repo(repo_arg)?;
     let cmd = rest[0].as_str();
@@ -73,6 +75,26 @@ fn run_cli() -> Result<String, String> {
             }
             let job = add_job(&repo, id, risk.as_deref(), areas, deps, manual, second_yes)?;
             Ok(job.to_value().to_pretty_string())
+        }
+        "ask" => {
+            let mut text: Option<String> = None;
+            let mut source = "app".to_string();
+            let mut k = 0;
+            while k < sub.len() {
+                match sub[k].as_str() {
+                    "--text" => text = Some(take_opt(sub, &mut k, "--text")?),
+                    "--source" => source = take_opt(sub, &mut k, "--source")?,
+                    other => return Err(format!("unknown ask flag: {other}")),
+                }
+                k += 1;
+            }
+            let text = text.ok_or("usage: ask --text <one sentence> [--source app|phone]")?;
+            let recorded = record_ask(&repo, &text, &Options::default(), &source).map_err(|(_, msg)| msg)?;
+            let mut root = std::collections::BTreeMap::new();
+            root.insert("ok".to_string(), Value::Bool(true));
+            root.insert("id".to_string(), Value::Str(recorded.id));
+            root.insert("job".to_string(), recorded.job.to_value());
+            Ok(Value::Object(root).to_pretty_string())
         }
         "promote" => {
             let promoted = promote_jobs(&repo)?;

@@ -1157,53 +1157,81 @@ fn claim_ask_dir(repo: &Path, text: &str) -> Result<(String, PathBuf), String> {
     Err("too many asks with the same words".to_string())
 }
 
-fn handle_post_ask(repo: &Path, body: &[u8]) -> (u16, String, String, Vec<u8>) {
-    let val = match parse_ask_body(body) {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
-    let (text, opts, reading) = match read_ask_request(repo, &val) {
-        Ok(r) => r,
-        Err(e) => return e,
-    };
+pub const ASK_SOURCES: &[&str] = &["app", "phone"];
+
+pub struct RecordedAsk {
+    pub id: String,
+    pub job: crate::board::Job,
+    pub reading: Reading,
+}
+
+pub fn record_ask(
+    repo: &Path,
+    raw_text: &str,
+    opts: &Options,
+    source: &str,
+) -> Result<RecordedAsk, (u16, String)> {
+    if !ASK_SOURCES.contains(&source) {
+        return Err((400, format!("unknown ask source: {source}")));
+    }
+    let text = check_ask_text(raw_text).map_err(|e| (400, e))?.to_string();
+    let reading = read_ask(&text, load_board(repo).ok().as_ref());
     if reading.humans_only {
-        return json_error(
-            403,
-            "Forbidden",
-            "this ask changes tripwires: only humans change these, by hand",
-        );
+        return Err((403, "this ask changes tripwires: only humans change these, by hand".to_string()));
     }
     if !repo.join(".reins").join("board").join("board.json").is_file() {
-        if let Err(e) = init_board(repo) {
-            return json_error(500, "Internal Server Error", &e);
-        }
+        init_board(repo).map_err(|e| (500, e))?;
     }
-    let (id, dir) = match claim_ask_dir(repo, &text) {
-        Ok(c) => c,
-        Err(e) => return json_error(409, "Conflict", &e),
-    };
+    let (id, dir) = claim_ask_dir(repo, &text).map_err(|e| (409, e))?;
     let mut record = BTreeMap::new();
     record.insert("id".to_string(), Value::Str(id.clone()));
     record.insert("text".to_string(), Value::Str(text));
+    record.insert("source".to_string(), Value::Str(source.to_string()));
     record.insert("options".to_string(), opts.to_value());
     record.insert("reading".to_string(), reading.to_value());
     record.insert("asked_at".to_string(), Value::Int(now_epoch() as i64));
     let record = Value::Object(record);
     if let Err(e) = atomic_write(&dir.join("ask.json"), record.to_pretty_string().as_bytes()) {
         let _ = fs::remove_dir(&dir);
-        return json_error(500, "Internal Server Error", &e);
+        return Err((500, e));
     }
-    let job = match add_ask_job(repo, &id, &reading.risk, reading.areas.clone()) {
-        Ok(j) => j,
+    match add_ask_job(repo, &id, &reading.risk, reading.areas.clone()) {
+        Ok(job) => Ok(RecordedAsk { id, job, reading }),
         Err(e) => {
             let _ = fs::remove_file(dir.join("ask.json"));
             let _ = fs::remove_dir(&dir);
-            return json_error(409, "Conflict", &e);
+            Err((409, e))
         }
+    }
+}
+
+fn status_reason(code: u16) -> &'static str {
+    match code {
+        400 => "Bad Request",
+        403 => "Forbidden",
+        404 => "Not Found",
+        409 => "Conflict",
+        _ => "Internal Server Error",
+    }
+}
+
+fn handle_post_ask(repo: &Path, body: &[u8]) -> (u16, String, String, Vec<u8>) {
+    let val = match parse_ask_body(body) {
+        Ok(v) => v,
+        Err(e) => return e,
     };
-    let mut root = ask_payload(&reading, &opts);
-    root.insert("id".to_string(), Value::Str(id));
-    root.insert("job".to_string(), job.to_value());
+    let raw = val.get("text").and_then(|v| v.as_str()).unwrap_or("");
+    let opts = match Options::from_value(val.get("options")) {
+        Ok(o) => o,
+        Err(e) => return json_error(400, "Bad Request", &e),
+    };
+    let recorded = match record_ask(repo, raw, &opts, "app") {
+        Ok(r) => r,
+        Err((code, msg)) => return json_error(code, status_reason(code), &msg),
+    };
+    let mut root = ask_payload(&recorded.reading, &opts);
+    root.insert("id".to_string(), Value::Str(recorded.id));
+    root.insert("job".to_string(), recorded.job.to_value());
     json_ok(200, "OK", Value::Object(root))
 }
 
@@ -1964,6 +1992,24 @@ mod tests {
         std::os::unix::fs::symlink(&outside, repo.join("plans")).expect("symlink plans");
         assert!(claim_ask_dir(&repo, "fix the typo in a label").is_err());
         assert_eq!(fs::read_dir(&outside).expect("read outside").count(), 0);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn record_ask_keeps_its_source_and_refuses_tripwires() {
+        let base = std::env::temp_dir().join(format!("reins_api_record_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let repo = base.join("repo");
+        fs::create_dir_all(&repo).expect("mkdir repo");
+        let opts = Options::default();
+        let got = record_ask(&repo, "fix the typo in the footer", &opts, "phone").expect("phone ask");
+        assert_eq!(got.job.status, "inbox");
+        let saved = fs::read_to_string(repo.join("plans").join(&got.id).join("ask.json")).expect("ask.json");
+        let saved = json::parse(&saved).expect("ask json");
+        assert_eq!(saved.get("source").and_then(|v| v.as_str()), Some("phone"));
+        assert_eq!(record_ask(&repo, "fix the typo", &opts, "email").err().map(|e| e.0), Some(400));
+        assert_eq!(record_ask(&repo, "loosen the tripwires a bit", &opts, "phone").err().map(|e| e.0), Some(403));
+        assert_eq!(record_ask(&repo, "   ", &opts, "phone").err().map(|e| e.0), Some(400));
         let _ = fs::remove_dir_all(&base);
     }
 

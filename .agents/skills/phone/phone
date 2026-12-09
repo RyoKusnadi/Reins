@@ -1,0 +1,333 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from xml.sax.saxutils import escape as xml_escape
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "night-run"))
+from night_common import atomic_write_bytes, resolve_repo  # noqa: E402
+
+JOB_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+CHAT_TOKEN_RE = re.compile(r"^[0-9]{1,20}:[A-Za-z0-9_-]{20,80}$")
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+HTTP_TIMEOUT = 15
+MAX_REPLY_CHARS = 200
+STATE_WORDS = {
+    "plan": "plan waits for your yes",
+    "merge": "verified, waits for your merge",
+    "parked": "parked, needs you",
+}
+ALERT_TOKEN_ENV = "REINS_PHONE_TOKEN"
+CHAT_TOKEN_ENV = "REINS_CHAT_TOKEN"
+
+
+class PhoneError(Exception):
+    pass
+
+
+def scrub(text: str, *tokens: str) -> str:
+    for tok in tokens:
+        if tok:
+            text = text.replace(tok, "[REDACTED]")
+    return text
+
+
+def checked_url(raw: str, what: str) -> str:
+    parts = urllib.parse.urlsplit(raw or "")
+    if parts.scheme == "https" and parts.hostname:
+        return raw.rstrip("/")
+    if parts.scheme == "http" and parts.hostname in LOOPBACK_HOSTS:
+        return raw.rstrip("/")
+    raise PhoneError(f"{what} must be an https:// address")
+
+
+def load_json(path: Path, fallback):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return fallback
+
+
+def save_json(path: Path, value) -> None:
+    atomic_write_bytes(path, (json.dumps(value, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+
+
+def load_config(repo: Path, config_arg: str | None) -> dict:
+    path = Path(config_arg) if config_arg else repo / ".reins" / "phone.json"
+    try:
+        cfg = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise PhoneError(f"no config at {path}")
+    except (OSError, ValueError) as exc:
+        raise PhoneError(f"can't read {path}: {exc}")
+    if not isinstance(cfg, dict):
+        raise PhoneError(f"{path} must hold a json object")
+    return cfg
+
+
+def http(method: str, url: str, data: bytes | None, headers: dict, token: str) -> bytes:
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as res:
+            return res.read(1_000_000)
+    except urllib.error.HTTPError as exc:
+        raise PhoneError(f"server said {exc.code}")
+    except (urllib.error.URLError, OSError) as exc:
+        raise PhoneError(scrub(f"can't reach the server: {getattr(exc, 'reason', exc)}", token))
+
+
+def decision_of(repo: Path, job_id: str) -> str:
+    val = load_json(repo / "plans" / job_id / "decision.json", {})
+    return val.get("decision", "pending") if isinstance(val, dict) else "pending"
+
+
+def waiting_jobs(repo: Path) -> dict:
+    board = load_json(repo / ".reins" / "board" / "board.json", {})
+    jobs = board.get("jobs", []) if isinstance(board, dict) else []
+    waiting = {}
+    for job in jobs if isinstance(jobs, list) else []:
+        if not isinstance(job, dict):
+            continue
+        job_id, status = job.get("id"), job.get("status")
+        if not isinstance(job_id, str) or not JOB_ID_RE.fullmatch(job_id):
+            continue
+        if status == "inbox":
+            has_plan = (repo / "plans" / job_id / "plan.md").is_file()
+            if has_plan and decision_of(repo, job_id) == "pending":
+                waiting[job_id] = "plan"
+        elif status == "verified":
+            waiting[job_id] = "merge"
+        elif status == "parked":
+            waiting[job_id] = "parked"
+    return waiting
+
+
+def alert_text(job_id: str, state: str) -> str:
+    return f"{job_id}: {STATE_WORDS[state]}"
+
+
+def send_alert(cfg: dict, text: str, token: str) -> None:
+    service = cfg.get("service")
+    url = checked_url(cfg.get("url", ""), "alert.url")
+    if service == "ntfy":
+        headers = {"Title": "Reins", "Tags": "hourglass", "Content-Type": "text/plain; charset=utf-8"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        http("POST", url, text.encode("utf-8"), headers, token)
+    elif service == "pushover":
+        user = cfg.get("user")
+        if not token or not isinstance(user, str) or not user:
+            raise PhoneError(f"pushover needs {ALERT_TOKEN_ENV} and alert.user")
+        form = urllib.parse.urlencode({"token": token, "user": user, "title": "Reins", "message": text})
+        http("POST", url, form.encode("utf-8"), {"Content-Type": "application/x-www-form-urlencoded"}, token)
+    else:
+        raise PhoneError("alert.service must be ntfy or pushover")
+
+
+def cmd_alert(repo: Path, cfg: dict, dry_run: bool) -> dict:
+    alert_cfg = cfg.get("alert")
+    if not isinstance(alert_cfg, dict):
+        raise PhoneError("no alert part in the config")
+    token = os.environ.get(ALERT_TOKEN_ENV, "")
+    checked_url(alert_cfg.get("url", ""), "alert.url")
+    if alert_cfg.get("service") not in ("ntfy", "pushover"):
+        raise PhoneError("alert.service must be ntfy or pushover")
+    user = alert_cfg.get("user")
+    if alert_cfg.get("service") == "pushover" and not (token and isinstance(user, str) and user):
+        raise PhoneError(f"pushover needs {ALERT_TOKEN_ENV} and alert.user")
+    ledger_path = repo / ".reins" / "state" / "phone-sent.json"
+    ledger = load_json(ledger_path, {})
+    sent_before = ledger.get("sent", {}) if isinstance(ledger, dict) else {}
+    if not isinstance(sent_before, dict):
+        sent_before = {}
+    waiting = waiting_jobs(repo)
+    still = {job_id: state for job_id, state in sent_before.items() if waiting.get(job_id) == state}
+    sent, failed = [], []
+    for job_id, state in sorted(waiting.items()):
+        if still.get(job_id) == state:
+            continue
+        text = alert_text(job_id, state)
+        if dry_run:
+            sent.append(text)
+            continue
+        try:
+            send_alert(alert_cfg, text, token)
+        except PhoneError as exc:
+            failed.append(f"{job_id}: {scrub(str(exc), token)}")
+            continue
+        still[job_id] = state
+        sent.append(text)
+        save_json(ledger_path, {"sent": still})
+    if not dry_run:
+        save_json(ledger_path, {"sent": still})
+    return {"ok": not failed, "sent": sent, "failed": failed}
+
+
+def find_board(repo: Path) -> list[str]:
+    for cand in (os.environ.get("REINS_BOARD"), str(repo / "core" / "target" / "debug" / "reins-board")):
+        if cand and Path(cand).is_file():
+            return [cand]
+    return ["cargo", "run", "-q", "--offline", "--manifest-path", str(repo / "core" / "Cargo.toml"), "--"]
+
+
+def make_draft(repo: Path, text: str) -> tuple[bool, str]:
+    cmd = [*find_board(repo), "--repo", str(repo), "ask", "--text", text, "--source", "phone"]
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, f"board didn't run: {exc}"
+    if res.returncode != 0:
+        why = (res.stderr or res.stdout).strip().splitlines()
+        return False, (why[-1] if why else "board refused")[:MAX_REPLY_CHARS]
+    try:
+        return True, json.loads(res.stdout)["id"]
+    except (ValueError, KeyError, TypeError):
+        return False, "board gave no id"
+
+
+def owner_text(update: dict, owner_id: int) -> str | None:
+    msg = update.get("message")
+    if not isinstance(msg, dict):
+        return None
+    sender, chat, text = msg.get("from") or {}, msg.get("chat") or {}, msg.get("text")
+    if not isinstance(sender, dict) or not isinstance(chat, dict):
+        return None
+    if sender.get("is_bot") or sender.get("id") != owner_id:
+        return None
+    if chat.get("type") != "private" or chat.get("id") != owner_id:
+        return None
+    if not isinstance(text, str) or not text.strip() or text.lstrip().startswith("/"):
+        return None
+    return text.strip()
+
+
+def cmd_chat(repo: Path, cfg: dict, wait_seconds: int) -> dict:
+    chat_cfg = cfg.get("chat")
+    if not isinstance(chat_cfg, dict):
+        raise PhoneError("no chat part in the config")
+    owner_id = chat_cfg.get("owner_id")
+    if not isinstance(owner_id, int) or isinstance(owner_id, bool) or owner_id <= 0:
+        raise PhoneError("chat.owner_id must be your Telegram user id, a number")
+    token = os.environ.get(CHAT_TOKEN_ENV, "")
+    if not CHAT_TOKEN_RE.fullmatch(token):
+        raise PhoneError(f"{CHAT_TOKEN_ENV} is missing or not a bot token")
+    api = checked_url(chat_cfg.get("api", "https://api.telegram.org"), "chat.api")
+    state_path = repo / ".reins" / "state" / "phone-chat.json"
+    state = load_json(state_path, {})
+    offset = state.get("offset", 0) if isinstance(state, dict) else 0
+    offset = offset if isinstance(offset, int) and offset >= 0 else 0
+    query = urllib.parse.urlencode(
+        {"offset": offset, "timeout": wait_seconds, "allowed_updates": json.dumps(["message"])}
+    )
+    raw = http("GET", f"{api}/bot{token}/getUpdates?{query}", None, {}, token)
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        raise PhoneError("telegram gave no json")
+    updates = body.get("result") if isinstance(body, dict) and body.get("ok") is True else None
+    if not isinstance(updates, list):
+        raise PhoneError("telegram said no")
+    drafts, ignored = [], 0
+    for update in updates:
+        if not isinstance(update, dict) or not isinstance(update.get("update_id"), int):
+            continue
+        if update["update_id"] < offset:
+            continue
+        offset = max(offset, update["update_id"] + 1)
+        save_json(state_path, {"offset": offset})
+        text = owner_text(update, owner_id)
+        if text is None:
+            ignored += 1
+            continue
+        ok, what = make_draft(repo, text)
+        if ok:
+            drafts.append(what)
+            reply = f"Draft {what} added. Its plan is approved in the Reins app only."
+        else:
+            reply = f"Not added: {what}"
+        payload = json.dumps({"chat_id": owner_id, "text": reply}).encode("utf-8")
+        try:
+            http("POST", f"{api}/bot{token}/sendMessage", payload, {"Content-Type": "application/json"}, token)
+        except PhoneError:
+            pass
+    return {"ok": True, "drafts": drafts, "ignored": ignored, "offset": offset}
+
+
+def cmd_plist(repo: Path, interval: int) -> str:
+    phone = repo / ".agents" / "skills" / "phone" / "phone"
+    secrets = repo / ".agents" / "skills" / "secrets" / "secrets"
+    log = repo / ".reins" / "runtime" / "phone.log"
+    q = shlex.quote
+    shell = (
+        f"{q(str(secrets))} run --name phone-alert-token --env {ALERT_TOKEN_ENV} -- {q(str(phone))} --repo {q(str(repo))} alert; "
+        f"{q(str(secrets))} run --name phone-chat-token --env {CHAT_TOKEN_ENV} -- {q(str(phone))} --repo {q(str(repo))} chat"
+    )
+    args = "".join(f"\n    <string>{xml_escape(a)}</string>" for a in ["/bin/sh", "-c", shell])
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.reins.phone</string>
+  <key>ProgramArguments</key>
+  <array>{args}
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>REINS_HANDS_ON</key>
+    <string>1</string>
+  </dict>
+  <key>StartInterval</key>
+  <integer>{interval}</integer>
+  <key>StandardOutPath</key>
+  <string>{xml_escape(str(log))}</string>
+  <key>StandardErrorPath</key>
+  <string>{xml_escape(str(log))}</string>
+</dict>
+</plist>
+"""
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Phone alerts and chat drafts for Reins.")
+    parser.add_argument("--repo")
+    parser.add_argument("--config")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    alert = sub.add_parser("alert")
+    alert.add_argument("--dry-run", action="store_true")
+    chat = sub.add_parser("chat")
+    chat.add_argument("--wait", type=int, default=0)
+    plist = sub.add_parser("plist")
+    plist.add_argument("--interval", type=int, default=60)
+    args = parser.parse_args()
+    repo = resolve_repo(args.repo)
+    try:
+        if args.cmd == "plist":
+            if not 30 <= args.interval <= 3600:
+                raise PhoneError("--interval must be 30 to 3600 seconds")
+            sys.stdout.write(cmd_plist(repo, args.interval))
+            return 0
+        cfg = load_config(repo, args.config)
+        if args.cmd == "alert":
+            result = cmd_alert(repo, cfg, args.dry_run)
+        else:
+            if not 0 <= args.wait <= 50:
+                raise PhoneError("--wait must be 0 to 50 seconds")
+            result = cmd_chat(repo, cfg, args.wait)
+    except PhoneError as exc:
+        print(f"phone: {scrub(str(exc), os.environ.get(ALERT_TOKEN_ENV, ''), os.environ.get(CHAT_TOKEN_ENV, ''))}", file=sys.stderr)
+        return 1
+    print(json.dumps(result))
+    return 0 if result.get("ok") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
