@@ -70,7 +70,13 @@ WRITE_CODE = re.compile(
     re.I,
 )
 REACHES_OUT = re.compile(r"expanduser|environ|getenv|\bHOME\b|homedir|chdir|process\.env|['\"]~|\bENV\[")
-ENV_DUMP = re.compile(r"\b(?:os\.environ|process\.env|ENV\b|os\.getenv)")
+ENV_DUMP = re.compile(r"\b(?:environb?|getenv|process\.env|ENV)\b")
+ENV_ASSIGN = re.compile(
+    r"\b(?:os\.)?environ\s*\[\s*(['\"])\w+\1\s*\]\s*=(?!=)"
+    r"|\bprocess\.env(?:\.\w+|\[\s*(['\"])\w+\2\s*\])\s*=(?!=)"
+    r"|\bENV\[\s*(['\"])\w+\3\s*\]\s*=(?!=)"
+)
+ENV_LIST_ACTIONS = {"variable", "export", "arrayvar"}
 HISTFILE_REF = re.compile(r"\$(?:HISTFILE\b|\{HISTFILE[^}]*\})")
 STRING_LITERAL = re.compile(r"(['\"])((?:\\.|(?!\1).)*?)\1")
 GIT_SAFE_CONFIG = ("color.", "user.", "advice.", "log.", "format.", "column.", "status.", "grep.", "i18n.", "init.defaultbranch")
@@ -607,7 +613,7 @@ def check_code(code, ctx, inline=True):
             return read_blocked(secret)
     if inline and not ctx.hands_on and "REINS_HANDS_ON" in code:
         return "Tripwire: REINS_HANDS_ON can only be set by a human."
-    if inline and not ctx.hands_on and ENV_DUMP.search(code):
+    if inline and not ctx.hands_on and ENV_DUMP.search(ENV_ASSIGN.sub("", code)):
         return "Tripwire: printing environment settings can expose secrets."
     if ctx.hands_on or not WRITE_CODE.search(code):
         return None
@@ -764,6 +770,12 @@ def check_command(name, rest, ctx, stdin):
             return "Tripwire: printing the environment can show secrets."
         return check_command(os.path.basename(left[0]), left[1:], ctx, stdin)
     if not ctx.hands_on:
+        if name in SHELLS or name in INTERPRETERS or re.fullmatch(r"python3(\.\d+)?", name):
+            helper_at = next((i for i, a in enumerate(rest) if os.path.basename(a) == "secrets"), None)
+            if helper_at is not None:
+                problem = check_command("secrets", rest[helper_at + 1:], ctx, stdin)
+                if problem:
+                    return problem
         if name == "set" and (
             not rest
             or any(
@@ -772,7 +784,11 @@ def check_command(name, rest, ctx, stdin):
             )
         ):
             return "Tripwire: printing environment settings can expose secrets."
-        if name == "compgen" and any(a.startswith("-") and ("v" in a[1:] or "e" in a[1:]) for a in rest):
+        if name == "compgen" and (
+            any(a.startswith("-") and not a.startswith("-A") and ("v" in a[1:] or "e" in a[1:]) for a in rest)
+            or any(a == "-A" and rest[i + 1:i + 2] and rest[i + 1] in ENV_LIST_ACTIONS for i, a in enumerate(rest))
+            or any(a.startswith("-A") and a[2:] in ENV_LIST_ACTIONS for a in rest)
+        ):
             return "Tripwire: printing environment settings can expose secrets."
         if name in ("history", "fc"):
             return "Tripwire: reading shell history is blocked."
@@ -805,7 +821,10 @@ def check_command(name, rest, ctx, stdin):
                 idx += 1
             allowed_roots = tuple(Path(os.path.realpath(t)) for t in ("/tmp", "/var/folders"))
             if bad_opts or not kc_args or not all(
-                (p := resolve(k, ctx.cwd)) is not None and any(inside(p, r) for r in allowed_roots)
+                k.strip()
+                and k.endswith(".keychain-db")
+                and (p := resolve(k, ctx.cwd)) is not None
+                and any(inside(p, r) for r in allowed_roots)
                 for k in kc_args
             ):
                 return "Tripwire: querying real keychain secrets requires a human (REINS_HANDS_ON=1)."
@@ -962,7 +981,7 @@ def check_shell(command, ctx):
         name, rest = os.path.basename(args[0]), args[1:]
         if name in ("export", "declare", "local", "readonly", "typeset"):
             if not ctx.hands_on and (
-                not rest
+                not any(not a.startswith(("-", "+")) for a in rest)
                 or any(a.startswith("-") and not a.startswith("--") and "p" in a[1:] for a in rest)
             ):
                 return "Tripwire: printing environment settings can expose secrets."
