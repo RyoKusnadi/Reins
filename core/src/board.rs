@@ -751,6 +751,9 @@ pub fn transition_job(
     let job = board
         .find_mut(id)
         .ok_or_else(|| format!("job '{id}' not found on board"))?;
+    if new_status == "ready" && job.note == crate::ask::WAITING_FOR_PLAN && !repo.join("plans").join(id).join("plan.md").is_file() {
+        return Err(format!("job '{id}' is waiting for its plan"));
+    }
     job.status = new_status.to_string();
     if matches!(new_status, "done" | "parked" | "ready") {
         job.owner = None;
@@ -889,5 +892,21 @@ mod tests {
         assert!(validate_job_id("../etc").is_err());
         assert!(validate_job_id("..").is_err());
         assert!(validate_job_id("a/b").is_err());
+    }
+
+    #[test]
+    fn waiting_ask_needs_its_plan_before_ready() {
+        let repo = std::env::temp_dir().join(format!("reins-board-askgate-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&repo);
+        fs::create_dir_all(repo.join("plans/ask-one")).unwrap();
+        init_board(&repo).unwrap();
+        add_ask_job(&repo, "ask-one", "low", vec![]).unwrap();
+        assert!(transition_job(&repo, "ask-one", "ready", None, Some("plan approved")).is_err());
+        transition_job(&repo, "ask-one", "parked", None, None).unwrap();
+        assert!(transition_job(&repo, "ask-one", "ready", None, None).is_err());
+        fs::write(repo.join("plans/ask-one/plan.md"), "# Plan\n").unwrap();
+        let job = transition_job(&repo, "ask-one", "ready", None, Some("plan approved")).unwrap();
+        assert_eq!(job.status, "ready");
+        let _ = fs::remove_dir_all(&repo);
     }
 }

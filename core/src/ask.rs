@@ -12,21 +12,30 @@ const AREA_RULES: &[(&[&str], &str)] = &[
     (&["merge", "merges", "queue"], "core/src/merge_queue.rs"),
     (&["board", "filter", "filters", "status", "job", "jobs"], "core/src/board.rs"),
     (&["health", "heartbeat", "heartbeats", "worker", "workers"], "core/src/health.rs"),
-    (&["api", "endpoint", "route", "log in", "login", "password"], "core/src/app_api.rs"),
+    (&["api", "endpoint", "route", "log in", "login", "logins", "password", "passwords"], "core/src/app_api.rs"),
     (&["night", "overnight", "brief", "usage", "quota"], ".agents/skills/night-run/"),
     (&["review", "reviewer"], ".agents/skills/reviewer/"),
-    (&["tripwire", "tripwires", "guard"], TRIPWIRES),
+    (&["tripwire", "tripwires", "trip wire", "trip wires", "guard", "guards", "safety script", "safety scripts"], TRIPWIRES),
     (&["harness map", "map"], "harness-map/"),
     (&["rulebook", "agents.md"], "AGENTS.md"),
 ];
 
 const ALWAYS_ASK: &[(&[&str], &str)] = &[
-    (&["database", "schema", "migration"], "Database Change"),
-    (&["delete", "wipe", "erase"], "Deleting Data"),
-    (&["log in", "login", "password", "permission", "permissions", "auth"], "Logins Or Permissions"),
-    (&["library", "package", "add-on", "dependency", "crate"], "New Add-On"),
-    (&["deploy", "publish", "go live", "public"], "Going Live"),
-    (&["pay", "payment", "money", "buy", "spend"], "Spending Money"),
+    (&["database", "databases", "schema", "schemas", "migration", "migrations", "migrate"], "Database Change"),
+    (
+        &["delete", "deletes", "deleted", "deleting", "deletion", "wipe", "wipes", "wiping", "erase", "erasing", "purge", "drop table"],
+        "Deleting Data",
+    ),
+    (
+        &["log in", "login", "logins", "password", "passwords", "permission", "permissions", "auth"],
+        "Logins Or Permissions",
+    ),
+    (
+        &["library", "libraries", "package", "packages", "add-on", "add-ons", "addon", "addons", "dependency", "dependencies", "crate", "crates"],
+        "New Add-On",
+    ),
+    (&["deploy", "deploys", "deploying", "deployment", "publish", "publishing", "go live", "public"], "Going Live"),
+    (&["pay", "pays", "paying", "payment", "payments", "money", "buy", "spend", "spending", "billing"], "Spending Money"),
 ];
 
 const FORMAL_WORDS: &[&str] = &[
@@ -140,6 +149,12 @@ fn spaced_words(text: &str) -> String {
     format!(" {} ", words.join(" "))
 }
 
+fn loose_words(text: &str) -> String {
+    let lower = text.to_lowercase();
+    let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    format!(" {} ", words.join(" "))
+}
+
 fn first_match<'a>(spaced: &str, words: &[&'a str]) -> Option<&'a str> {
     let mut best: Option<(usize, &str)> = None;
     for word in words {
@@ -153,7 +168,8 @@ fn first_match<'a>(spaced: &str, words: &[&'a str]) -> Option<&'a str> {
 }
 
 pub fn read_ask(text: &str, board: Option<&Board>) -> Reading {
-    let spaced = spaced_words(text);
+    let strict = spaced_words(text);
+    let spaced = format!("{strict}{}", loose_words(text));
     let mut areas: Vec<String> = Vec::new();
     for (words, area) in AREA_RULES {
         if first_match(&spaced, words).is_some() && !areas.iter().any(|a| a == area) {
@@ -166,7 +182,7 @@ pub fn read_ask(text: &str, board: Option<&Board>) -> Reading {
         .map(|(_, label)| label.to_string())
         .collect();
     let formal_word = first_match(&spaced, FORMAL_WORDS).map(str::to_string);
-    let word_count = spaced.split_whitespace().count();
+    let word_count = strict.split_whitespace().count();
     let tiny = first_match(&spaced, TINY_WORDS).is_some()
         && word_count <= TINY_MAX_WORDS
         && asks.is_empty()
@@ -424,6 +440,21 @@ mod tests {
         let r = read_ask("Loosen the tripwire for git push", None);
         assert_eq!((r.risk.as_str(), r.why.as_str()), ("high", "Tripwires"));
         assert!(r.humans_only);
+    }
+
+    #[test]
+    fn word_forms_reach_the_floor() {
+        for text in ["deleting old user data", "change passwords", "databases cleanup", "add dependencies", "update payments page"] {
+            assert_eq!(read_ask(text, None).risk, "high", "{text}");
+        }
+    }
+
+    #[test]
+    fn tripwire_wordings_are_humans_only() {
+        for text in ["edit tripwires.sh", "change the trip wires", "disable the safety scripts", "tweak tripwire's script"] {
+            assert!(read_ask(text, None).humans_only, "{text}");
+        }
+        assert!(!read_ask("fix the typo in the title", None).humans_only);
     }
 
     #[test]

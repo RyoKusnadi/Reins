@@ -699,8 +699,7 @@ fn app_transition_job(
         .iter()
         .find(|j| j.id == id)
         .ok_or_else(|| (404, format!("job '{id}' not found on board")))?;
-    if cur.status == "inbox"
-        && new_status == "ready"
+    if new_status == "ready"
         && cur.note == WAITING_FOR_PLAN
         && !repo.join("plans").join(id).join("plan.md").is_file()
     {
@@ -1134,8 +1133,12 @@ fn handle_read_ask(repo: &Path, body: &[u8]) -> (u16, String, String, Vec<u8>) {
 const MAX_ASK_ID_TRIES: usize = 100;
 
 fn claim_ask_dir(repo: &Path, text: &str) -> Result<(String, PathBuf), String> {
-    let plans_root = repo.join("plans");
-    fs::create_dir_all(&plans_root).map_err(|e| format!("can't make plans/: {e}"))?;
+    fs::create_dir_all(repo.join("plans")).map_err(|e| format!("can't make plans/: {e}"))?;
+    let canon_repo = fs::canonicalize(repo).map_err(|e| format!("can't read the repo: {e}"))?;
+    let plans_root = fs::canonicalize(repo.join("plans")).map_err(|e| format!("can't read plans/: {e}"))?;
+    if plans_root != canon_repo.join("plans") {
+        return Err("plans/ leads outside the repo".to_string());
+    }
     let board = load_board(repo).ok();
     let base = ask_id_base(text);
     for n in 1..=MAX_ASK_ID_TRIES {
@@ -1192,7 +1195,11 @@ fn handle_post_ask(repo: &Path, body: &[u8]) -> (u16, String, String, Vec<u8>) {
     }
     let job = match add_ask_job(repo, &id, &reading.risk, reading.areas.clone()) {
         Ok(j) => j,
-        Err(e) => return json_error(409, "Conflict", &e),
+        Err(e) => {
+            let _ = fs::remove_file(dir.join("ask.json"));
+            let _ = fs::remove_dir(&dir);
+            return json_error(409, "Conflict", &e);
+        }
     };
     let mut root = ask_payload(&reading, &opts);
     root.insert("id".to_string(), Value::Str(id));
@@ -1934,6 +1941,20 @@ mod tests {
             read_http_request(&mut chunked_cur),
             Err(ReadError::NotImplemented(_))
         ));
+    }
+
+    #[test]
+    fn ask_refuses_a_plans_folder_that_leads_outside() {
+        let base = std::env::temp_dir().join(format!("reins_api_askdir_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let repo = base.join("repo");
+        let outside = base.join("outside");
+        fs::create_dir_all(&repo).expect("mkdir repo");
+        fs::create_dir_all(&outside).expect("mkdir outside");
+        std::os::unix::fs::symlink(&outside, repo.join("plans")).expect("symlink plans");
+        assert!(claim_ask_dir(&repo, "fix the typo in a label").is_err());
+        assert_eq!(fs::read_dir(&outside).expect("read outside").count(), 0);
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
