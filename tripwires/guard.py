@@ -70,7 +70,9 @@ WRITE_CODE = re.compile(
     re.I,
 )
 REACHES_OUT = re.compile(r"expanduser|environ|getenv|\bHOME\b|homedir|chdir|process\.env|['\"]~|\bENV\[")
-ENV_DUMP = re.compile(r"\b(?:environb?|getenv|process\.env|ENV)\b")
+ENV_DUMP = re.compile(r"\b(?:environb?|getenv|process\.env|ENV|ENVIRON|Deno\.env|Bun\.env)\b|\bprocess\s*\[")
+JQ_ENV = re.compile(r"(?<![.\w$])env\b|\$ENV\b")
+PS_VALUE_FLAGS = {"-o", "-O", "-p", "-U", "-u", "-g", "-G", "-t", "-M", "-N"}
 ENV_ASSIGN = re.compile(
     r"\b(?:os\.)?environ\s*\[\s*(['\"])\w+\1\s*\]\s*=(?!=)"
     r"|\bprocess\.env(?:\.\w+|\[\s*(['\"])\w+\2\s*\])\s*=(?!=)"
@@ -792,10 +794,10 @@ def check_command(name, rest, ctx, stdin):
             return "Tripwire: printing environment settings can expose secrets."
         if name in ("history", "fc"):
             return "Tripwire: reading shell history is blocked."
-        if name == "security":
-            sub = next((a for a in rest if not a.startswith("-")), "")
-            if "-i" in rest or sub in ("find-generic-password", "find-internet-password", "dump-keychain", "export"):
-                return "Tripwire: querying the system keychain directly is blocked."
+        if env_dump_command(name, rest):
+            return "Tripwire: printing environment settings can expose secrets."
+        if name == "security" and security_reads_keychain(rest):
+            return "Tripwire: querying the system keychain directly is blocked."
         if name in ("secret-tool", "op"):
             return "Tripwire: querying the system keychain directly is blocked."
         if name == "secrets":
@@ -948,6 +950,49 @@ def assign(text, variables, ctx):
     return None
 
 
+def env_dump_command(name, rest):
+    if name in ("awk", "gawk", "mawk", "nawk"):
+        return any("ENVIRON" in a for a in rest)
+    if name in ("jq", "gojq"):
+        return any(JQ_ENV.search(a) for a in rest)
+    if name == "launchctl":
+        return rest[:1] in (["getenv"], ["export"])
+    if name == "ps":
+        skip = False
+        for arg in rest:
+            if skip:
+                skip = False
+            elif arg in PS_VALUE_FLAGS:
+                skip = True
+            elif arg.startswith("-"):
+                if "E" in arg[1:]:
+                    return True
+            elif arg.isalpha() and "e" in arg:
+                return True
+    return False
+
+
+KEYCHAIN_READERS = (
+    "find-generic-password", "find-internet-password", "find-certificate", "find-identity",
+    "dump-keychain", "export",
+)
+
+
+def security_reads_keychain(args):
+    for i, arg in enumerate(args):
+        if arg == "--":
+            sub = args[i + 1] if i + 1 < len(args) else ""
+            break
+        if not arg.startswith("-") or arg == "-":
+            sub = arg
+            break
+        if "i" in arg[1:] or "p" in arg[1:]:
+            return True
+    else:
+        return False
+    return bool(sub) and any(full.startswith(sub) or sub.startswith(full) for full in KEYCHAIN_READERS)
+
+
 def check_shell(command, ctx):
     if ctx.depth > 3:
         return "Tripwire: this command nests too deep to check. Write it more simply."
@@ -979,10 +1024,14 @@ def check_shell(command, ctx):
         if not args:
             continue
         name, rest = os.path.basename(args[0]), args[1:]
+        if name in ("command", "builtin"):
+            inner = rest[1:] if rest[:1] == ["-p"] else rest
+            if inner and inner[0] in ("export", "declare", "local", "readonly", "typeset"):
+                name, rest = inner[0], inner[1:]
         if name in ("export", "declare", "local", "readonly", "typeset"):
             if not ctx.hands_on and (
                 not any(not a.startswith(("-", "+")) for a in rest)
-                or any(a.startswith("-") and not a.startswith("--") and "p" in a[1:] for a in rest)
+                or any(a.startswith("-") and not a.startswith("--") and ("p" in a[1:] or "m" in a[1:]) for a in rest)
             ):
                 return "Tripwire: printing environment settings can expose secrets."
             if not ctx.hands_on and any(a == "REINS_HANDS_ON" or a.startswith("REINS_HANDS_ON=") for a in rest):
