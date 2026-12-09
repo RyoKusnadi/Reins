@@ -10,7 +10,7 @@ Outside code runs only as a human checked it.
 ## What gets pinned
 
 - **Outside skills**: a skill whose `SKILL.md` frontmatter has `source:`. The whole folder is hashed.
-- **MCP servers**: every server in `.mcp.json`. Its command is hashed, and so is its full `tools/list` answer (names, descriptions, inputs).
+- **MCP servers**: every server in `.mcp.json`. Its command, arguments and environment values are hashed (a value like `NODE_OPTIONS=--require x.js` changes what runs; only the hash is stored), and so is its full `tools/list` answer (names, descriptions, inputs).
 - `npx`, `uvx`, `bunx` and `pnpx` servers need an exact version: `package@1.2.3`.
 - Only local (stdio) servers can be pinned for now.
 

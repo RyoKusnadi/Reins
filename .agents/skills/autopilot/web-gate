@@ -18,7 +18,12 @@ from urllib.parse import urlsplit
 
 ALLOWED_PORTS = {"CONNECT": {443}, "HTTP": {80}}
 IDLE_SECONDS = 300
+HEADER_SECONDS = 30
 MAX_HEADER_LINES = 100
+MAX_CONNECTIONS = 64
+MAX_LOGGED_HOST = 255
+MAX_LOG_BYTES = 20 * 1024 * 1024
+EMBEDDED_IPV4 = [ipaddress.ip_network(n) for n in ("64:ff9b::/96", "64:ff9b:1::/48", "2002::/16")]
 
 
 def read_sites(paths):
@@ -51,28 +56,51 @@ def public_address(host, port, allow_loopback):
         return None, "can't be resolved"
     for family, _, _, _, address in infos:
         ip = ipaddress.ip_address(address[0].split("%", 1)[0])
+        if ip.version == 6 and any(ip in net for net in EMBEDDED_IPV4):
+            continue
         if ip.is_global or (allow_loopback and ip.is_loopback):
             return (family, address), None
     return None, "resolves to a private address"
 
 
-def relay(one, other):
-    sockets = [one, other]
-    while True:
-        ready, _, _ = select.select(sockets, [], [], IDLE_SECONDS)
-        if not ready:
-            return
-        for sock in ready:
-            data = sock.recv(65536)
-            if not data:
+def relay(one, other, both_ways=True):
+    for sock in (one, other):
+        sock.settimeout(IDLE_SECONDS)
+    sockets = [one, other] if both_ways else [other]
+    try:
+        while True:
+            ready, _, _ = select.select(sockets, [], [], IDLE_SECONDS)
+            if not ready:
                 return
-            (other if sock is one else one).sendall(data)
+            for sock in ready:
+                data = sock.recv(65536)
+                if not data:
+                    return
+                (other if sock is one else one).sendall(data)
+    except OSError:
+        return
+
+
+def plain_headers(headers, host_header):
+    kept = [h for h in headers if not h.lower().startswith((b"proxy-", b"connection:", b"host:"))]
+    return [f"Host: {host_header}\r\n".encode("latin-1"), *kept, b"Connection: close\r\n"]
 
 
 class Gate(socketserver.StreamRequestHandler):
     rbufsize = 0
 
     def handle(self):
+        if not self.server.slots.acquire(blocking=False):
+            return self.refuse(503, "?", 0, "?", "too many open connections")
+        try:
+            self.connection.settimeout(HEADER_SECONDS)
+            self.serve_one()
+        except OSError:
+            pass
+        finally:
+            self.server.slots.release()
+
+    def serve_one(self):
         request_line = self.rfile.readline(8192).decode("latin-1").strip()
         headers = []
         while len(headers) <= MAX_HEADER_LINES:
@@ -91,7 +119,11 @@ class Gate(socketserver.StreamRequestHandler):
             url = urlsplit(target)
             if url.scheme != "http" or not url.hostname:
                 return self.refuse(400, target[:80], 0, method, "only http:// URLs or CONNECT")
-            host, port_text, kind = url.hostname, str(url.port or 80), "HTTP"
+            try:
+                port_text = str(url.port or 80)
+            except ValueError:
+                return self.refuse(400, url.hostname, 0, method, "bad port")
+            host, kind = url.hostname, "HTTP"
             path = (url.path or "/") + (f"?{url.query}" if url.query else "")
         try:
             port = int(port_text)
@@ -116,15 +148,16 @@ class Gate(socketserver.StreamRequestHandler):
         with upstream:
             if kind == "CONNECT":
                 self.connection.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                relay(self.connection, upstream)
             else:
-                kept = [h for h in headers if not h.lower().startswith((b"proxy-", b"connection:"))]
-                upstream.sendall(f"{method} {path} {version}\r\n".encode("latin-1") + b"".join(kept) + b"Connection: close\r\n\r\n")
-            relay(self.connection, upstream)
+                host_header = host if port == 80 else f"{host}:{port}"
+                upstream.sendall(f"{method} {path} {version}\r\n".encode("latin-1") + b"".join(plain_headers(headers, host_header)) + b"\r\n")
+                relay(self.connection, upstream, both_ways=False)
 
     def refuse(self, status, host, port, method, reason):
         self.server.log(method, host, port, "blocked", reason)
-        words = {400: "Bad Request", 403: "Forbidden", 502: "Bad Gateway"}[status]
-        body = f"web-gate: {host} {reason}.\n".encode("utf-8")
+        words = {400: "Bad Request", 403: "Forbidden", 502: "Bad Gateway", 503: "Service Unavailable"}[status]
+        body = f"web-gate: {host[:MAX_LOGGED_HOST]} {reason}.\n".encode("utf-8")
         try:
             self.connection.sendall(
                 f"HTTP/1.1 {status} {words}\r\nContent-Type: text/plain\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode("latin-1") + body
@@ -143,6 +176,7 @@ class GateServer(socketserver.ThreadingTCPServer):
         self.job = job
         self.allow_loopback = allow_loopback
         self.log_lock = threading.Lock()
+        self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
 
     def log(self, method, host, port, decision, reason):
         entry = {
@@ -150,14 +184,26 @@ class GateServer(socketserver.ThreadingTCPServer):
             "job": self.job,
             "kind": "web",
             "method": method,
-            "host": host,
+            "host": host[:MAX_LOGGED_HOST],
             "port": port,
             "decision": decision,
         }
         if reason:
             entry["reason"] = reason
-        with self.log_lock, open(self.log_path, "a", encoding="utf-8") as handle:
-            handle.write(json.dumps(entry) + "\n")
+        with self.log_lock:
+            try:
+                if os.path.getsize(self.log_path) > MAX_LOG_BYTES:
+                    return
+                with open(self.log_path, "a", encoding="utf-8") as handle:
+                    handle.write(json.dumps(entry) + "\n")
+            except OSError:
+                pass
+
+
+def exit_with_parent(server, parent):
+    while os.getppid() == parent:
+        time.sleep(1)
+    server.shutdown()
 
 
 def main():
@@ -167,6 +213,7 @@ def main():
     parser.add_argument("--port-file", required=True)
     parser.add_argument("--job", default="")
     parser.add_argument("--allow-loopback", action="store_true")
+    parser.add_argument("--parent-pid", type=int, default=os.getppid())
     args = parser.parse_args()
     try:
         sites = read_sites(args.sites)
@@ -180,6 +227,7 @@ def main():
     with open(temp, "w", encoding="utf-8") as handle:
         handle.write(f"{server.server_address[1]}\n")
     os.replace(temp, args.port_file)
+    threading.Thread(target=exit_with_parent, args=(server, args.parent_pid), daemon=True).start()
     try:
         server.serve_forever(poll_interval=0.2)
     except KeyboardInterrupt:

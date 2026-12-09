@@ -89,7 +89,7 @@ def server_problem(name: str, server: dict) -> str | None:
 
 
 def server_hash(server: dict) -> str:
-    shape = {"command": server.get("command"), "args": server.get("args", []), "env": sorted((server.get("env") or {}).keys())}
+    shape = {"command": server.get("command"), "args": server.get("args", []), "env": server.get("env") or {}}
     return sha(canonical(shape))
 
 

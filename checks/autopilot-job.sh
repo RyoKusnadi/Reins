@@ -283,6 +283,17 @@ dirty1=$(git -C "$d1/.reins/jobs/demo" status --porcelain)
 bargs=$(cat "$d1/.reins/jobs/demo/.reins/test/bargs")
 echo "$bargs" | grep -q "plans/demo/plan.md" || fail "builder prompt missing plan.md path"
 echo "$bargs" | grep -q "Implement step 1" && fail "builder prompt pasted progress contents instead of file paths"
+echo "$bargs" | grep -qF -- '--strict-mcp-config --mcp-config {"mcpServers": {}}' || fail "the Builder didn't get only the pinned MCP servers: $bargs"
+[ -f "$d1/.reins/runtime/demo/web.log" ] || fail "the Builder ran without the web gate"
+[ -f "$d1/.reins/runtime/demo/sites.txt" ] || fail "run-job didn't write the job's locked sites"
+grep -q '^## Web visits blocked' "$d1/plans/demo/report.md" || fail "the report doesn't list blocked web visits"
+
+d1p="$tmp/unpinned"
+setup_repo "$d1p" demo yes 50000 3
+printf '{"mcpServers": {"calc": {"command": "python3", "args": ["server.py"]}}}\n' > "$d1p/.reins/jobs/demo/.mcp.json"
+FAKE_MODE=happy FAKE_REVIEW_MODE=pass run_auto "$d1p" demo >"$tmp/out1p" 2>&1 && fail "run-job started a Builder with an unpinned MCP server"
+grep -q "pins check failed" "$tmp/out1p" || fail "run-job gave the wrong reason for an unpinned MCP server: $(tail -n 2 "$tmp/out1p")"
+[ -f "$d1p/.reins/jobs/demo/.reins/test/claude.log" ] && fail "the Builder ran even though a pin failed"
 
 d2="$tmp/retry"
 setup_repo "$d2" demo yes 50000 3

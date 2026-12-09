@@ -20,7 +20,7 @@ start_gate() {
   gate_dir=$(mktemp -d "${TMPDIR:-/tmp}/reins-gate-XXXXXX") || return 1
   port_file="$gate_dir/port"
   local log=${REINS_WEB_LOG:-$main_dir/.reins/runtime/$job/web.log}
-  set -- --sites "$here/sites.txt" --log "$log" --port-file "$port_file" --job "$job"
+  set -- --sites "$here/sites.txt" --log "$log" --port-file "$port_file" --job "$job" --parent-pid "$$"
   [ -n "${REINS_WEB_SITES:-}" ] && set -- "$@" --sites "$REINS_WEB_SITES"
   [ "${REINS_WEB_TEST_LOOPBACK:-}" = 1 ] && set -- "$@" --allow-loopback
   /usr/bin/python3 -I "$here/web-gate" "$@" &

@@ -38,7 +38,69 @@ code=$(curl -s -x "$gate" -o /dev/null -w '%{http_code}' "http://localhost:$serv
 [ "$code" = 403 ] || fail "web-gate let a listed host that resolves to localhost through (HTTP $code)"
 code=$(curl -s -x "$gate" -o /dev/null -w '%{http_code}' http://a.allowed.test:8080/)
 [ "$code" = 403 ] || fail "web-gate allowed an unusual port (HTTP $code)"
+code=$(python3 -c '
+import socket, sys
+s = socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=5)
+s.sendall(b"GET http://a.allowed.test:99999/ HTTP/1.1\r\nHost: a.allowed.test\r\n\r\n")
+print(s.recv(100).split()[1].decode())' "$(cat "$tmp/gate.port")" 2>/dev/null)
+[ "$code" = 400 ] || fail "web-gate didn't answer a bad port with 400 (HTTP $code)"
 kill $gate_pid; wait $gate_pid 2>/dev/null; gate_pid=""
+
+cat > "$tmp/echo_host.py" <<'PY'
+import http.server, sys
+class Echo(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = (self.headers.get("Host") or "").encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *args):
+        pass
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), Echo).serve_forever()
+PY
+echo_port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+python3 "$tmp/echo_host.py" "$echo_port" &
+echo_pid=$!
+disown "$echo_pid"
+printf 'localhost\n' > "$tmp/loop-sites"
+"$autopilot/web-gate" --sites "$tmp/loop-sites" --log "$tmp/loop.log" --port-file "$tmp/loop.port" --allow-loopback &
+gate_pid=$!
+disown "$gate_pid"
+for _ in $(seq 50); do [ -s "$tmp/loop.port" ] && curl -s -o /dev/null "http://127.0.0.1:$echo_port/" && break; sleep 0.1; done
+seen=$(curl -s -m 5 -x "http://127.0.0.1:$(cat "$tmp/loop.port")" -H 'Host: other.example' "http://localhost:$echo_port/")
+kill $gate_pid $echo_pid 2>/dev/null; gate_pid=""
+[ "$seen" = "localhost:$echo_port" ] || fail "web-gate passed on the client's own Host header ($seen), which allows domain fronting"
+
+sh -c '"$1" --sites "$2/loop-sites" --log "$2/orphan.log" --port-file "$2/orphan.port" --parent-pid $$ & echo $! > "$2/orphan.pid"' sh "$autopilot/web-gate" "$tmp"
+for _ in $(seq 50); do [ -s "$tmp/orphan.port" ] && break; sleep 0.1; done
+sleep 2.5
+if kill -0 "$(cat "$tmp/orphan.pid")" 2>/dev/null; then
+  kill "$(cat "$tmp/orphan.pid")"
+  fail "web-gate kept running after its parent died"
+fi
+
+python3 - "$root/.agents/skills/autopilot/run-job" "$tmp" <<'PY' || exit 1
+import importlib.machinery, importlib.util, json, pathlib, sys
+loader = importlib.machinery.SourceFileLoader("run_job", sys.argv[1])
+spec = importlib.util.spec_from_loader("run_job", loader)
+run_job = importlib.util.module_from_spec(spec)
+loader.exec_module(run_job)
+tmp = pathlib.Path(sys.argv[2]) / "runjob"
+(tmp / ".reins" / "locks").mkdir(parents=True)
+(tmp / ".reins" / "locks" / "j.json").write_text(json.dumps({"sites": ["docs.example.com", "*.pkg.example.org"]}))
+sites = run_job.write_job_sites(tmp, "j", tmp / "rt")
+if sites.read_text() != "docs.example.com\n*.pkg.example.org\n":
+    sys.exit("run-job wrote the wrong job sites")
+log = tmp / "web.log"
+log.write_text("\n".join(json.dumps(e) for e in [
+    {"host": "evil.example", "decision": "blocked"},
+    {"host": "evil.example", "decision": "blocked"},
+    {"host": "api.anthropic.com", "decision": "allowed"},
+]) + "\nnot json\n")
+if run_job.blocked_visits(log) != ["evil.example (2x)"]:
+    sys.exit(f"run-job counted blocked visits wrong: {run_job.blocked_visits(log)}")
+PY
 
 python3 - "$tmp/gate.log" <<'PY' || exit 1
 import json, sys
