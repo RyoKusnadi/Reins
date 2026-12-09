@@ -27,7 +27,12 @@ def load_projects(home: Path) -> list[dict]:
     path = home / "projects.json"
     if not path.is_file():
         return []
-    data = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as err:
+        raise SystemExit(f"projects: {path} can't be read ({err}); fix or remove it")
+    if not isinstance(data, dict):
+        raise SystemExit(f"projects: {path} isn't a list of projects; fix or remove it")
     return [p for p in data.get("projects", []) if isinstance(p, dict) and NAME_RE.fullmatch(str(p.get("name", "")))]
 
 

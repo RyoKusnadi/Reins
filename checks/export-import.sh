@@ -35,6 +35,13 @@ printf 'TOKEN=x\n' > "$src/plans/demo/.env"
 export_it "$tmp/env.tgz" > "$tmp/out" 2>&1 && fail "a .env file in the notes went into the export"
 rm -f "$src/plans/demo/.env"
 
+hidden_blob=$(printf 'oops %s\n' "$canary" | git -C "$src" hash-object -w --stdin)
+hidden_tree=$(printf '100644 blob %s\tleak.md\n' "$hidden_blob" | git -C "$src" mktree)
+hidden=$(git -C "$src" -c user.name=T -c user.email=t@example.invalid commit-tree "$hidden_tree" -m hidden)
+git -C "$src" update-ref refs/remotes/old/hidden "$hidden"
+export_it "$tmp/ref.tgz" > "$tmp/out" 2>&1 && fail "a canary in a remote ref went into the export"
+git -C "$src" update-ref -d refs/remotes/old/hidden
+
 archive="$tmp/reins.tgz"
 export_it "$archive" > "$tmp/out" 2>&1 || fail "export failed: $(tail -n 2 "$tmp/out")"
 [ "$(stat -f %Lp "$archive")" = 600 ] || fail "the archive isn't private (0600)"
@@ -72,11 +79,20 @@ printf '[user]\n\tname = T\n\temail = t@example.invalid\n' > "$fake_home/.gitcon
 FAKE_MODE=happy run_auto "$new" demo > "$tmp/out" 2>&1 || fail "a job didn't run on the imported copy: $(tail -n 3 "$tmp/out")"
 [ "$(rounds "$new")" = 1 ] || fail "the imported job counted the wrong rounds"
 
+evil="$tmp/evil"
+victim="$tmp/victim"
+mkdir -p "$victim"
+git clone -q "$src" "$evil" 2>/dev/null || fail "the link fixture couldn't be cloned"
+rm -rf "$evil/plans" && ln -s "$victim" "$evil/plans"
+git -C "$evil" add -A && git -C "$evil" -c user.name=T -c user.email=t@example.invalid commit -qm link || fail "the link fixture couldn't be committed"
+git -C "$evil" bundle create -q "$tmp/evil.bundle" "$(git -C "$evil" branch --show-current)" 2>/dev/null || fail "the link bundle couldn't be made"
+
 python3 - "$archive" "$tmp" <<'PY' || fail "the bad archives couldn't be made"
 import hashlib, io, sys, tarfile
 src, out = sys.argv[1], sys.argv[2]
 with tarfile.open(src, "r:gz") as tar:
     files = {m.name: tar.extractfile(m).read() for m in tar.getmembers()}
+evil_bundle = open(f"{out}/evil.bundle", "rb").read()
 def sums(fs):
     return "".join(f"{hashlib.sha256(b).hexdigest()}  {n}\n" for n, b in sorted(fs.items()) if n != "SHA256SUMS").encode()
 def write(name, fs, fix=True):
@@ -91,9 +107,11 @@ def write(name, fs, fix=True):
 write("hook.tgz", {**files, "files/.git/hooks/post-checkout": b"#!/bin/sh\ntouch pwned\n"})
 write("sum.tgz", {**files, "files/plans/demo/plan.md": b"changed\n"}, fix=False)
 write("canary.tgz", {**files, "files/memory/leak.md": b"REINS_CANARY_" + b"KEY_" + b"0123456789ABCDEF01234567\n"})
+write("link.tgz", {**files, "history.bundle": evil_bundle, "files/plans/evil.md": b"written through a link\n"})
 PY
-for bad in hook sum canary; do
-  "$places/reins-import" --archive "$tmp/$bad.tgz" --into "$tmp/bad-$bad" > "$tmp/out" 2>&1 && fail "import took a bad archive ($bad)"
+for bad in hook sum canary link; do
+  "$places/reins-import" --archive "$tmp/$bad.tgz" --into "$tmp/bad-$bad" --apply > "$tmp/out" 2>&1 && fail "import took a bad archive ($bad)"
   grep -q "refused" "$tmp/out" || fail "import didn't say why it refused the $bad archive"
 done
+[ -z "$(ls -A "$victim")" ] || fail "an archive wrote outside the new folder through a link"
 echo "export-import ok"

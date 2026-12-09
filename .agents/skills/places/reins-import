@@ -22,6 +22,7 @@ BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,100}$")
 JOB_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 ALLOWED_FILE_DIRS = ("plans/", "research/", "reviews/", "memory/", ".reins/board/", ".reins/state/", ".reins/locks/")
 PRINTABLE_RE = re.compile(r"[^\x20-\x7e]")
+NOTE_TOPS = {"plans", "research", "reviews", "memory"}
 MAX_MEMBERS = 20000
 MAX_BYTES = 2 << 30
 
@@ -92,11 +93,79 @@ def restore_history(bundle: Path, target: Path, head_branch: str) -> None:
         raise Refused(f"checking out {head_branch} failed: {reset.stderr.strip()[-200:]}")
 
 
-def same_path_text(path: Path, old: str, new: str) -> None:
-    text = path.read_text(encoding="utf-8", errors="replace")
-    swapped = text.replace(json.dumps(old)[1:-1], json.dumps(new)[1:-1])
-    if swapped != text:
-        path.write_text(swapped, encoding="utf-8")
+def refuse_unsafe_history(history: Path) -> None:
+    if (history / ".gitmodules").exists():
+        raise Refused("the history has submodules, which import won't follow")
+    for line in git(history, "ls-files", "-s").stdout.splitlines():
+        mode, _, rest = line.partition(" ")
+        path = rest.partition("\t")[2]
+        top = path.split("/", 1)[0]
+        if top in (".reins", ".git"):
+            raise Refused(f"the history tracks {top}, which import writes itself")
+        if mode == "120000" and top in NOTE_TOPS:
+            raise Refused(f"the history has a link where notes go: {path}")
+
+
+def safe_dest(target: Path, rel: str) -> Path:
+    parts = Path(rel).parts
+    if not parts or Path(rel).is_absolute() or any(p in (".", "..") for p in parts):
+        raise Refused(f"a bad path: {rel}")
+    cur = target
+    for part in parts[:-1]:
+        cur = cur / part
+        if cur.is_symlink():
+            raise Refused(f"won't write through a link: {cur.relative_to(target)}")
+        if cur.exists() and not cur.is_dir():
+            raise Refused(f"not a folder: {cur.relative_to(target)}")
+        cur.mkdir(exist_ok=True)
+    dest = cur / parts[-1]
+    if dest.is_symlink():
+        raise Refused(f"won't write through a link: {rel}")
+    return dest
+
+
+def write_safe(target: Path, rel: str, data: bytes) -> None:
+    dest = safe_dest(target, rel)
+    mode = 0o600 if rel.startswith(".reins/") else 0o644
+    fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
+
+
+def swap_path(data: bytes, old: str, new: str) -> bytes:
+    if not old:
+        return data
+    return data.replace(json.dumps(old)[1:-1].encode(), json.dumps(new)[1:-1].encode())
+
+
+def lock_ok(rel: str, data: bytes) -> bool:
+    name = Path(rel).name
+    if not name.endswith(".json") or not JOB_RE.fullmatch(name.removesuffix(".json")):
+        return False
+    try:
+        val = json.loads(data)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return False
+    return isinstance(val, dict) and val.get("job") in (None, name.removesuffix(".json"))
+
+
+def copy_files(stage: Path, target: Path, old: str, new: str) -> list[str]:
+    dropped = []
+    files = stage / "files"
+    for src in sorted(files.rglob("*")) if files.is_dir() else []:
+        if src.is_symlink() or not src.is_file():
+            continue
+        rel = src.relative_to(files).as_posix()
+        data = src.read_bytes()
+        if rel.startswith(".reins/"):
+            data = swap_path(data, old, new)
+        if rel.startswith(".reins/state/"):
+            rel = ".reins/import/state/" + rel.removeprefix(".reins/state/")
+        elif rel.startswith(".reins/locks/") and not lock_ok(rel, data):
+            dropped.append(rel)
+            continue
+        write_safe(target, rel, data)
+    return dropped
 
 
 def reset_board(target: Path) -> list[str]:
@@ -111,7 +180,7 @@ def reset_board(target: Path) -> list[str]:
             job["owner"] = None
             job["note"] = MOVED_NOTE
             moved.append(str(job.get("id")))
-    board_file.write_text(json.dumps(board, indent=2) + "\n", encoding="utf-8")
+    write_safe(target, ".reins/board/board.json", (json.dumps(board, indent=2) + "\n").encode())
     return moved
 
 
@@ -127,7 +196,7 @@ def make_job_copies(target: Path) -> list[str]:
         job = branch.removeprefix("job/")
         if not JOB_RE.fullmatch(job) or job in done or not (target / ".reins" / "locks" / f"{job}.json").is_file():
             continue
-        res = git(target, "worktree", "add", "-q", str(target / ".reins" / "jobs" / job), branch)
+        res = git(target, "worktree", "add", "-q", str(safe_dest(target, f".reins/jobs/{job}")), branch)
         if res.returncode == 0:
             made.append(job)
     return made
@@ -161,6 +230,7 @@ def main() -> int:
             history = Path(tmp) / "history"
             restore_history(stage / "history.bundle", history, head_branch)
             scan(history, "--history")
+            refuse_unsafe_history(history)
             timers = [t for t in info.get("timers", []) if isinstance(t, str) and re.fullmatch(r"com\.reins\.[A-Za-z0-9._-]+\.plist", t)]
             print(f"reins-import: {archive.name} checks out: sums, history and secret scans pass")
             if not args.apply:
@@ -171,28 +241,22 @@ def main() -> int:
                 if target.is_dir():
                     target.rmdir()
                 shutil.move(str(history), str(target))
-                files = stage / "files"
-                if files.is_dir():
-                    shutil.copytree(files, target, dirs_exist_ok=True, symlinks=False)
                 old = info.get("source_repo") if isinstance(info.get("source_repo"), str) else ""
                 new = str(target.resolve())
-                for folder in (".reins/board", ".reins/state", ".reins/locks"):
-                    for path in sorted((target / folder).glob("*.json")) if (target / folder).is_dir() else []:
-                        if old:
-                            same_path_text(path, old, new)
+                dropped = copy_files(stage, target, old, new)
                 moved = reset_board(target)
                 made = make_job_copies(target)
                 for name in timers:
-                    dest = target / ".reins" / "import" / "timers" / name
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(stage / "timers" / name, dest)
-                    if old:
-                        same_path_text(dest, old, new)
+                    write_safe(target, f".reins/import/timers/{name}", swap_path((stage / "timers" / name).read_bytes(), old, new))
                 print(f"  made {target} on branch {head_branch}")
                 if moved:
                     print(f"  back to ready, their job copies are new: {', '.join(moved)}")
                 if made:
                     print(f"  fresh job copies: {', '.join(made)}")
+                for rel in dropped:
+                    print(f"  left out a lock that didn't look right: {rel}")
+                if (target / ".reins" / "import" / "state").is_dir():
+                    print("  old job state is kept in .reins/import/state/ for reading; jobs start fresh")
             for name in timers:
                 print(f"  needs your yes: install timer {name} from .reins/import/timers/ (not installed)")
             print("  needs your yes: switch on the tripwires for your AI tools (see tripwires/)")

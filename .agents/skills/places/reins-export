@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -103,7 +104,7 @@ def main() -> int:
         timers_dir = Path(args.timers_dir)
         if timers_dir.is_dir():
             for plist in sorted(timers_dir.glob(f"{TIMER_PREFIX}*.plist")):
-                if plist.is_file() and not plist.is_symlink() and str(repo) in plist.read_text(encoding="utf-8", errors="replace"):
+                if plist.is_file() and not plist.is_symlink() and re.search(re.escape(str(repo)) + r"(?=[/<\"']|$)", plist.read_text(encoding="utf-8", errors="replace"), re.M):
                     (stage / "timers").mkdir(exist_ok=True)
                     shutil.copyfile(plist, stage / "timers" / plist.name)
                     timers.append(plist.name)

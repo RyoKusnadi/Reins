@@ -21,7 +21,7 @@ description: Bring Reins to a new project, map its code, move the workshop to a 
   - The secret scan runs on the history and on the archive's contents first. A secret or the canary stops it.
   - No keys, `.env` files, canary, job copies or AI logins go in.
   - `reins-import --archive FILE --into DIR` is a dry run first: the sums, the bundle and the scans again.
-  - `--apply` makes a new main copy in an empty folder. Active jobs go back to ready with fresh job copies.
+  - `--apply` makes a new main copy in an empty folder. Active jobs go back to ready with fresh job copies. Old job state is kept in `.reins/import/state/` for reading only. Import refuses a history with links where notes go, and never writes through a link. The sums catch damage, not tampering: import only archives you made.
   - Timers are written to `.reins/import/timers/` and not installed. Keys and logins are listed for you to enter again.
 - **Language (`.reins/settings.json`):**
   - `{"language": {"plans": "id", "app": "id"}}`. English stays the plan that counts.
