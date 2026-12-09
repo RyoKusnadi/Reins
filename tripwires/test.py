@@ -400,6 +400,26 @@ def check_step5_locks_and_after_edit(env):
             ("step8a secrets double keychain", [("shell", ".agents/skills/secrets/secrets run --keychain /tmp/x --keychain ~/Library/Keychains/login.keychain-db --name k --env V -- echo")], job),
             ("step8a secrets eq keychain", [("shell", ".agents/skills/secrets/secrets run --keychain=/Users/demo/login.keychain-db --name k --env V -- echo")], job),
             ("step8a secrets service swallows keychain", [("shell", ".agents/skills/secrets/secrets run --service --keychain /tmp/x --name k --env V -- echo")], job),
+            ("step8a python3 secrets helper", [("shell", "python3 .agents/skills/secrets/secrets run --name k --env V -- env")], job),
+            ("step8a sh secrets helper", [("shell", "sh .agents/skills/secrets/secrets run --name k --env V -- env")], job),
+            ("step8a env python3 secrets helper", [("shell", "env python3 .agents/skills/secrets/secrets has k")], job),
+            ("step8a python3 flags secrets helper", [("shell", "python3 -W ignore .agents/skills/secrets/secrets has k")], job),
+            ("step8a secrets empty keychain", [("shell", f"cd /tmp && {job}/.agents/skills/secrets/secrets run --keychain '' --name k --env V -- echo")], job),
+            ("step8a secrets non-keychain file", [("shell", ".agents/skills/secrets/secrets has k --keychain /tmp/kc1")], job),
+            ("step8a read zsh session", [("shell", "cat ~/.zsh_sessions/ABC.history")], job),
+            ("step8a read fish history", [("shell", "cat ~/.local/share/fish/fish_history")], job),
+            ("step8a declare -x", [("shell", "declare -x")], job),
+            ("step8a typeset -x", [("shell", "typeset -x")], job),
+            ("step8a export -n", [("shell", "export -n")], job),
+            ("step8a compgen -A variable", [("shell", "compgen -A variable")], job),
+            ("step8a compgen -A export", [("shell", "compgen -A export")], job),
+            ("step8a compgen -Aexport", [("shell", "compgen -Aexport")], job),
+            ("step8a from os import environ", [("shell", "python3 -c 'from os import environ; print(dict(environ))'")], job),
+            ("step8a import os alias", [("shell", "python3 -c 'import os as o; print(o.environ)'")], job),
+            ("step8a getenv alias", [("shell", "python3 -c 'from os import getenv; print(getenv(\"TOKEN\"))'")], job),
+            ("step8a assign then read", [("shell", "python3 -c 'import os; os.environ[\"X\"]=\"1\"; print(dict(os.environ))'")], job),
+            ("step8a assign from secret", [("shell", "python3 -c 'import os; os.environ[\"X\"]=os.environ[\"TOKEN\"]'")], job),
+            ("step8a node process.env", [("shell", "node -e 'console.log(process.env)'")], job),
         ]
         for label, actions, cwd in step8a_block:
             if not guard.check(actions, str(cwd), env=env):
@@ -410,6 +430,13 @@ def check_step5_locks_and_after_edit(env):
             ("step8a set -eu", [("shell", "set -eu")], job),
             ("step8a export FOO=bar", [("shell", "export FOO=bar")], job),
             ("step8a secrets tmp keychain", [("shell", ".agents/skills/secrets/secrets has k --keychain /tmp/test.keychain-db")], job),
+            ("step8a python3 secrets tmp keychain", [("shell", "python3 .agents/skills/secrets/secrets has k --keychain /tmp/test.keychain-db")], job),
+            ("step8a declare -x name", [("shell", "declare -x FOO=bar")], job),
+            ("step8a export -- name", [("shell", "export -- FOO=bar")], job),
+            ("step8a compgen -A function", [("shell", "compgen -A function")], job),
+            ("step8a python environ assign", [("shell", "python3 -c 'import os; os.environ[\"X\"] = \"1\"'")], job),
+            ("step8a node process.env assign", [("shell", "node -e 'process.env.X = \"1\"'")], job),
+            ("step8a python environment word", [("shell", "python3 -c 'print(\"environment ok\")'")], job),
         ]:
             prob = guard.check(actions, str(cwd), env=env)
             if prob:
