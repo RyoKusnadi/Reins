@@ -228,26 +228,27 @@ fn run_batch_checks(repo: &Path, wt: &Path, base_sha: &str, batch: &[Job]) -> Re
         .join("skills")
         .join("secrets")
         .join("secret-scan");
-    if secret_scan.is_file() {
-        let cfg = repo
-            .join(".agents")
-            .join("skills")
-            .join("reviewer")
-            .join("gitleaks.toml");
-        let res = Command::new("python3")
-            .env("REINS_MAIN", repo)
-            .arg(&secret_scan)
-            .arg("--repo")
-            .arg(wt)
-            .arg("--config")
-            .arg(&cfg)
-            .arg("--range")
-            .arg(format!("{base_sha}..HEAD"))
-            .output()
-            .map_err(|e| format!("secret-scan: {e}"))?;
-        if !res.status.success() {
-            return Err("secret or canary detected in batch".to_string());
-        }
+    if !secret_scan.is_file() {
+        return Err(format!("missing {}", secret_scan.display()));
+    }
+    let cfg = repo
+        .join(".agents")
+        .join("skills")
+        .join("reviewer")
+        .join("gitleaks.toml");
+    let res = Command::new("python3")
+        .env("REINS_MAIN", repo)
+        .arg(&secret_scan)
+        .arg("--repo")
+        .arg(wt)
+        .arg("--config")
+        .arg(&cfg)
+        .arg("--range")
+        .arg(format!("{base_sha}..HEAD"))
+        .output()
+        .map_err(|e| format!("secret-scan: {e}"))?;
+    if !res.status.success() {
+        return Err("secret or canary detected in batch".to_string());
     }
     Ok(())
 }

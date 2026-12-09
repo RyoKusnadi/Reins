@@ -481,7 +481,7 @@ def scan_secret_text(main_dir: Path, content: str) -> bool:
         return True
     scan = main_dir / ".agents" / "skills" / "secrets" / "secret-scan"
     if not scan.is_file():
-        return True
+        return False
     cfg = main_dir / ".agents" / "skills" / "reviewer" / "gitleaks.toml"
     try:
         res = subprocess.run(
@@ -491,6 +491,15 @@ def scan_secret_text(main_dir: Path, content: str) -> bool:
     except subprocess.TimeoutExpired:
         return False
     return res.returncode == 0
+
+
+def restore_review_report(rev_report: Path, before: bytes | None) -> None:
+    if before is None:
+        rev_report.unlink(missing_ok=True)
+        return
+    tmp = rev_report.with_name(f".{rev_report.name}.restore")
+    tmp.write_bytes(before)
+    os.replace(tmp, rev_report)
 
 
 def write_runtime_log(runtime_dir: Path, content: str, main_dir: Path | None = None) -> None:
@@ -875,6 +884,7 @@ def main() -> None:
         rev_env["GIT_CONFIG_VALUE_2"] = "cat"
         rev_env["GIT_CONFIG_KEY_3"] = "protocol.file.allow"
         rev_env["GIT_CONFIG_VALUE_3"] = "never"
+        rev_before = rev_report.read_bytes() if rev_report.is_file() and not rev_report.is_symlink() else None
         stop_rev = start_heartbeat_ticker(runtime_dir, job, "reviewing", round_num, total_tokens)
         rev_out = ""
         try:
@@ -896,7 +906,7 @@ def main() -> None:
         if rev_report.is_file() and not rev_report.is_symlink():
             rev_txt = rev_report.read_text(encoding="utf-8", errors="replace")
             if not scan_secret_text(main_dir, rev_txt):
-                rev_report.unlink(missing_ok=True)
+                restore_review_report(rev_report, rev_before)
                 halt_with_stop(main_dir, env, job, "1", "secret or canary detected in review report", runtime_dir, round_num, total_tokens, try_mode=try_mode)
         if rev_rc != 0:
             failures += 1

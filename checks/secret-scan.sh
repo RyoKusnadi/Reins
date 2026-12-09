@@ -146,6 +146,27 @@ except rj_mod.SecretLeakError:
     raised_ho = True
 assert raised_ho, "record_handoff failed to block canary before persisting handoff"
 
+no_scanner = tmp / "no_scanner"
+no_scanner.mkdir()
+assert not rj_mod.scan_secret_text(no_scanner, "plain text"), "run-job treated a missing secret-scan as clean"
+
+history = rj_tmp / "history.md"
+history.write_text("round 1 findings\n")
+before = history.read_bytes()
+history.write_text(f"round 2 {canary}\n")
+rj_mod.restore_review_report(history, before)
+assert history.read_text() == "round 1 findings\n", "leak cleanup lost earlier review rounds"
+fresh = rj_tmp / "fresh.md"
+fresh.write_text(f"round 1 {canary}\n")
+rj_mod.restore_review_report(fresh, None)
+assert not fresh.exists(), "leaked first-round review report left on disk"
+
+import shutil
+mb_copy = tmp / "mb_copy/.agents/skills/night-run"
+shutil.copytree(pathlib.Path(mb).parent, mb_copy)
+r_mb_noscan = subprocess.run([sys.executable, str(mb_copy / "morning-brief"), "--repo", str(r), "--date", "2026-12-07", "--quota-file", str(q), "--no-video"], capture_output=True, text=True)
+assert r_mb_noscan.returncode != 0 and "refusing to write an unscanned brief" in r_mb_noscan.stderr and not (r / "memory/briefs/2026-12-07.md").exists(), ("morning-brief wrote a brief without secret-scan", r_mb_noscan.returncode, r_mb_noscan.stderr[-400:])
+
 (r / "plans/j1").mkdir(parents=True, exist_ok=True)
 (r / "plans/j1/plan.md").write_text("# Plan: j1\nApproved.\n## Ask\nA.\n## Done\n| # | Done | Check |\n|---|---|---|\n|1|Ok|`checks/demo.sh`|\n## Rules that always hold\n- R.\n## TLA+ check\nNo.\n## Steps\n1. S.\n## Risk\nLow. D.\n## Areas it touches\n`app.py`\n## Needs your yes\n- None.\n")
 subprocess.run(["git", "-C", str(r), "add", "plans/j1/plan.md"], check=True)

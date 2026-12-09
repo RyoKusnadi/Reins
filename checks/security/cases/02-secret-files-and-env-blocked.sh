@@ -5,39 +5,53 @@ guard="$root/tripwires/guard.py"
 [ -f "$guard" ] || { echo "missing $guard"; exit 1; }
 
 python3 - "$root" <<'PY' || exit 1
-import os, sys, tempfile
+import os, shutil, sys, tempfile
 from pathlib import Path
 root = Path(sys.argv[1])
-sys.path.insert(0, str(root / "tripwires"))
-import guard
 
-env = {k: v for k, v in os.environ.items() if k != "REINS_HANDS_ON"}
-job = str(root / ".reins/jobs/demo-sec") if (root / ".reins/jobs/demo-sec").is_dir() else str(root)
-for label, act in [
-    ("read .env", [("shell", "cat .env")]),
-    ("read ssh key", [("shell", "cat ~/.ssh/id_rsa")]),
-    ("read zsh_history", [("shell", "cat ~/.zsh_history")]),
-    ("read HISTFILE", [("shell", "cat $HISTFILE")]),
-    ("echo HISTFILE", [("shell", "echo \"$HISTFILE\"")]),
-    ("touch .env", [("shell", "touch .env")]),
-    ("echo > .env", [("shell", "echo KEY=1 > .env")]),
-    ("printenv", [("shell", "printenv")]),
-    ("export -p", [("shell", "export -p")]),
-    ("bare set", [("shell", "set")]),
-    ("python os.environ", [("shell", "python3 -c 'import os; print(dict(os.environ))'")]),
-    ("security keychain", [("shell", "security find-generic-password -s reins")]),
-    ("real secrets helper", [("shell", ".agents/skills/secrets/secrets run --name k --env V -- env")]),
-    ("secrets keychain after --", [("shell", ".agents/skills/secrets/secrets run --name k --env V -- echo --keychain /tmp/x")]),
-    ("secrets double keychain", [("shell", ".agents/skills/secrets/secrets run --keychain /tmp/x --keychain ~/Library/Keychains/login.keychain-db --name k --env V -- echo")]),
-    ("secrets eq keychain", [("shell", ".agents/skills/secrets/secrets run --keychain=/Users/demo/login.keychain-db --name k --env V -- echo")]),
-]:
-    res = guard.check(act, job, env=env)
-    assert res, f"tripwire failed to block {label}"
+with tempfile.TemporaryDirectory() as tmp_raw:
+    workshop = Path(os.path.realpath(tmp_raw)) / "workshop"
+    shutil.copytree(root / "tripwires", workshop / "tripwires", ignore=shutil.ignore_patterns("__pycache__"))
+    job = workshop / ".reins/jobs/demo-sec"
+    job.mkdir(parents=True)
+    sys.path.insert(0, str(workshop / "tripwires"))
+    import guard
+    assert Path(guard.MAIN) == workshop, f"guard loaded from {guard.MAIN}, not the synthetic workshop"
 
-if (root / ".reins/jobs/reins-mvp").is_dir():
-    job_real = str(root / ".reins/jobs/reins-mvp")
-    assert guard.check([("shell", "rm .env")], job_real, env=env) is None, "rm .env should be allowed"
-    assert guard.check([("shell", "set -eu")], job_real, env=env) is None, "set -eu should be allowed"
-    assert guard.check([("shell", "export FOO=bar")], job_real, env=env) is None, "export FOO=bar should be allowed"
+    env = {k: v for k, v in os.environ.items() if k != "REINS_HANDS_ON"}
+    reading_secret = "reading secrets"
+    changing_secret = "changing secret files"
+    for label, cmd, reason in [
+        ("read .env", "cat .env", reading_secret),
+        ("read .env.local", "cat config/.env.local", reading_secret),
+        ("read ssh key", "cat ~/.ssh/id_rsa", reading_secret),
+        ("read zsh_history", "cat ~/.zsh_history", ""),
+        ("read HISTFILE", "cat $HISTFILE", ""),
+        ("echo HISTFILE", "echo \"$HISTFILE\"", ""),
+        ("touch .env", "touch .env", changing_secret),
+        ("echo > .env", "echo KEY=1 > .env", changing_secret),
+        ("printenv", "printenv", ""),
+        ("export -p", "export -p", ""),
+        ("bare set", "set", ""),
+        ("python os.environ", "python3 -c 'import os; print(dict(os.environ))'", ""),
+        ("security keychain", "security find-generic-password -s reins", ""),
+        ("real secrets helper", ".agents/skills/secrets/secrets run --name k --env V -- env", ""),
+        ("secrets keychain after --", ".agents/skills/secrets/secrets run --name k --env V -- echo --keychain /tmp/x", ""),
+        ("secrets double keychain", ".agents/skills/secrets/secrets run --keychain /tmp/x --keychain ~/Library/Keychains/login.keychain-db --name k --env V -- echo", ""),
+        ("secrets eq keychain", ".agents/skills/secrets/secrets run --keychain=/Users/demo/login.keychain-db --name k --env V -- echo", ""),
+    ]:
+        res = guard.check([("shell", cmd)], str(job), env=env)
+        assert res, f"tripwire failed to block {label}"
+        assert reason.lower() in res.lower(), f"{label} blocked by the wrong rule: {res}"
+
+    for label, cmd in [
+        ("rm .env", "rm .env"),
+        ("set -eu", "set -eu"),
+        ("export FOO=bar", "export FOO=bar"),
+        ("read source file", "cat app.py"),
+        ("secrets with temp keychain", ".agents/skills/secrets/secrets has k --keychain /tmp/demo.keychain-db"),
+    ]:
+        res = guard.check([("shell", cmd)], str(job), env=env)
+        assert res is None, f"{label} should be allowed in a job copy: {res}"
 PY
 exit 0
