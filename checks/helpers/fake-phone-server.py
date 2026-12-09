@@ -40,6 +40,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length", "0") or 0))
         self.record(body)
+        if self.path.startswith("/redirect"):
+            self.send_response(302)
+            self.send_header("Location", "/landed")
+            self.end_headers()
+            return
         if self.path.startswith("/fail"):
             self.send_response(500)
             self.end_headers()

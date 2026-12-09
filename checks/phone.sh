@@ -91,6 +91,9 @@ set_status planjob parked
 printf '{"alert": {"service": "ntfy", "url": "%s/fail"}}\n' "$base" > "$tmp/broken.json"
 "$phone" --repo "$repo" --config "$tmp/broken.json" alert >/dev/null 2>&1 && fail "phone alert hid a failed send"
 grep -q '"planjob": "parked"' "$repo/.reins/state/phone-sent.json" && fail "phone ledger kept a failed send"
+printf '{"alert": {"service": "ntfy", "url": "%s/redirect"}}\n' "$base" > "$tmp/moved.json"
+REINS_PHONE_TOKEN=$token "$phone" --repo "$repo" --config "$tmp/moved.json" alert >/dev/null 2>&1 && fail "phone alert followed a redirect"
+grep -q '"/landed"' "$tmp/requests.jsonl" && fail "phone alert sent its token to a redirect"
 
 printf '{"alert": {"service": "pushover", "url": "%s/1/messages.json", "user": "uFAKEUSER"}}\n' "$base" > "$tmp/push.json"
 "$phone" --repo "$repo" --config "$tmp/push.json" alert >/dev/null 2>&1 && fail "pushover ran with no token"
@@ -114,6 +117,7 @@ json.dump([
     msg(14, owner, owner, "private", "/start"),
     msg(15, owner, owner, "private", "approve plan planjob"),
     msg(16, owner, owner, "private", "loosen the tripwires a little"),
+    msg(17, float(owner), float(owner), "private", "a float id is not the owner"),
 ], open(sys.argv[1], "w"))
 PY
 before=$(requests)
@@ -138,15 +142,20 @@ assert texts == ["add a dark mode toggle to the settings page", "approve plan pl
 assert not (repo / "plans/planjob/decision.json").exists()
 board = json.load(open(repo / ".reins/board/board.json"))
 assert {j["id"]: j["status"] for j in board["jobs"]}["planjob"] == "parked"
-assert json.load(open(repo / ".reins/state/phone-chat.json"))["offset"] == 17
+assert json.load(open(repo / ".reins/state/phone-chat.json"))["offset"] == 18
 PY
 before=$(requests)
 REINS_CHAT_TOKEN=$chat_token "$phone" --repo "$repo" chat >/dev/null 2>&1 || fail "second phone chat failed"
 python3 - "$tmp/requests.jsonl" "$before" <<'PY' || fail "phone chat read old messages twice"
 import json, sys
 reqs = [json.loads(l) for l in open(sys.argv[1])][int(sys.argv[2]):]
-assert len(reqs) == 1 and "offset=17" in reqs[0]["path"], reqs
+assert len(reqs) == 1 and "offset=18" in reqs[0]["path"], reqs
 PY
+for api in 'http://evil.com\\@127.0.0.1' "$base/a b"; do
+  printf '{"chat": {"api": "%s", "owner_id": %s}}\n' "$api" "$owner" > "$tmp/odd.json"
+  out=$(REINS_CHAT_TOKEN=$chat_token "$phone" --repo "$repo" --config "$tmp/odd.json" chat 2>&1) && fail "phone chat took the address $api"
+  case $out in *"$chat_token"*|*Traceback*) fail "phone chat leaked on the address $api";; esac
+done
 rg -q 'decision\.json.*(write|open\([^)]*"w")|transition' "$phone" && fail "phone can write a decision or move a job"
 
 plist=$("$phone" --repo "$repo" plist) || fail "phone plist failed"

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+from http.client import HTTPException
 import json
 import os
 import re
@@ -41,7 +42,9 @@ def scrub(text: str, *tokens: str) -> str:
 
 
 def checked_url(raw: str, what: str) -> str:
-    parts = urllib.parse.urlsplit(raw or "")
+    if not isinstance(raw, str) or any(c in raw for c in "\\@") or any(c.isspace() or ord(c) < 32 for c in raw):
+        raise PhoneError(f"{what} must be a plain https:// address")
+    parts = urllib.parse.urlsplit(raw)
     if parts.scheme == "https" and parts.hostname:
         return raw.rstrip("/")
     if parts.scheme == "http" and parts.hostname in LOOPBACK_HOSTS:
@@ -73,14 +76,22 @@ def load_config(repo: Path, config_arg: str | None) -> dict:
     return cfg
 
 
+class NoRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirects)
+
+
 def http(method: str, url: str, data: bytes | None, headers: dict, token: str) -> bytes:
-    req = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as res:
+        req = urllib.request.Request(url, data=data, method=method, headers=headers)
+        with OPENER.open(req, timeout=HTTP_TIMEOUT) as res:
             return res.read(1_000_000)
     except urllib.error.HTTPError as exc:
         raise PhoneError(f"server said {exc.code}")
-    except (urllib.error.URLError, OSError) as exc:
+    except (urllib.error.URLError, OSError, HTTPException, ValueError) as exc:
         raise PhoneError(scrub(f"can't reach the server: {getattr(exc, 'reason', exc)}", token))
 
 
@@ -179,10 +190,10 @@ def find_board(repo: Path) -> list[str]:
 
 
 def make_draft(repo: Path, text: str) -> tuple[bool, str]:
-    cmd = [*find_board(repo), "--repo", str(repo), "ask", "--text", text, "--source", "phone"]
+    cmd = [*find_board(repo), "--repo", str(repo), "ask", "--text", text.replace("\0", " "), "--source", "phone"]
     try:
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
-    except (OSError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
         return False, f"board didn't run: {exc}"
     if res.returncode != 0:
         why = (res.stderr or res.stdout).strip().splitlines()
@@ -200,9 +211,9 @@ def owner_text(update: dict, owner_id: int) -> str | None:
     sender, chat, text = msg.get("from") or {}, msg.get("chat") or {}, msg.get("text")
     if not isinstance(sender, dict) or not isinstance(chat, dict):
         return None
-    if sender.get("is_bot") or sender.get("id") != owner_id:
+    if sender.get("is_bot") or type(sender.get("id")) is not int or sender.get("id") != owner_id:
         return None
-    if chat.get("type") != "private" or chat.get("id") != owner_id:
+    if chat.get("type") != "private" or type(chat.get("id")) is not int or chat.get("id") != owner_id:
         return None
     if not isinstance(text, str) or not text.strip() or text.lstrip().startswith("/"):
         return None
@@ -237,7 +248,7 @@ def cmd_chat(repo: Path, cfg: dict, wait_seconds: int) -> dict:
         raise PhoneError("telegram said no")
     drafts, ignored = [], 0
     for update in updates:
-        if not isinstance(update, dict) or not isinstance(update.get("update_id"), int):
+        if not isinstance(update, dict) or type(update.get("update_id")) is not int:
             continue
         if update["update_id"] < offset:
             continue

@@ -5,7 +5,7 @@ description: Phone alerts (ntfy or Pushover) when a job waits for you, and Teleg
 
 # Phone
 
-Plain code, no AI. The phone sees only a job id and its state. A chat message only makes a draft; plans and merges are approved in the desktop app.
+Plain code, no AI. The phone sees only a job id and its state. A job made from an ask takes its id from the ask's first words, so those words can show up in an alert. A chat message only makes a draft; plans and merges are approved in the desktop app.
 
 ## Tools
 
@@ -19,6 +19,7 @@ Plain code, no AI. The phone sees only a job id and its state. A chat message on
   - Anyone else, groups, and `/commands` are ignored without a reply.
   - The token comes from `REINS_CHAT_TOKEN`.
 - `phone [--repo <main>] plist [--interval 60]`
+  - Addresses must be plain https (http only on loopback), with no `@` or `\`. Redirects are refused.
   - Prints a launchd timer that runs both commands under `secrets run`. It never installs it.
 
 ## Config: `.reins/phone.json`
