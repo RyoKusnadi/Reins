@@ -352,7 +352,10 @@ impl Board {
             .collect();
         let mut promoted = Vec::new();
         for job in &mut self.jobs {
-            if job.status == "inbox" && job.depends_on.iter().all(|d| done_ids.iter().any(|x| x == d)) {
+            if job.status == "inbox"
+                && job.note != crate::ask::WAITING_FOR_PLAN
+                && job.depends_on.iter().all(|d| done_ids.iter().any(|x| x == d))
+            {
                 job.status = "ready".to_string();
                 job.updated_at = now_epoch();
                 promoted.push(job.id.clone());
@@ -650,6 +653,37 @@ pub fn add_job(
         merge_commit: String::new(),
         auto_merged: false,
         note: String::new(),
+        updated_at: now_epoch(),
+    };
+    board.jobs.push(job.clone());
+    save_board(repo, &board)?;
+    Ok(job)
+}
+
+pub fn add_ask_job(repo: &Path, id: &str, risk: &str, areas: Vec<String>) -> Result<Job, String> {
+    validate_job_id(id)?;
+    let final_risk = parse_risk(risk).ok_or_else(|| format!("unknown risk '{risk}'"))?;
+    let _lock = BoardLock::acquire(repo)?;
+    let mut board = load_board(repo)?;
+    if board.find(id).is_some() {
+        return Err(format!("job '{id}' already exists on board"));
+    }
+    let job = Job {
+        id: id.to_string(),
+        status: "inbox".to_string(),
+        risk: final_risk.clone(),
+        areas,
+        depends_on: Vec::new(),
+        owner: None,
+        manual: false,
+        second_yes_checks: false,
+        commit_hash: String::new(),
+        base_hash: String::new(),
+        locked_risk: final_risk,
+        effective_risk: String::new(),
+        merge_commit: String::new(),
+        auto_merged: false,
+        note: crate::ask::WAITING_FOR_PLAN.to_string(),
         updated_at: now_epoch(),
     };
     board.jobs.push(job.clone());

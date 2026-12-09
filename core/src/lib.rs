@@ -1,4 +1,5 @@
 pub mod app_api;
+pub mod ask;
 pub mod board;
 pub mod health;
 pub mod json;
