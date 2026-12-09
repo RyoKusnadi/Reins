@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+import argparse
+import hmac
+import http.client
+import os
+import signal
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(os.path.realpath(__file__)).parent))
+from after_ship_common import wide_listeners
+
+COOKIE = "reins_preview"
+HOP_HEADERS = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade", "content-length"}
+MAX_BODY = 50 << 20
+
+
+def make_handler(token: str, upstream: int, expires: float):
+    prefix = f"/{token}"
+
+    class Gate(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, fmt, *args):
+            path = self.path.replace(token, "<token>")
+            sys.stderr.write(f"{time.strftime('%H:%M:%S')} {self.command} {path[:200]} {args[1] if len(args) > 1 else ''}\n")
+
+        def plain(self, code: int, text: str, extra: dict | None = None) -> None:
+            body = text.encode()
+            self.send_response(code)
+            for key, val in (extra or {}).items():
+                self.send_header(key, val)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def has_cookie(self) -> bool:
+            for part in self.headers.get("Cookie", "").split(";"):
+                name, _, val = part.strip().partition("=")
+                if name == COOKIE and hmac.compare_digest(val.encode(), token.encode()):
+                    return True
+            return False
+
+        def cookies_without_ours(self) -> str:
+            kept = [p.strip() for p in self.headers.get("Cookie", "").split(";") if p.strip() and not p.strip().startswith(COOKIE + "=")]
+            return "; ".join(kept)
+
+        def handle_any(self) -> None:
+            if time.time() >= expires:
+                self.plain(410, "This preview has ended.\n")
+                return
+            if self.path == prefix or self.path.startswith(prefix + "/") or self.path.startswith(prefix + "?"):
+                rest = self.path[len(prefix):] or "/"
+                if not rest.startswith("/"):
+                    rest = "/" + rest
+                cookie = f"{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max(1, int(expires - time.time()))}"
+                self.plain(303, "Opening the preview.\n", {"Location": rest, "Set-Cookie": cookie})
+                return
+            if not self.has_cookie():
+                self.plain(404, "Not found.\n")
+                return
+            self.forward()
+
+        def forward(self) -> None:
+            length = int(self.headers.get("Content-Length") or 0)
+            if length < 0 or length > MAX_BODY:
+                self.plain(413, "Too big.\n")
+                return
+            body = self.rfile.read(length) if length else None
+            headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP_HEADERS and k.lower() != "cookie"}
+            cookies = self.cookies_without_ours()
+            if cookies:
+                headers["Cookie"] = cookies
+            conn = http.client.HTTPConnection("127.0.0.1", upstream, timeout=60)
+            try:
+                conn.request(self.command, self.path, body=body, headers=headers)
+                resp = conn.getresponse()
+                data = resp.read(MAX_BODY + 1)
+            except (OSError, http.client.HTTPException):
+                self.plain(502, "The app isn't answering.\n")
+                return
+            finally:
+                conn.close()
+            if len(data) > MAX_BODY:
+                self.plain(502, "The app's answer was too big.\n")
+                return
+            self.send_response(resp.status, resp.reason)
+            for key, val in resp.getheaders():
+                if key.lower() not in HOP_HEADERS:
+                    self.send_header(key, val)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(data)
+
+        do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = handle_any
+
+    return Gate
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Answer only on a token path, forward to a preview on this Mac, and end at the expiry.")
+    parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--upstream", type=int, required=True)
+    parser.add_argument("--expires", type=float, required=True)
+    parser.add_argument("--app-group", type=int, required=True)
+    parser.add_argument("--watch-seconds", type=float, default=2.0)
+    args = parser.parse_args()
+    token = sys.stdin.readline().strip()
+    if len(token) < 20:
+        print("preview-gate: no token on stdin", file=sys.stderr)
+        return 2
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(token, args.upstream, args.expires))
+    server.daemon_threads = True
+
+    def end(why: str) -> None:
+        sys.stderr.write(f"preview-gate: stopped: {why}\n")
+        try:
+            os.killpg(args.app_group, signal.SIGKILL)
+        except OSError:
+            pass
+        os._exit(0)
+
+    def watch():
+        while True:
+            if time.time() >= args.expires + 60:
+                end("the link expired")
+            wide = wide_listeners(args.app_group)
+            if wide:
+                end(f"the app listened beyond this Mac ({', '.join(wide[:3])})")
+            time.sleep(args.watch_seconds)
+
+    threading.Thread(target=watch, daemon=True).start()
+    server.serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

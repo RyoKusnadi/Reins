@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""Compare errors after each recent ship with the hour before; undo a bad ship only if allowed."""
+import argparse
+import json
+import re
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from after_ship_common import (Refused, board_jobs, check_job, command, find_board, now, number, read_json,  # noqa: E402
+                               resolve_repo, settings, write_json)
+
+MAX_INPUT = 10 * 1024 * 1024
+MAX_EVENTS = 200_000
+SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
+PLIST = """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.reins.release-watch</string>
+  <key>ProgramArguments</key>
+  <array><string>{script}</string><string>--repo</string><string>{repo}</string></array>
+  <key>StartInterval</key><integer>{every}</integer>
+  <key>StandardOutPath</key><string>{repo}/.reins/logs/release-watch.log</string>
+  <key>StandardErrorPath</key><string>{repo}/.reins/logs/release-watch.log</string>
+</dict>
+</plist>
+"""
+
+
+def xml_text(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def signature(raw: str) -> str:
+    text = raw.lower()
+    text = re.sub(r"(['\"]).*?\1", "<s>", text)
+    text = re.sub(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", "<id>", text)
+    text = re.sub(r"\b0x[0-9a-f]+\b|\b[0-9a-f]{12,}\b", "<id>", text)
+    text = re.sub(r"\d+", "#", text)
+    return " ".join(text.split())[:160]
+
+
+def event_time(value) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value / 1000 if value > 1e11 else value)
+    if isinstance(value, str):
+        try:
+            stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return stamp.timestamp() if stamp.tzinfo else None
+    return None
+
+
+def event_signature(event: dict) -> str | None:
+    for key in ("signature", "fingerprint", "title", "message"):
+        if isinstance(event.get(key), str) and event[key].strip():
+            return signature(event[key])
+    kind, value = event.get("type"), event.get("value")
+    if isinstance(kind, str):
+        return signature(f"{kind}: {value if isinstance(value, str) else ''}")
+    return None
+
+
+def parse_events(text: str) -> list[tuple[float, str]]:
+    text = text.strip()
+    if not text:
+        return []
+    try:
+        data = json.loads(text)
+        items = data.get("events", []) if isinstance(data, dict) else data
+    except json.JSONDecodeError:
+        try:
+            items = [json.loads(line) for line in text.splitlines() if line.strip()]
+        except json.JSONDecodeError as err:
+            raise Refused(f"the error list isn't JSON: {err}")
+    if not isinstance(items, list):
+        raise Refused("the error list must be a JSON list of events")
+    events = []
+    for item in items[:MAX_EVENTS]:
+        if not isinstance(item, dict):
+            continue
+        when = event_time(item.get("time", item.get("timestamp", item.get("dateCreated"))))
+        sig = event_signature(item)
+        if when is not None and sig:
+            events.append((when, sig))
+    return events
+
+
+def read_errors(repo: Path, section: dict, errors_file: str | None) -> list[tuple[float, str]]:
+    if errors_file:
+        path = Path(errors_file)
+        if path.stat().st_size > MAX_INPUT:
+            raise Refused("the error list is too big")
+        return parse_events(path.read_text(encoding="utf-8", errors="replace"))
+    words = command(section, "errors_command")
+    if not words:
+        raise Refused("set release_watch.errors_command in .reins/settings.json, or pass --errors-file")
+    try:
+        res = subprocess.run(words, cwd=repo, capture_output=True, timeout=120, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        raise Refused(f"errors_command didn't run: {err}")
+    if res.returncode != 0:
+        raise Refused(f"errors_command failed ({res.returncode}): {res.stderr.decode(errors='replace').strip()[-200:]}")
+    if len(res.stdout) > MAX_INPUT:
+        raise Refused("errors_command printed too much")
+    return parse_events(res.stdout.decode(errors="replace"))
+
+
+def ship_time(repo: Path, sha: str) -> float | None:
+    if not SHA_RE.fullmatch(sha or ""):
+        return None
+    res = subprocess.run(["git", "-C", str(repo), "show", "-s", "--format=%ct", sha], capture_output=True, text=True)
+    return float(res.stdout.strip()) if res.returncode == 0 and res.stdout.strip().isdigit() else None
+
+
+def judge(events, shipped: float, at: float, window: float, min_events: int, growth: float, new_sigs: bool) -> tuple[str, str]:
+    before = [s for t, s in events if shipped - window <= t < shipped]
+    after = [s for t, s in events if shipped <= t < min(shipped + window, at)]
+    span = max(min(at, shipped + window) - shipped, 60.0)
+    if new_sigs:
+        known = set(before)
+        fresh: dict[str, int] = {}
+        for sig in after:
+            if sig not in known:
+                fresh[sig] = fresh.get(sig, 0) + 1
+        loud = sorted((n, s) for s, n in fresh.items() if n >= min_events)
+        if loud:
+            n, sig = loud[-1]
+            return "FAIL", f"a new error, {n} times: {sig[:80]}"
+    rate_before = max(len(before), 1) / window
+    rate_after = len(after) / span
+    if len(after) >= min_events and rate_after > growth * rate_before:
+        return "FAIL", f"errors grew {rate_after / rate_before:.1f}x ({len(before)} before, {len(after)} after)"
+    return "PASS", f"{len(before)} errors before, {len(after)} after"
+
+
+def may_undo(repo: Path, job: str) -> tuple[bool, str]:
+    lock = repo / ".reins" / "locks" / f"{job}.json"
+    if not lock.is_file() or lock.is_symlink():
+        return False, "no plan lock to say the job touched no database"
+    data = read_json(lock)
+    allowed = data.get("allowed_always_ask") if isinstance(data, dict) else None
+    if not isinstance(allowed, list):
+        return False, "the plan lock can't be read"
+    if "database" in allowed:
+        return False, "the plan allowed a database change, so undoing could lose data"
+    return True, ""
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--repo")
+    ap.add_argument("--job")
+    ap.add_argument("--all", action="store_true", help="watch every shipped job, not only recent ones")
+    ap.add_argument("--errors-file")
+    ap.add_argument("--now", type=float)
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--render-plist", action="store_true", help="print a timer file; installing it needs your yes")
+    args = ap.parse_args()
+    try:
+        repo = resolve_repo(args.repo)
+        section = settings(repo, "release_watch")
+        if args.render_plist:
+            every = int(number(section, "every_minutes", 30, 5, 1440)) * 60
+            print(PLIST.format(script=xml_text(str(Path(__file__).resolve())), repo=xml_text(str(repo)), every=every), end="")
+            return 0
+        window = number(section, "window_minutes", 60, 5, 1440) * 60
+        watch = number(section, "watch_hours", 24, 1, 720) * 3600
+        min_events = int(number(section, "min_events", 5, 1, 100000))
+        growth = number(section, "growth", 3, 1.1, 1000)
+        cooldown = number(section, "cooldown_minutes", 60, 0, 10080) * 60
+        new_sigs = section.get("new_signatures", True) is not False
+        auto_undo = section.get("auto_undo", False) is True
+        at = now(args.now)
+        jobs = board_jobs(repo)
+        wanted = [check_job(args.job)] if args.job else sorted(jobs)
+        all_ships = {j: ship_time(repo, info.get("merge_commit", "")) for j, info in jobs.items() if info.get("status") == "done"}
+        shipped = []
+        for job in wanted:
+            info = jobs.get(job)
+            if not info or info.get("status") != "done":
+                if args.job:
+                    raise Refused(f"{job} isn't shipped (not done on the board)")
+                continue
+            when = all_ships.get(job)
+            if when is None:
+                if args.job:
+                    raise Refused(f"{job} has no merge commit to watch")
+                continue
+            if args.all or args.job or at - when <= watch:
+                shipped.append((when, job))
+        if not shipped:
+            print("release-watch: nothing shipped to watch") if not args.json else print("[]")
+            return 0
+        events = read_errors(repo, section, args.errors_file)
+        state_dir = repo / ".reins" / "runtime" / "release-watch"
+        results = []
+        for when, job in sorted(shipped):
+            verdict, why = judge(events, when, at, window, min_events, growth, new_sigs)
+            row = {"job": job, "verdict": verdict, "why": why, "action": ""}
+            if verdict == "FAIL":
+                state_path = state_dir / f"{job}.json"
+                last = (read_json(state_path) or {}).get("alerted", 0)
+                overlap = sorted(j for j, w in all_ships.items() if j != job and w is not None and abs(w - when) < window)
+                if isinstance(last, (int, float)) and at - last < cooldown:
+                    row["action"] = "already told you; cooling down"
+                elif not auto_undo:
+                    row["action"] = f"needs your yes: reins-board undo {job}"
+                elif overlap:
+                    row["action"] = f"needs your yes: {', '.join(overlap)} shipped close by, so it's not clear which to undo"
+                else:
+                    ok, reason = may_undo(repo, job)
+                    if not ok:
+                        row["action"] = f"needs your yes: {reason}"
+                    else:
+                        res = subprocess.run([*find_board(), "--repo", str(repo), "undo", job], capture_output=True, text=True, timeout=300)
+                        row["action"] = "undone and parked" if res.returncode == 0 else f"undo failed: {res.stderr.strip()[-200:]}"
+                if not row["action"].startswith("already"):
+                    write_json(state_path, {"job": job, "alerted": at, "why": why, "action": row["action"]})
+            results.append(row)
+        if args.json:
+            print(json.dumps(results, indent=2))
+        else:
+            for row in results:
+                tail = f" -> {row['action']}" if row["action"] else ""
+                print(f"release-watch: {row['job']} {row['verdict']}: {row['why']}{tail}")
+        return 1 if any(r["verdict"] == "FAIL" for r in results) else 0
+    except Refused as err:
+        print(f"release-watch: {err}", file=sys.stderr)
+        return 2
+    except (OSError, subprocess.TimeoutExpired) as err:
+        print(f"release-watch: {err}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

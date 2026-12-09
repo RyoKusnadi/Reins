@@ -215,6 +215,11 @@ function openJob(id) {
 document.getElementById('jobBack').addEventListener('click', () => showView('jobs'));
 const LEG_WORD = { done: 'Done', now: 'Now', waits: 'Waits for your yes', parked: 'Parked', paused: 'Paused until the limit resets', '': 'Not yet' };
 const LEG_TONE = { done: 'low', now: 'info', waits: 'warning', parked: 'danger', paused: 'warning', '': '' };
+const PREVIEW_URL = /^http:\/\/127\.0\.0\.1:\d{1,5}\/[A-Za-z0-9_-]{20,64}\/$/;
+function previewLink(p) {
+  if (!p || !PREVIEW_URL.test(p.url || '')) return '';
+  return `<a class="pill" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">Preview</a>`;
+}
 function renderJobPage(d) {
   const head = document.getElementById('jobPageHead');
   const body = document.getElementById('jobPageBody');
@@ -224,7 +229,7 @@ function renderJobPage(d) {
     return;
   }
   const j = d.job;
-  head.innerHTML = `<h2>${esc(j.id)}</h2><span class="tag ${esc(j.risk)}">Risk ${esc(j.risk)}</span><span class="pill">${esc(j.status)}</span>${j.note ? `<span class="muted">${esc(j.note)}</span>` : ''}`;
+  head.innerHTML = `<h2>${esc(j.id)}</h2><span class="tag ${esc(j.risk)}">Risk ${esc(j.risk)}</span><span class="pill">${esc(j.status)}</span>${j.note ? `<span class="muted">${esc(j.note)}</span>` : ''}${previewLink(d.preview)}`;
   body.innerHTML = (d.legs || []).map(l => {
     const st = LEG_WORD[l.state] ? l.state : '';
     return `<div class="card leg ${st || 'wait'}">

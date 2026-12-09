@@ -149,6 +149,35 @@ impl Leg {
     }
 }
 
+pub fn preview_link(canon_repo: &Path, id: &str, now: f64) -> Option<Value> {
+    let path = canon_repo.join(".reins").join("runtime").join("preview").join(format!("{id}.json"));
+    let meta = fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > 4096 || fs::canonicalize(&path).ok()? != path {
+        return None;
+    }
+    let record = json::parse(&fs::read_to_string(&path).ok()?).ok()?;
+    let url = record.get("url")?.as_str()?.to_string();
+    let expires = record.get("expires")?.as_f64()?;
+    if expires <= now || !is_preview_url(&url) {
+        return None;
+    }
+    let mut m = BTreeMap::new();
+    m.insert("url".to_string(), Value::Str(url));
+    m.insert("expires".to_string(), Value::Int(expires as i64));
+    Some(Value::Object(m))
+}
+
+fn is_preview_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://127.0.0.1:") else { return false };
+    let Some((port, token)) = rest.split_once('/') else { return false };
+    let Some(token) = token.strip_suffix('/') else { return false };
+    !port.is_empty()
+        && port.len() <= 5
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && (20..=64).contains(&token.len())
+        && token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 fn read_json(canon_repo: &Path, rel: &Path) -> Option<Value> {
     json::parse(&read_inside(canon_repo, rel)?).ok()
 }
@@ -281,6 +310,8 @@ pub fn job_page(repo: &Path, id: &str) -> Result<Value, (u16, String)> {
     root.insert("job".to_string(), job.to_value());
     root.insert("state".to_string(), state.unwrap_or(Value::Null));
     root.insert("legs".to_string(), Value::Array(leg_values));
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    root.insert("preview".to_string(), preview_link(&canon_repo, id, now).unwrap_or(Value::Null));
     Ok(Value::Object(root))
 }
 
@@ -405,5 +436,28 @@ mod tests {
         assert!(matches!(job_page(&repo, "nope"), Err((404, _))));
         let _ = fs::remove_dir_all(&repo);
         let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn preview_link_only_when_safe_and_fresh() {
+        let repo = temp_repo("preview");
+        let dir = repo.join(".reins/runtime/preview");
+        fs::create_dir_all(&dir).unwrap();
+        let good = "http://127.0.0.1:43210/AbCdEfGhIjKlMnOpQrStUvWxYz012345/";
+        fs::write(dir.join("demo.json"), format!("{{\"url\": \"{good}\", \"expires\": 2000.5}}")).unwrap();
+        let link = preview_link(&repo, "demo", 1000.0).unwrap();
+        assert_eq!(link.get("url").unwrap().as_str(), Some(good));
+        assert_eq!(preview_link(&repo, "demo", 3000.0), None);
+        for bad in ["http://evil.example/AbCdEfGhIjKlMnOpQrStUvWxYz/", "javascript:alert(1)//127.0.0.1:1/aaaaaaaaaaaaaaaaaaaaaa/",
+                    "http://127.0.0.1:43210/short/", "http://127.0.0.1:43210/AbCdEfGhIjKlMnOpQrStUvWx\"<b>/"] {
+            fs::write(dir.join("bad.json"), Value::Object(BTreeMap::from([
+                ("url".to_string(), Value::Str(bad.to_string())), ("expires".to_string(), Value::Int(5000))])).to_pretty_string()).unwrap();
+            assert_eq!(preview_link(&repo, "bad", 1000.0), None, "{bad}");
+        }
+        std::os::unix::fs::symlink(dir.join("demo.json"), dir.join("link.json")).unwrap();
+        assert_eq!(preview_link(&repo, "link", 1000.0), None);
+        fs::write(dir.join("big.json"), "x".repeat(5000)).unwrap();
+        assert_eq!(preview_link(&repo, "big", 1000.0), None);
+        let _ = fs::remove_dir_all(&repo);
     }
 }

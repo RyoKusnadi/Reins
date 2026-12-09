@@ -88,7 +88,7 @@ fn run_cli() -> Result<String, String> {
                 }
                 k += 1;
             }
-            let text = text.ok_or("usage: ask --text <one sentence> [--source app|phone]")?;
+            let text = text.ok_or("usage: ask --text <one sentence> [--source app|phone|bug]")?;
             let recorded = record_ask(&repo, &text, &Options::default(), &source).map_err(|(_, msg)| msg)?;
             let mut root = std::collections::BTreeMap::new();
             root.insert("ok".to_string(), Value::Bool(true));

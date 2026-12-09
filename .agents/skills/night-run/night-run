@@ -242,6 +242,13 @@ def main() -> None:
             except (subprocess.TimeoutExpired, OSError):
                 pass
 
+        previews = here.parent / "after-ship" / "preview"
+        if previews.is_file():
+            try:
+                subprocess.run([str(previews), "--repo", str(repo), "sweep"], capture_output=True, text=True, timeout=60)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+
         recap = here / "weekly-recap"
         if recap.is_file() and date.fromisoformat(args.date).weekday() == 6:
             recap_cmd = [str(recap), "--repo", str(repo), "--date", args.date]

@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import os
+import re
+import secrets
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(os.path.realpath(__file__)).parent))
+from after_ship_common import HERE, Refused, board_jobs, check_job, command, number, read_json, resolve_repo, settings, wide_listeners, write_json
+
+END_STATUSES = {"done", "parked"}
+ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
+KEY_LIKE_RE = re.compile(r"(sk-[A-Za-z0-9]|sk_live|rk_live|ghp_|gho_|github_pat_|xox[abpr]-|AKIA[0-9A-Z]|AIza|REINS_CANARY|-----BEGIN)")
+RESERVED_ENV = {"PATH", "HOME", "TMPDIR", "PORT", "HOST", "REINS_PREVIEW", "REINS_PREVIEW_DATA", "REINS_PREVIEW_TAG"}
+SAFE_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+
+def preview_dir(repo: Path) -> Path:
+    return repo / ".reins" / "runtime" / "preview"
+
+
+def free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def answers(port: int) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.3):
+            return True
+    except OSError:
+        return False
+
+
+def fake_env(section: dict) -> dict[str, str]:
+    given = section.get("env", {})
+    if not isinstance(given, dict):
+        raise Refused("settings: preview.env must be names and values")
+    env = {}
+    for name, val in given.items():
+        if not ENV_NAME_RE.fullmatch(str(name)) or name in RESERVED_ENV:
+            raise Refused(f"settings: preview.env can't set {name!r}")
+        if not isinstance(val, str) or len(val) > 200 or KEY_LIKE_RE.search(val):
+            raise Refused(f"settings: preview.env {name} looks like a real key; previews get fake ones only")
+        env[name] = val
+    return env
+
+
+def processes() -> list[tuple[int, int, float]]:
+    res = subprocess.run(["/bin/ps", "-axo", "pid=,pgid=,lstart="], capture_output=True, text=True, env={"LC_ALL": "C", "TZ": time.tzname[0]})
+    rows = []
+    for line in res.stdout.splitlines():
+        parts = line.split(None, 2)
+        try:
+            rows.append((int(parts[0]), int(parts[1]), time.mktime(time.strptime(parts[2].strip(), "%a %b %d %H:%M:%S %Y"))))
+        except (IndexError, ValueError):
+            continue
+    return rows
+
+
+def born_at(pid: int) -> float:
+    return next((start for p, _, start in processes() if p == pid), 0.0)
+
+
+def boot_time() -> float:
+    res = subprocess.run(["/usr/sbin/sysctl", "-n", "kern.boottime"], capture_output=True, text=True)
+    match = re.search(r"sec = (\d+)", res.stdout)
+    return float(match.group(1)) if match else time.time()
+
+
+def ours(pgid, born) -> bool:
+    if not isinstance(pgid, int) or pgid <= 1 or not isinstance(born, (int, float)) or born <= 0:
+        return False
+    rows = processes()
+    if not any(group == pgid for _, group, _ in rows):
+        return False
+    leader = next((start for pid, _, start in rows if pid == pgid), None)
+    if leader is not None:
+        return abs(leader - born) <= 2
+    return born >= boot_time()
+
+
+def end_group(pid, born) -> None:
+    if not ours(pid, born):
+        return
+    try:
+        os.killpg(pid, signal.SIGTERM)
+    except OSError:
+        return
+    for _ in range(30):
+        if not ours(pid, born):
+            return
+        time.sleep(0.1)
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+def stop(repo: Path, job: str) -> bool:
+    record_path = preview_dir(repo) / f"{job}.json"
+    record = read_json(record_path)
+    if record:
+        end_group(record.get("gate_pid"), record.get("gate_born"))
+        end_group(record.get("app_pid"), record.get("app_born"))
+    data = preview_dir(repo) / f"{job}-data"
+    if data.is_dir() and not data.is_symlink():
+        shutil.rmtree(data, ignore_errors=True)
+    if record_path.exists():
+        record_path.unlink()
+        return True
+    return False
+
+
+def start(repo: Path, job: str) -> int:
+    section = settings(repo, "preview")
+    cmd = command(section, "command")
+    if not cmd:
+        raise Refused('set "preview": {"command": [...]} in .reins/settings.json first; use {port} and {data} for the port and the data folder')
+    hours = number(section, "hours", 24, 0.0005, 72)
+    wait_seconds = number(section, "wait_seconds", 30, 1, 300)
+    env_extra = fake_env(section)
+    status = board_jobs(repo).get(job, {}).get("status")
+    if status in END_STATUSES:
+        raise Refused(f"job {job} is {status}; previews are for jobs still being built")
+    jobs_root = (repo / ".reins" / "jobs").resolve()
+    job_dir = (repo / ".reins" / "jobs" / job).resolve()
+    if job_dir.parent != jobs_root or not job_dir.is_dir():
+        raise Refused(f"job {job} has no job copy")
+    old = read_json(preview_dir(repo) / f"{job}.json")
+    if old and old.get("expires", 0) > time.time() and ours(old.get("gate_pid"), old.get("gate_born")):
+        print(f"preview: {job} is already running at {old['url']}")
+        return 0
+    stop(repo, job)
+
+    pdir = preview_dir(repo)
+    pdir.mkdir(parents=True, exist_ok=True)
+    data = pdir / f"{job}-data"
+    for sub in ("home", "tmp", "db"):
+        (data / sub).mkdir(parents=True, exist_ok=True)
+    os.chmod(data, 0o700)
+    app_port, gate_port = free_port(), free_port()
+    words = [w.replace("{port}", str(app_port)).replace("{data}", str(data)) for w in cmd]
+    env = {"PATH": SAFE_PATH, "HOME": str(data / "home"), "TMPDIR": str(data / "tmp"), "LANG": "en_US.UTF-8",
+           "PORT": str(app_port), "HOST": "127.0.0.1", "REINS_PREVIEW": "1", "REINS_PREVIEW_DATA": str(data / "db"), **env_extra}
+    log_path = pdir / f"{job}.log"
+    log = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+    real_home = str(Path.home().resolve())
+    app = subprocess.Popen(
+        ["/usr/bin/sandbox-exec", "-f", str(HERE / "preview.sb"), "-D", f"JOB={job_dir}", "-D", f"DATA={data.resolve()}",
+         "-D", f"HOME={real_home}", "-D", f"MAIN_REINS={(repo / '.reins').resolve()}", *words],
+        cwd=job_dir, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    app_born = born_at(app.pid)
+    deadline = time.time() + wait_seconds
+    while not answers(app_port):
+        if app.poll() is not None or time.time() > deadline:
+            end_group(app.pid, app_born)
+            shutil.rmtree(data, ignore_errors=True)
+            raise Refused(f"the app didn't answer on port {app_port}; see {log_path}")
+        time.sleep(0.2)
+    wide = wide_listeners(app.pid)
+    if wide:
+        end_group(app.pid, app_born)
+        shutil.rmtree(data, ignore_errors=True)
+        raise Refused(f"the app listened beyond this Mac ({', '.join(wide[:3])}); make it listen on 127.0.0.1 only")
+    token = secrets.token_urlsafe(24)
+    expires = time.time() + hours * 3600
+    gate = subprocess.Popen(
+        [sys.executable, "-I", str(HERE / "preview-gate"), "--port", str(gate_port), "--upstream", str(app_port),
+         "--expires", str(expires), "--app-group", str(app.pid)],
+        stdin=subprocess.PIPE, stdout=log, stderr=log, start_new_session=True, text=True)
+    gate_born = born_at(gate.pid)
+    gate.stdin.write(token + "\n")
+    gate.stdin.close()
+    while not answers(gate_port):
+        if gate.poll() is not None or time.time() > deadline + 10:
+            end_group(app.pid, app_born)
+            shutil.rmtree(data, ignore_errors=True)
+            raise Refused(f"the token gate didn't start; see {log_path}")
+        time.sleep(0.1)
+    os.close(log)
+    url = f"http://127.0.0.1:{gate_port}/{token}/"
+    write_json(pdir / f"{job}.json", {"job": job, "url": url, "app_pid": app.pid, "app_born": app_born, "gate_pid": gate.pid, "gate_born": gate_born, "app_port": app_port,
+                                      "gate_port": gate_port, "started": time.time(), "expires": expires, "log": str(log_path)})
+    print(f"preview: {job} runs at {url}")
+    print(f"  it ends at {time.strftime('%Y-%m-%d %H:%M', time.localtime(expires))}, or when the job is merged or parked")
+    print(f"  needs your yes: to open it from your phone, install Tailscale and run: tailscale serve --bg {gate_port}")
+    return 0
+
+
+def sweep(repo: Path) -> int:
+    jobs = board_jobs(repo)
+    stopped = []
+    for path in sorted(preview_dir(repo).glob("*.json")) if preview_dir(repo).is_dir() else []:
+        job = path.stem
+        record = read_json(path) or {}
+        status = jobs.get(job, {}).get("status")
+        why = None
+        if status is None:
+            why = "not on the board"
+        elif status in END_STATUSES:
+            why = status
+        elif record.get("expires", 0) <= time.time():
+            why = "expired"
+        elif not ours(record.get("gate_pid"), record.get("gate_born")) or not ours(record.get("app_pid"), record.get("app_born")):
+            why = "not running"
+        if why:
+            stop(repo, job)
+            stopped.append(f"{job} ({why})")
+    print(f"preview sweep: stopped {', '.join(stopped)}" if stopped else "preview sweep: nothing to stop")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="A private preview of a job copy, on this Mac only, behind a token that expires.")
+    parser.add_argument("--repo")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    for name in ("start", "stop"):
+        sp = sub.add_parser(name)
+        sp.add_argument("--job", required=True)
+    sub.add_parser("sweep")
+    sub.add_parser("list")
+    args = parser.parse_args()
+    try:
+        repo = resolve_repo(args.repo)
+        if args.cmd == "start":
+            return start(repo, check_job(args.job))
+        if args.cmd == "stop":
+            print(f"preview: stopped {args.job}" if stop(repo, check_job(args.job)) else f"preview: {args.job} wasn't running")
+            return 0
+        if args.cmd == "sweep":
+            return sweep(repo)
+        for path in sorted(preview_dir(repo).glob("*.json")) if preview_dir(repo).is_dir() else []:
+            record = read_json(path) or {}
+            print(json.dumps({k: record.get(k) for k in ("job", "url", "expires")}))
+        return 0
+    except Refused as err:
+        print(f"preview: refused: {err}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

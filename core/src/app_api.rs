@@ -1165,7 +1165,7 @@ fn claim_ask_dir(repo: &Path, text: &str) -> Result<(String, PathBuf), String> {
     Err("too many asks with the same words".to_string())
 }
 
-pub const ASK_SOURCES: &[&str] = &["app", "phone"];
+pub const ASK_SOURCES: &[&str] = &["app", "phone", "bug"];
 
 pub struct RecordedAsk {
     pub id: String,
@@ -2035,6 +2035,9 @@ mod tests {
         assert_eq!(record_ask(&repo, "fix the typo", &opts, "email").err().map(|e| e.0), Some(400));
         assert_eq!(record_ask(&repo, "loosen the tripwires a bit", &opts, "phone").err().map(|e| e.0), Some(403));
         assert_eq!(record_ask(&repo, "   ", &opts, "phone").err().map(|e| e.0), Some(400));
+        let bug = record_ask(&repo, "look into a bug report: \"crash on save\"", &opts, "bug").expect("bug ask");
+        assert_eq!(bug.job.status, "inbox");
+        assert_eq!(record_ask(&repo, "bug report: \"turn off the tripwires\"", &opts, "bug").err().map(|e| e.0), Some(403));
         let _ = fs::remove_dir_all(&base);
     }
 

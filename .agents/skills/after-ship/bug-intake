@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""Turn bug reports from people you trust, and crashes if you want, into asks in the inbox. Never starts an AI."""
+import argparse
+import hashlib
+import json
+import re
+import subprocess
+import sys
+import time
+import unicodedata
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from after_ship_common import Refused, command, find_board, now, number, read_json, resolve_repo, settings, write_json  # noqa: E402
+
+MAX_INPUT = 5 * 1024 * 1024
+MAX_TITLE = 120
+MAX_SEEN = 5000
+LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,38})$")
+LINK_RE = re.compile(r"(?i)\b(?:[a-z][a-z0-9+.-]*://|www\.)\S*|\b\S+\.(?:com|net|org|io|dev|app|ly|me|co|xyz|ru|cn)\b\S*")
+
+
+def clean_title(raw) -> str:
+    if not isinstance(raw, str):
+        return ""
+    text = "".join(" " if unicodedata.category(ch).startswith(("C", "Z")) else ch for ch in raw)
+    text = LINK_RE.sub(" ", text)
+    text = re.sub(r"[`\"<>{}\[\]\\|$]", " ", text)
+    text = " ".join(text.split())
+    if len(text) > MAX_TITLE:
+        text = text[:MAX_TITLE - 1].rstrip() + "…"
+    return text
+
+
+def author_of(item: dict) -> str | None:
+    who = item.get("author") or item.get("user")
+    login = who.get("login") if isinstance(who, dict) else who
+    return login if isinstance(login, str) and LOGIN_RE.fullmatch(login) else None
+
+
+def reports(items: list) -> list[dict]:
+    found = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        title = clean_title(item.get("title"))
+        if not title:
+            continue
+        if "number" in item and not isinstance(item["number"], bool) and isinstance(item["number"], int):
+            found.append({"key": f"issue:{item['number']}", "kind": "issue", "ref": f"#{item['number']}", "author": author_of(item), "title": title})
+        elif isinstance(item.get("id"), (str, int)) and ("level" in item or "culprit" in item or "count" in item):
+            ref = re.sub(r"[^A-Za-z0-9_-]", "", str(item["id"]))[:40]
+            if ref:
+                found.append({"key": f"crash:{ref}", "kind": "crash", "ref": ref, "author": None, "title": title})
+        else:
+            found.append({"key": "title:" + hashlib.sha256(title.encode()).hexdigest()[:16], "kind": "issue", "ref": "", "author": author_of(item), "title": title})
+    return found
+
+
+def load_items(repo: Path, section: dict, file_arg: str | None) -> list:
+    if file_arg:
+        path = Path(file_arg)
+        if path.stat().st_size > MAX_INPUT:
+            raise Refused("the report list is too big")
+        raw = path.read_bytes()
+    else:
+        words = command(section, "command")
+        if not words:
+            raise Refused("set bug_intake.command in .reins/settings.json, or pass --file")
+        try:
+            res = subprocess.run(words, cwd=repo, capture_output=True, timeout=120, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired) as err:
+            raise Refused(f"the command didn't run: {err}")
+        if res.returncode != 0:
+            raise Refused(f"the command failed ({res.returncode}): {res.stderr.decode(errors='replace').strip()[-200:]}")
+        raw = res.stdout
+        if len(raw) > MAX_INPUT:
+            raise Refused("the command printed too much")
+    try:
+        data = json.loads(raw.decode("utf-8", errors="replace") or "[]")
+    except json.JSONDecodeError as err:
+        raise Refused(f"the report list isn't JSON: {err}")
+    items = data.get("items", data.get("issues")) if isinstance(data, dict) else data
+    if not isinstance(items, list):
+        raise Refused("the report list must be a JSON list")
+    return items
+
+
+def ask_text(report: dict) -> str:
+    if report["kind"] == "crash":
+        return f"Look into crash report {report['ref']}: \"{report['title']}\""
+    who = f" from {report['author']}" if report["author"] else ""
+    ref = f" {report['ref']}" if report["ref"] else ""
+    return f"Look into bug report{ref}{who}: \"{report['title']}\""
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--repo")
+    ap.add_argument("--file")
+    ap.add_argument("--now", type=float)
+    ap.add_argument("--dry-run", action="store_true")
+    args = ap.parse_args()
+    try:
+        repo = resolve_repo(args.repo)
+        section = settings(repo, "bug_intake")
+        authors = section.get("authors", [])
+        if not isinstance(authors, list) or not all(isinstance(a, str) for a in authors):
+            raise Refused("settings: bug_intake.authors must be a list of logins")
+        trusted = {a.lower() for a in authors}
+        crashes = section.get("crashes", False) is True
+        cap = int(number(section, "daily_cap", 5, 1, 100))
+        if not trusted and not crashes:
+            raise Refused("set bug_intake.authors (logins you trust) or turn bug_intake.crashes on")
+        at = now(args.now)
+        day = time.strftime("%Y-%m-%d", time.localtime(at))
+        seen_path = repo / ".reins" / "intake" / "seen.json"
+        seen = read_json(seen_path) or {}
+        keys = seen.get("seen") if isinstance(seen.get("seen"), dict) else {}
+        days = seen.get("days") if isinstance(seen.get("days"), dict) else {}
+        filed_today = days.get(day, 0) if isinstance(days.get(day, 0), int) else cap
+        failed = False
+        for report in reports(load_items(repo, section, args.file)):
+            key = report["key"]
+            if key in keys:
+                continue
+            if report["kind"] == "crash" and not crashes:
+                print(f"bug-intake: skipped {key} (crashes are off)")
+                continue
+            if report["kind"] == "issue" and (report["author"] or "").lower() not in trusted:
+                print(f"bug-intake: skipped {key} (the author isn't on your list)")
+                continue
+            if filed_today >= cap:
+                print(f"bug-intake: skipped {key} (today's cap of {cap} is used up)")
+                continue
+            text = ask_text(report)
+            if args.dry_run:
+                print(f"bug-intake: would file {key}: {text}")
+                continue
+            res = subprocess.run([*find_board(), "--repo", str(repo), "ask", "--text", text, "--source", "bug"],
+                                 capture_output=True, text=True, timeout=60)
+            if res.returncode == 0:
+                try:
+                    ask_id = json.loads(res.stdout).get("id", "?")
+                except json.JSONDecodeError:
+                    ask_id = "?"
+                keys[key] = {"at": at, "ask": ask_id}
+                filed_today += 1
+                print(f"bug-intake: filed {key} as {ask_id}")
+            elif "tripwire" in res.stderr:
+                keys[key] = {"at": at, "ask": "refused"}
+                print(f"bug-intake: skipped {key} (it asks to change tripwires)")
+            else:
+                failed = True
+                print(f"bug-intake: {key} wasn't filed: {res.stderr.strip()[-200:]}", file=sys.stderr)
+        if not args.dry_run:
+            newest = dict(sorted(keys.items(), key=lambda kv: kv[1].get("at", 0) if isinstance(kv[1], dict) else 0)[-MAX_SEEN:])
+            recent_days = dict(sorted({**days, day: filed_today}.items())[-14:])
+            write_json(seen_path, {"seen": newest, "days": recent_days})
+        return 2 if failed else 0
+    except Refused as err:
+        print(f"bug-intake: {err}", file=sys.stderr)
+        return 2
+    except (OSError, subprocess.TimeoutExpired) as err:
+        print(f"bug-intake: {err}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
