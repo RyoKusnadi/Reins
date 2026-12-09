@@ -942,7 +942,7 @@ def check_shell(command, ctx):
     for segment in parsed:
         segment = [expand(token, variables) for token in segment]
         if not ctx.hands_on and (
-            any(HISTFILE_REF.search(tok) for tok in segment) or any(HISTFILE_REF.search(b) for b in bodies.values())
+            any(HISTFILE_REF.search(tok) for tok in segment) or any(HISTFILE_REF.search(b) for b in bodies)
         ):
             return "Tripwire: reading shell history is blocked."
         args, writes, reads, stdin = split_redirects(segment, bodies)
