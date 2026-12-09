@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+here=$(cd "$(dirname "$0")" && pwd -P)
+[ $# -ge 3 ] || { echo "usage: sandbox <project> <main> <command...>"; exit 2; }
+project=$(cd "$1" 2>/dev/null && pwd -P) || { echo "sandbox: no such folder: $1"; exit 2; }
+main=$(cd "$2" 2>/dev/null && pwd -P) || { echo "sandbox: no such folder: $2"; exit 2; }
+shift 2
+home=$(cd "$HOME" && pwd -P)
+
+perl -e '
+  my $limit = shift;
+  my $pid = fork;
+  if ($pid == 0) { setpgrp(0, 0); exec @ARGV or exit 127 }
+  $SIG{ALRM} = sub { kill "KILL", -$pid; waitpid $pid, 0; print STDERR "stopped: ran past $limit seconds\n"; exit 124 };
+  alarm $limit;
+  waitpid $pid, 0;
+  exit(($? & 127) ? 128 + ($? & 127) : $? >> 8);
+' "${REINS_RESEARCH_SECONDS:-900}" \
+  sandbox-exec -f "$here/researcher.sb" -D PROJECT="$project" -D MAIN="$main" -D HOME="$home" "$@"

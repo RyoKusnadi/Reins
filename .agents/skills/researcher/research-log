@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+import json
+import re
+import sys
+import time
+
+MOST_INPUT_CHARS = 500
+
+
+def events(stream_path):
+    with open(stream_path, encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(event, dict):
+                yield event
+
+
+def tool_uses(stream_path):
+    for event in events(stream_path):
+        if event.get("type") != "assistant":
+            continue
+        content = (event.get("message") or {}).get("content") or []
+        for item in content:
+            if isinstance(item, dict) and item.get("type") == "tool_use":
+                yield item.get("name", ""), item.get("input") or {}
+
+
+def answer(stream_path, out_path):
+    results = [event for event in events(stream_path) if event.get("type") == "result"]
+    if not results:
+        print("the researcher gave no answer")
+        return 1
+    last = results[-1]
+    text = last.get("result") or ""
+    if last.get("is_error") or not text.strip():
+        print(f"the researcher ended with an error: {text.strip()[:200] or last.get('subtype', 'unknown')}")
+        return 1
+    text = re.sub(r"\A\s*```(?:markdown|md)?\s*\n(.*)\n```\s*\Z", r"\1", text, flags=re.DOTALL)
+    with open(out_path, "w", encoding="utf-8") as handle:
+        handle.write(text.strip() + "\n")
+    return 0
+
+
+def tools(stream_path, log_path, job):
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    with open(log_path, "a", encoding="utf-8") as handle:
+        for name, given in tool_uses(stream_path):
+            entry = {"time": stamp, "job": job, "kind": "tool", "tool": name,
+                     "input": json.dumps(given, ensure_ascii=False)[:MOST_INPUT_CHARS]}
+            handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    return 0
+
+
+def plain(text):
+    text = text.lower().replace("’", "'")
+    text = re.sub(r"[\"'`>*_]", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def flagged_part(note_text):
+    part, inside = [], False
+    for line in note_text.splitlines():
+        heading = re.match(r"^#+ (.+?)\s*$", line)
+        if heading:
+            inside = heading.group(1).strip().lower() == "flagged"
+        elif inside:
+            part.append(line)
+    return "\n".join(part)
+
+
+def visit_flags(log_path):
+    found = []
+    try:
+        with open(log_path, encoding="utf-8") as handle:
+            lines = handle.readlines()
+    except FileNotFoundError:
+        return found
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if entry.get("kind") == "fetch":
+            for flag in entry.get("flags") or []:
+                if flag not in found:
+                    found.append(flag)
+    return found
+
+
+def flags(note_path, log_path):
+    with open(note_path, encoding="utf-8") as handle:
+        quoted = plain(flagged_part(handle.read()))
+    missing = [flag for flag in visit_flags(log_path) if plain(flag) not in quoted]
+    for flag in missing:
+        print(f"not quoted under ## Flagged: {flag}")
+    return 1 if missing else 0
+
+
+def main():
+    usage = "usage: research-log answer <stream> <note> | tools <stream> <log> <job> | flags <note> <log>"
+    if len(sys.argv) < 2:
+        print(usage)
+        return 2
+    command, args = sys.argv[1], sys.argv[2:]
+    if command == "answer" and len(args) == 2:
+        return answer(*args)
+    if command == "tools" and len(args) == 3:
+        return tools(*args)
+    if command == "flags" and len(args) == 2:
+        return flags(*args)
+    print(usage)
+    return 2
+
+
+sys.exit(main())

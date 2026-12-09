@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+here=$(cd "$(dirname "$0")" && pwd -P)
+[ $# -eq 3 ] || { echo 'usage: research <job> <topic> "<question>"'; exit 2; }
+job=$1
+topic=$2
+question=$3
+name='^[a-z0-9][a-z0-9-]*$'
+[[ $job =~ $name ]] || { echo "research: the job name takes lower-case letters, digits and dashes"; exit 2; }
+[[ $topic =~ $name ]] || { echo "research: the topic takes lower-case letters, digits and dashes"; exit 2; }
+[ -n "${question//[[:space:]]/}" ] || { echo "research: give the question to answer"; exit 2; }
+
+common=$(git rev-parse --path-format=absolute --git-common-dir) || exit 2
+main=$(cd "$(dirname "$common")" && pwd -P)
+root=$(git rev-parse --show-toplevel) || exit 2
+root=$(cd "$root" && pwd -P)
+cd "$root" || exit 2
+
+note=$main/research/$topic.md
+[ -e "$note" ] && { echo "research: $note already exists: pick a new topic"; exit 2; }
+tool=${REINS_RESEARCHER:-claude}
+[ "$tool" = claude ] || { echo "research: $tool is not supported yet: only claude's tool limits are checked"; exit 2; }
+command -v claude > /dev/null || { echo "research: claude is not installed"; exit 2; }
+[ -x "$root/.agents/skills/researcher/fetch" ] || { echo "research: missing .agents/skills/researcher/fetch in $root"; exit 2; }
+scan=$main/.agents/skills/secrets/secret-scan
+[ -x "$scan" ] || scan=$root/.agents/skills/secrets/secret-scan
+[ -x "$scan" ] || { echo "research: missing secret-scan, so no note can be checked"; exit 2; }
+
+work=$(mktemp -d)
+work=$(cd "$work" && pwd -P)
+trap 'rm -rf "$work"' EXIT
+web_log=$main/.reins/runtime/research/web.log
+mkdir -p "$(dirname "$web_log")" "$main/research"
+: > "$work/web.log"
+
+prompt=$(cat "$here/prompt.md")
+prompt=${prompt//@TOPIC@/$topic}
+prompt=${prompt//@QUESTION@/$question}
+
+budget_flags=()
+if [ -x "$here/../gates/budget" ]; then
+  budget_line=$("$here/../gates/budget" --role researcher --tool claude --format flags) || { echo "research: gates/budget failed"; exit 2; }
+  [ -n "$budget_line" ] && read -r -a budget_flags <<< "$budget_line"
+fi
+
+settings=$(python3 -c 'import json, shlex, sys; print(json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": shlex.quote(sys.argv[1]), "timeout": 10}]}]}}))' "$here/only-fetch")
+
+state() { git rev-parse HEAD 2>/dev/null; git status --porcelain --ignored=no --ignore-submodules=all; }
+before=$(state)
+REINS_WEB_LOG=$work/web.log REINS_JOB=$job "$here/sandbox" "$root" "$main" \
+  claude "${budget_flags[@]}" -p --output-format stream-json --verbose \
+  --tools "Read,Grep,Glob,WebSearch,Bash" \
+  --allowedTools "Read,Grep,Glob,WebSearch,Bash(.agents/skills/researcher/fetch:*)" \
+  --disallowedTools "WebFetch,Edit,Write,MultiEdit,NotebookEdit,Task,Agent" \
+  --settings "$settings" \
+  --strict-mcp-config --mcp-config '{"mcpServers":{}}' --disable-slash-commands \
+  -- "$prompt" > "$work/stream.jsonl" 2> "$work/err.txt" < /dev/null
+status=$?
+
+after=$(state)
+"$here/research-log" tools "$work/stream.jsonl" "$work/web.log" "$job"
+cat "$work/web.log" >> "$web_log"
+
+[ "$before" = "$after" ] || { echo "research: the researcher changed the project: no note written"; exit 1; }
+if [ $status -ne 0 ]; then
+  "$here/research-log" answer "$work/stream.jsonl" "$work/note.md" > "$work/answer.txt"
+  echo "research: the researcher stopped (exit $status): $(tail -n 1 "$work/answer.txt") $(tail -n 1 "$work/err.txt")"
+  exit 1
+fi
+"$here/research-log" answer "$work/stream.jsonl" "$work/note.md" > "$work/answer.txt" || { echo "research: $(tail -n 1 "$work/answer.txt")"; exit 1; }
+"$here/check-research" "$work/note.md" > "$work/check.txt" || { echo "research: the note failed check-research: $(tail -n 1 "$work/check.txt")"; exit 1; }
+"$here/research-log" flags "$work/note.md" "$work/web.log" > "$work/flags.txt" || {
+  echo "research: the note doesn't quote every flagged line under ## Flagged: $(head -n 1 "$work/flags.txt")"
+  exit 1
+}
+"$scan" --repo "$main" --text-stdin < "$work/note.md" > "$work/scan.txt" 2>&1 || { echo "research: secret-scan stopped the note: $(tail -n 1 "$work/scan.txt")"; exit 1; }
+cp "$work/note.md" "$note"
+echo "research: wrote $note. Visits: $web_log"

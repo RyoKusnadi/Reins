@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
+import os
 import re
 import sys
+from pathlib import Path
 
 PARTS = ["Ask", "Done", "Rules that always hold", "TLA+ check", "Steps", "Risk", "Areas it touches", "Needs your yes"]
 RISK_LEVELS = ("Low", "Medium", "High")
+URL = re.compile(r"https?://[^\s\"'`<>)\]]+")
+COMMAND = re.compile(
+    r"\b(?:curl|wget|bash|sh|zsh|python3?|node|perl|ruby|rm|chmod|chown|sudo|nc|ncat|ssh|scp|rsync|git|npm|npx|pip3?|brew|eval|osascript)\b[^\n\"`]*"
+)
 
 
 def sections(text):
@@ -18,7 +24,51 @@ def sections(text):
     return {name: "\n".join(lines).strip() for name, lines in found.items()}
 
 
-def problems(text):
+def plain(text):
+    return re.sub(r"\s+", " ", text.replace("`", " ")).strip().lower()
+
+
+def research_folder(plan_path):
+    given = os.getenv("REINS_RESEARCH")
+    if given:
+        return Path(given)
+    plan = Path(plan_path).resolve()
+    if plan.parent.parent.name == "plans":
+        return plan.parents[2] / "research"
+    return None
+
+
+def flagged_orders(folder):
+    if folder is None or not folder.is_dir():
+        return
+    for note in sorted(folder.glob("*.md")):
+        try:
+            flagged = sections(note.read_text(encoding="utf-8", errors="replace")).get("Flagged", "")
+        except OSError:
+            continue
+        for line in flagged.splitlines():
+            for url in URL.findall(line):
+                yield note.name, url.rstrip(".,;:'")
+            for span in re.findall(r"`([^`]+)`", line):
+                if len(span.strip()) >= 8:
+                    yield note.name, span
+            for command in COMMAND.findall(line):
+                command = command.strip().rstrip(".,;:'")
+                if len(command.split()) >= 2 and len(command) >= 8:
+                    yield note.name, command
+
+
+def flagged_steps(steps, folder):
+    steps = plain(steps)
+    seen = set()
+    for note, order in flagged_orders(folder):
+        key = plain(order)
+        if key and key in steps and key not in seen:
+            seen.add(key)
+            yield f"a step uses outside text flagged in research/{note}: {order}"
+
+
+def problems(text, folder=None):
     found = sections(text)
     for part in PARTS:
         if part not in found:
@@ -35,6 +85,7 @@ def problems(text):
     risk = found.get("Risk", "")
     if risk and not re.match(rf"({'|'.join(RISK_LEVELS)})\b", risk):
         yield "Risk must start with Low, Medium or High"
+    yield from flagged_steps(found.get("Steps", ""), folder)
 
 
 def main():
@@ -47,7 +98,7 @@ def main():
     except OSError as error:
         print(f"can't read the plan: {error}")
         sys.exit(2)
-    found = list(problems(text))
+    found = list(problems(text, research_folder(sys.argv[1])))
     for line in found:
         print(line)
     if found:

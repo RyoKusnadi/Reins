@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+import json
+import shlex
+import sys
+
+FETCH = ".agents/skills/researcher/fetch"
+SHELL_PUNCTUATION = set("();<>|&")
+
+
+def refusal(command):
+    if any(mark in command for mark in ("$", "`", "\n", "\r")):
+        return "no $, backticks or new lines"
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        words = list(lexer)
+    except ValueError:
+        return "unbalanced quotes"
+    if any(word and set(word) <= SHELL_PUNCTUATION for word in words):
+        return "one command only: no ;, &&, |, redirects or subshells"
+    if len(words) != 2 or words[0] != FETCH:
+        return f"the only command is: {FETCH} <url-or-file>"
+    return None
+
+
+def main():
+    try:
+        event = json.load(sys.stdin)
+    except json.JSONDecodeError:
+        print("only-fetch: unreadable hook input", file=sys.stderr)
+        sys.exit(2)
+    if event.get("tool_name") != "Bash":
+        sys.exit(0)
+    command = (event.get("tool_input") or {}).get("command", "")
+    reason = refusal(command)
+    if reason:
+        print(f"Researcher: refused. {reason}. Quote a URL with & or ? in single quotes.", file=sys.stderr)
+        sys.exit(2)
+    sys.exit(0)
+
+
+main()

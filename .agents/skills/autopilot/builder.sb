@@ -43,6 +43,10 @@
   (literal (string-append (param "MAIN_GIT") "/packed-refs.lock"))
   (literal (string-append (param "JOB_OBJECTS") "/info/alternates")))
 
+(deny file-read-data
+  (subpath (string-append (param "MAIN") "/research"))
+  (subpath (string-append (param "MAIN") "/.reins/runtime/research")))
+
 (deny file-read*
   (subpath (string-append (param "MAIN") "/.reins/runtime/app"))
   (subpath (string-append (param "HOME") "/.ssh"))
