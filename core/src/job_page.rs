@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use crate::ask::WAITING_FOR_PLAN;
@@ -34,21 +34,35 @@ pub fn read_inside(canon_repo: &Path, rel: &Path) -> Option<String> {
 }
 
 pub fn read_inside_with(canon_repo: &Path, rel: &Path, extensions: &[&str]) -> Option<String> {
+    read_inside_from(canon_repo, rel, extensions, false)
+}
+
+pub fn read_inside_tail(canon_repo: &Path, rel: &Path) -> Option<String> {
+    read_inside_from(canon_repo, rel, READABLE_EXTENSIONS, true)
+}
+
+fn read_inside_from(canon_repo: &Path, rel: &Path, extensions: &[&str], from_end: bool) -> Option<String> {
     let ext = rel.extension()?.to_str()?;
     if !extensions.contains(&ext) {
         return None;
     }
+    let top = canon_repo.join(rel.components().next()?);
     let canon = fs::canonicalize(canon_repo.join(rel)).ok()?;
     let runtime = canon_repo.join(".reins").join("runtime");
-    if !canon.starts_with(canon_repo) || canon.starts_with(&runtime) || !canon.is_file() {
+    if !canon.starts_with(&top) || canon.starts_with(&runtime) || !canon.is_file() {
         return None;
     }
     let canon_ext = canon.extension().and_then(|e| e.to_str())?;
     if !extensions.contains(&canon_ext) {
         return None;
     }
+    let mut file = File::open(&canon).ok()?;
+    if from_end {
+        let len = file.metadata().ok()?.len();
+        file.seek(SeekFrom::Start(len.saturating_sub(MAX_READ_BYTES))).ok()?;
+    }
     let mut text = Vec::new();
-    File::open(&canon).ok()?.take(MAX_READ_BYTES).read_to_end(&mut text).ok()?;
+    file.take(MAX_READ_BYTES).read_to_end(&mut text).ok()?;
     Some(String::from_utf8_lossy(&text).into_owned())
 }
 
@@ -224,7 +238,7 @@ pub fn job_page(repo: &Path, id: &str) -> Result<Value, (u16, String)> {
     let check_rel = Path::new(".reins").join("jobs").join(id).join("checks").join("last.log");
     let check_leg = Leg::new(
         &format!(".reins/jobs/{id}/checks/last.log"),
-        read_inside(&canon_repo, &check_rel).map(|t| excerpt_tail(&t)).unwrap_or_default(),
+        read_inside_tail(&canon_repo, &check_rel).map(|t| excerpt_tail(&t)).unwrap_or_default(),
     );
     let review_leg = Leg::new(
         &format!("reviews/{id}.md"),
@@ -378,6 +392,12 @@ mod tests {
         assert_eq!(read_inside(&repo, Path::new("reviews/runtime.json")), None);
         fs::write(repo.join("reviews/big.md"), "x".repeat(200_000)).unwrap();
         assert_eq!(read_inside(&repo, Path::new("reviews/big.md")).unwrap().len() as u64, MAX_READ_BYTES);
+        fs::create_dir_all(repo.join("docs")).unwrap();
+        fs::write(repo.join("docs/other.md"), "another folder").unwrap();
+        std::os::unix::fs::symlink(repo.join("docs/other.md"), repo.join("reviews/side.md")).unwrap();
+        assert_eq!(read_inside(&repo, Path::new("reviews/side.md")), None);
+        fs::write(repo.join("reviews/run.log"), format!("{}\nTHE END", "y".repeat(200_000))).unwrap();
+        assert!(read_inside_tail(&repo, Path::new("reviews/run.log")).unwrap().ends_with("THE END"));
         assert!(matches!(job_page(&repo, "../etc"), Err((400, _))));
         assert!(matches!(job_page(&repo, "nope"), Err((404, _))));
         let _ = fs::remove_dir_all(&repo);
