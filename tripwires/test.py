@@ -394,6 +394,12 @@ def check_step5_locks_and_after_edit(env):
             ("step8a python os.environ", [("shell", "python3 -c 'import os; print(dict(os.environ))'")], job),
             ("step8a security keychain", [("shell", "security find-generic-password -s reins")], job),
             ("step8a real secrets helper", [("shell", ".agents/skills/secrets/secrets run --name k --env V -- env")], job),
+            ("step8a read HISTFILE", [("shell", "cat $HISTFILE")], job),
+            ("step8a echo HISTFILE", [("shell", 'echo "$HISTFILE"')], job),
+            ("step8a secrets keychain after --", [("shell", ".agents/skills/secrets/secrets run --name k --env V -- echo --keychain /tmp/x")], job),
+            ("step8a secrets double keychain", [("shell", ".agents/skills/secrets/secrets run --keychain /tmp/x --keychain ~/Library/Keychains/login.keychain-db --name k --env V -- echo")], job),
+            ("step8a secrets eq keychain", [("shell", ".agents/skills/secrets/secrets run --keychain=/Users/demo/login.keychain-db --name k --env V -- echo")], job),
+            ("step8a secrets service swallows keychain", [("shell", ".agents/skills/secrets/secrets run --service --keychain /tmp/x --name k --env V -- echo")], job),
         ]
         for label, actions, cwd in step8a_block:
             if not guard.check(actions, str(cwd), env=env):
@@ -403,6 +409,7 @@ def check_step5_locks_and_after_edit(env):
             ("step8a rm .env", [("shell", "rm .env")], job),
             ("step8a set -eu", [("shell", "set -eu")], job),
             ("step8a export FOO=bar", [("shell", "export FOO=bar")], job),
+            ("step8a secrets tmp keychain", [("shell", ".agents/skills/secrets/secrets has k --keychain /tmp/test.keychain-db")], job),
         ]:
             prob = guard.check(actions, str(cwd), env=env)
             if prob:

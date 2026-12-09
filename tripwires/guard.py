@@ -71,6 +71,7 @@ WRITE_CODE = re.compile(
 )
 REACHES_OUT = re.compile(r"expanduser|environ|getenv|\bHOME\b|homedir|chdir|process\.env|['\"]~|\bENV\[")
 ENV_DUMP = re.compile(r"\b(?:os\.environ|process\.env|ENV\b|os\.getenv)")
+HISTFILE_REF = re.compile(r"\$(?:HISTFILE\b|\{HISTFILE[^}]*\})")
 STRING_LITERAL = re.compile(r"(['\"])((?:\\.|(?!\1).)*?)\1")
 GIT_SAFE_CONFIG = ("color.", "user.", "advice.", "log.", "format.", "column.", "status.", "grep.", "i18n.", "init.defaultbranch")
 NAME_SAFE = {
@@ -782,13 +783,31 @@ def check_command(name, rest, ctx, stdin):
         if name in ("secret-tool", "op"):
             return "Tripwire: querying the system keychain directly is blocked."
         if name == "secrets":
-            kc_arg = None
-            for idx, arg in enumerate(rest[:-1]):
+            opts = rest[:rest.index("--")] if "--" in rest else rest
+            kc_args, idx, bad_opts = [], 0, False
+            while idx < len(opts):
+                arg = opts[idx]
+                if arg in ("--name", "--env", "--service"):
+                    if idx + 1 >= len(opts):
+                        bad_opts = True
+                        break
+                    idx += 2
+                    continue
                 if arg == "--keychain":
-                    kc_arg = rest[idx + 1]
-                    break
-            kc_path = resolve(kc_arg, ctx.cwd) if kc_arg else None
-            if kc_path is None or not any(inside(kc_path, Path(os.path.realpath(t))) for t in ("/tmp", "/var/folders")):
+                    if idx + 1 >= len(opts):
+                        bad_opts = True
+                        break
+                    kc_args.append(opts[idx + 1])
+                    idx += 2
+                    continue
+                if arg.startswith("--keychain="):
+                    kc_args.append(arg.split("=", 1)[1])
+                idx += 1
+            allowed_roots = tuple(Path(os.path.realpath(t)) for t in ("/tmp", "/var/folders"))
+            if bad_opts or not kc_args or not all(
+                (p := resolve(k, ctx.cwd)) is not None and any(inside(p, r) for r in allowed_roots)
+                for k in kc_args
+            ):
                 return "Tripwire: querying real keychain secrets requires a human (REINS_HANDS_ON=1)."
         job = ctx.owner or (job_root(ctx.cwd) if ctx.cwd else None)
         problem = locks.command_problem(name, rest, job.name if job else None, MAIN)
@@ -922,6 +941,10 @@ def check_shell(command, ctx):
         return "Tripwire: can't read this command (unclosed quotes). Write it more simply."
     for segment in parsed:
         segment = [expand(token, variables) for token in segment]
+        if not ctx.hands_on and (
+            any(HISTFILE_REF.search(tok) for tok in segment) or any(HISTFILE_REF.search(b) for b in bodies.values())
+        ):
+            return "Tripwire: reading shell history is blocked."
         args, writes, reads, stdin = split_redirects(segment, bodies)
         problem = first_problem(
             check_change(resolve(w, ctx.cwd), "writing_truncate", ctx)
