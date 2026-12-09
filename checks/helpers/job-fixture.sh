@@ -90,5 +90,5 @@ run_auto() {
     FAKE_BUILDER_LOG="$tdir/claude.log" FAKE_REV_LOG="$tmp/agy.log" \
     FAKE_COUNTER="$tdir/cnt" FAKE_REV_COUNTER="$tmp/rcnt" \
     FAKE_BUILDER_ARGS="$tdir/bargs" FAKE_JOB="$job" \
-    "$d/.agents/skills/autopilot/run-job" --repo "$d" --tool claude "$job"
+    "$d/.agents/skills/autopilot/run-job" --repo "$d" --tool "${FAKE_TOOL:-claude}" "$job"
 }

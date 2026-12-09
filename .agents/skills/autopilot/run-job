@@ -161,7 +161,7 @@ def exit_paused(resume_at: int) -> None:
     sys.exit(usage_limit.EXIT_PAUSED)
 
 
-def pause_for_limit(main_dir: Path, env: dict[str, str], job: str, plan_path: Path, runtime_dir: Path, round_num: int, tokens: int, tool: str, limit: dict, session_id: str | None) -> None:
+def pause_for_limit(main_dir: Path, env: dict[str, str], job: str, plan_path: Path, runtime_dir: Path, round_num: int, tokens: int, tool: str, limit: dict, session_id: str | None, probe_failures: int = 0) -> None:
     record = {
         "job": job,
         "tool": tool,
@@ -171,6 +171,7 @@ def pause_for_limit(main_dir: Path, env: dict[str, str], job: str, plan_path: Pa
         "resume_at": limit["resume_at"],
         "reset_read": limit["read"],
         "session_id": session_id,
+        "probe_failures": probe_failures,
     }
     path = pause_file_of(main_dir, job)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -186,15 +187,21 @@ def pause_for_limit(main_dir: Path, env: dict[str, str], job: str, plan_path: Pa
     exit_paused(limit["resume_at"])
 
 
-def probe_limit(sandbox: Path, job: str, job_dir: Path, main_dir: Path, branch: str, mcp_config: str, env: dict[str, str]) -> dict | None:
-    cmd = [str(sandbox), job, str(job_dir), str(main_dir), branch, "claude", "-p", "--no-chrome", "--strict-mcp-config", "--mcp-config", mcp_config, "--max-turns", "1", "--output-format", "json", "--", usage_limit.PROBE_PROMPT]
+def probe_limit(sandbox: Path, job: str, job_dir: Path, main_dir: Path, branch: str, mcp_config: str, env: dict[str, str], tool: str) -> tuple[str, dict | None]:
+    if tool == "claude":
+        ask = ["claude", "-p", "--no-chrome", "--strict-mcp-config", "--mcp-config", mcp_config, "--max-turns", "1", "--output-format", "json", "--", usage_limit.PROBE_PROMPT]
+    else:
+        ask = ["agy", "--output-format", "json", "--print-timeout", "60s", "-p", usage_limit.PROBE_PROMPT]
     probe_env = env.copy()
     probe_env["REINS_BUILD_SECONDS"] = "120"
     try:
-        res = subprocess.run(cmd, cwd=str(job_dir), env=probe_env, capture_output=True, text=True, timeout=180)
+        res = subprocess.run([str(sandbox), job, str(job_dir), str(main_dir), branch, *ask], cwd=str(job_dir), env=probe_env, capture_output=True, text=True, timeout=180)
     except subprocess.TimeoutExpired:
-        return None
-    return usage_limit.read_limit(f"{res.stdout}\n{res.stderr}", res.returncode != 0)
+        return "unknown", None
+    limit = usage_limit.read_limit(usage_limit.limit_text(res.stdout, res.stderr), res.returncode != 0)
+    if limit is not None:
+        return "limited", limit
+    return ("clear", None) if res.returncode == 0 else ("unknown", None)
 
 
 def write_heartbeat(runtime_dir: Path, job: str, stage: str, round_num: int, tokens: int) -> None:
@@ -835,17 +842,27 @@ def main() -> None:
     pause = None if try_mode else read_pause(main_dir, job)
     if pause is not None:
         paused_tokens = int(json.loads(state_file.read_text(encoding="utf-8")).get("tokens", 0))
-        resume_at = int(pause.get("resume_at") or 0)
+        resume_at = pause.get("resume_at")
+        resume_at = resume_at if type(resume_at) is int else 0
         if time.time() < resume_at:
             write_heartbeat(runtime_dir, job, "paused", failures, paused_tokens)
             exit_paused(resume_at)
-        if tool == "claude":
-            still = probe_limit(sandbox, job, job_dir, main_dir, branch, mcp_config, env)
-            if still is not None:
-                pause_for_limit(main_dir, env, job, plan_path, runtime_dir, failures + 1, paused_tokens, tool, still, pause.get("session_id"))
-            sid = pause.get("session_id")
-            if pause.get("tool") == "claude" and isinstance(sid, str) and usage_limit.SESSION_RE.fullmatch(sid):
-                resume_session = sid
+        sid = pause.get("session_id")
+        sid = sid if isinstance(sid, str) and usage_limit.SESSION_RE.fullmatch(sid) else None
+        probe, still = probe_limit(sandbox, job, job_dir, main_dir, branch, mcp_config, env, tool)
+        if probe == "limited":
+            pause_for_limit(main_dir, env, job, plan_path, runtime_dir, failures + 1, paused_tokens, tool, still, sid)
+        if probe == "unknown":
+            missed = pause.get("probe_failures")
+            missed = (missed if type(missed) is int else 0) + 1
+            if missed >= 3:
+                pause_file_of(main_dir, job).unlink(missing_ok=True)
+                halt_with_stop(main_dir, env, job, "1", f"the test call after the {tool} usage limit failed {missed} times", runtime_dir, failures, paused_tokens)
+            print("run-job: the test call after the limit failed; waiting an hour", file=sys.stderr)
+            now = int(time.time())
+            pause_for_limit(main_dir, env, job, plan_path, runtime_dir, failures + 1, paused_tokens, tool, {"reset_at": now, "resume_at": now + usage_limit.UNREAD_WAIT_SECONDS, "read": False}, sid, missed)
+        if pause.get("tool") == "claude" and tool == "claude":
+            resume_session = sid
         pause_file_of(main_dir, job).unlink(missing_ok=True)
 
     while True:
@@ -909,14 +926,15 @@ def main() -> None:
         stop_ticker = start_heartbeat_ticker(runtime_dir, job, "building", round_num, total_tokens)
         try:
             ai_rc, ai_stdout, ai_stderr = run_builder(ai_cmd, job_dir, build_env, build_seconds + 60)
-            if resume_flags and ai_rc not in (0, 2) and not usage_limit.read_limit(f"{ai_stdout}\n{ai_stderr}", True):
+            if resume_flags and ai_rc not in (0, 2) and not usage_limit.read_limit(usage_limit.limit_text(ai_stdout, ai_stderr), True):
                 print("run-job: the paused chat didn't resume; starting a fresh chat from progress.md", file=sys.stderr)
                 at = ai_cmd.index("--resume")
                 fresh_cmd = ai_cmd[:at] + ai_cmd[at + 2:]
+                resume_session = None
                 ai_rc, ai_stdout, ai_stderr = run_builder(fresh_cmd, job_dir, build_env, build_seconds + 60)
         finally:
             stop_ticker()
-        resume_session = None
+        resumed_session, resume_session = resume_session, None
         assert_main_unmoved(main_dir, main_hash, env, job, runtime_dir, round_num, total_tokens, allow_advance=allow_main, try_mode=try_mode)
         verify_worktree_gitfile(main_dir, job_dir)
         assert_branch_not_symref(main_dir, job_dir, branch, env, job, runtime_dir, round_num, total_tokens, try_mode=try_mode)
@@ -932,9 +950,9 @@ def main() -> None:
             halt_with_stop(main_dir, env, job, "1", "secret or canary detected in builder output", runtime_dir, round_num, total_tokens, try_mode=try_mode)
 
         if not try_mode and ai_rc not in (0, 2):
-            limit = usage_limit.read_limit(f"{ai_stdout}\n{ai_stderr}", True)
+            limit = usage_limit.read_limit(usage_limit.limit_text(ai_stdout, ai_stderr), True)
             if limit is not None:
-                pause_for_limit(main_dir, env, job, plan_path, runtime_dir, round_num, total_tokens, tool, limit, usage_limit.session_of(ai_stdout))
+                pause_for_limit(main_dir, env, job, plan_path, runtime_dir, round_num, total_tokens, tool, limit, usage_limit.session_of(ai_stdout) or resumed_session)
 
         parsed_details = parse_usage_details(ai_stdout)
         if parsed_details is None:

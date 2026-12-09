@@ -10,8 +10,15 @@ LONGEST_WAIT_SECONDS = 8 * 24 * 3600
 EXIT_PAUSED = 75
 PROBE_PROMPT = "Reply with the single word ok."
 
-LIMIT_RE = re.compile(r"usage limit|limit reached|hit your (?:[\w-]+ )?limit|out of extra usage", re.I)
-EPOCH_RE = re.compile(r"limit reached\|(\d{9,11})", re.I)
+LIMIT_RE = re.compile(
+    r"^\s*(?:error:\s*)?(?:claude(?: ai)?\s+)?"
+    r"(?:(?:usage|session|weekly|opus|sonnet|\d+-hour) limit reached"
+    r"|you(?:'|\u2019)ve hit your (?:[\w-]+ )?limit"
+    r"|you(?:'|\u2019)re out of extra usage)",
+    re.I | re.M,
+)
+EPOCH_RE = re.compile(r"limit reached\|(\d{9,13})\b", re.I)
+TAIL_LINES = 10
 RESET_RE = re.compile(
     r"reset(?:s|s at| at)?\s+(?:on\s+)?"
     r"(?:(mon|tue|wed|thu|fri|sat|sun)[a-z]*\s+)?"
@@ -34,9 +41,11 @@ def zone_of(name: str | None):
 
 def next_reset(match: re.Match, now: float) -> float:
     day, hour, minute, half, zone = match.groups()
+    if not 1 <= int(hour) <= 12:
+        raise ValueError("bad hour")
     hour = int(hour) % 12 + (12 if half.lower() == "pm" else 0)
     minute = int(minute or 0)
-    if hour > 23 or minute > 59:
+    if minute > 59:
         raise ValueError("bad time")
     here = datetime.fromtimestamp(now, zone_of(zone))
     when = here.replace(hour=hour, minute=minute, second=0, microsecond=0)
@@ -49,6 +58,24 @@ def next_reset(match: re.Match, now: float) -> float:
     return when.timestamp()
 
 
+def tail(text: str) -> list[str]:
+    return [line for line in (text or "").splitlines() if line.strip()][-TAIL_LINES:]
+
+
+def limit_text(stdout: str, stderr: str) -> str:
+    parts = tail(stderr)
+    try:
+        result = json.loads(stdout)
+    except ValueError:
+        result = None
+    if isinstance(result, dict):
+        if result.get("is_error") and isinstance(result.get("result"), str):
+            parts.append(result["result"])
+    else:
+        parts.extend(tail(stdout))
+    return "\n".join(parts)
+
+
 def read_limit(text: str, failed: bool, now: float | None = None) -> dict | None:
     if not failed or not text or not LIMIT_RE.search(text):
         return None
@@ -56,7 +83,8 @@ def read_limit(text: str, failed: bool, now: float | None = None) -> dict | None
     reset, read = None, False
     epoch = EPOCH_RE.search(text)
     if epoch:
-        reset, read = float(epoch.group(1)), True
+        stamp = float(epoch.group(1))
+        reset, read = (stamp / 1000 if stamp > 1e11 else stamp), True
     else:
         found = RESET_RE.search(text)
         if found:
