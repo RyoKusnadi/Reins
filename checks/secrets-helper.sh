@@ -56,6 +56,12 @@ os.symlink(kc, link)
 r_link = subprocess.run([tool, "has", "demo-key", "--keychain", link], capture_output=True, text=True)
 assert r_link.returncode == 2 and "symlink" in r_link.stderr, ("symlinked --keychain accepted", r_link.returncode)
 
+hard = os.path.join(os.path.dirname(kc), "hard.keychain-db")
+os.link(kc, hard)
+r_hard = subprocess.run([tool, "has", "demo-key", "--keychain", hard], capture_output=True, text=True)
+os.unlink(hard)
+assert r_hard.returncode == 2 and "hard link" in r_hard.stderr, ("hard-linked --keychain accepted", r_hard.returncode)
+
 home_kc = os.path.expanduser("~/Library/Keychains/login.keychain-db")
 r_home = subprocess.run([tool, "has", "demo-key", "--keychain", home_kc], capture_output=True, text=True)
 assert r_home.returncode == 2, ("keychain outside temp folders accepted", r_home.returncode)

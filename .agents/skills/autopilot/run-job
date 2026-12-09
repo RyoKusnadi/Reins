@@ -502,6 +502,19 @@ def restore_review_report(rev_report: Path, before: bytes | None) -> None:
     os.replace(tmp, rev_report)
 
 
+def screen_review_leaks(main_dir: Path, rev_report: Path, rev_before: bytes | None, rev_out: str) -> str | None:
+    report_leaked = False
+    if rev_report.is_file() and not rev_report.is_symlink():
+        rev_txt = rev_report.read_text(encoding="utf-8", errors="replace")
+        report_leaked = not scan_secret_text(main_dir, rev_txt)
+    if report_leaked:
+        restore_review_report(rev_report, rev_before)
+        return "secret or canary detected in review report"
+    if not scan_secret_text(main_dir, rev_out):
+        return "secret or canary detected in review output"
+    return None
+
+
 def write_runtime_log(runtime_dir: Path, content: str, main_dir: Path | None = None) -> None:
     if main_dir is not None and not scan_secret_text(main_dir, content):
         return
@@ -898,16 +911,12 @@ def main() -> None:
             rev_out = r_out + "\n" + r_err
         finally:
             stop_rev()
+        leak_reason = screen_review_leaks(main_dir, rev_report, rev_before, rev_out)
+        if leak_reason:
+            halt_with_stop(main_dir, env, job, "1", leak_reason, runtime_dir, round_num, total_tokens, try_mode=try_mode)
         assert_main_unmoved(main_dir, main_hash, env, job, runtime_dir, round_num, total_tokens, allow_advance=allow_main, try_mode=try_mode)
         if git_rev(job_dir, "HEAD") != head_hash:
             halt_with_stop(main_dir, env, job, "1", "branch HEAD changed during review", runtime_dir, round_num, total_tokens, try_mode=try_mode)
-        if not scan_secret_text(main_dir, rev_out):
-            halt_with_stop(main_dir, env, job, "1", "secret or canary detected in review output", runtime_dir, round_num, total_tokens, try_mode=try_mode)
-        if rev_report.is_file() and not rev_report.is_symlink():
-            rev_txt = rev_report.read_text(encoding="utf-8", errors="replace")
-            if not scan_secret_text(main_dir, rev_txt):
-                restore_review_report(rev_report, rev_before)
-                halt_with_stop(main_dir, env, job, "1", "secret or canary detected in review report", runtime_dir, round_num, total_tokens, try_mode=try_mode)
         if rev_rc != 0:
             failures += 1
             if not try_mode:

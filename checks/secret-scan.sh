@@ -89,7 +89,10 @@ for odd_name, odd_bytes in (
     ("wide.txt", b"\xff\xfe" + f"k = {canary}\n".encode("utf-16-le")),
     ("wide-be.txt", f"k = {canary}\n".encode("utf-16-be")),
     ("blob.bin", b"\x00\x01" + canary.encode() + b"\x00"),
+    ("docs/target/wide.txt", f"k = {canary}\n".encode("utf-16-le")),
+    ("node_modules/pkg/wide.txt", f"k = {canary}\n".encode("utf-16-le")),
 ):
+    (r / odd_name).parent.mkdir(parents=True, exist_ok=True)
     (r / odd_name).write_bytes(odd_bytes)
     subprocess.run(["git", "-C", str(r), "add", odd_name], check=True)
     st_odd = subprocess.run([scan, "--repo", str(r), "--staged"], capture_output=True, text=True)
@@ -160,6 +163,16 @@ fresh = rj_tmp / "fresh.md"
 fresh.write_text(f"round 1 {canary}\n")
 rj_mod.restore_review_report(fresh, None)
 assert not fresh.exists(), "leaked first-round review report left on disk"
+
+echoed = rj_tmp / "echoed.md"
+echoed.write_text("round 1 findings\n")
+echoed_before = echoed.read_bytes()
+echoed.write_text(f"round 1 findings\nround 2 BLOCKING: {canary}\n")
+echoed_reason = rj_mod.screen_review_leaks(r, echoed, echoed_before, f"BLOCKING: {canary}\n")
+assert echoed_reason and echoed.read_text() == "round 1 findings\n", ("review leak in stdout and report left the report leaked", echoed_reason)
+clean_reason = rj_mod.screen_review_leaks(r, echoed, echoed_before, "LGTM\n")
+assert clean_reason is None and echoed.read_text() == "round 1 findings\n", ("clean review was flagged or changed", clean_reason)
+assert rj_mod.screen_review_leaks(r, echoed, echoed_before, f"{canary}\n") == "secret or canary detected in review output", "review stdout leak not caught"
 
 import shutil
 mb_copy = tmp / "mb_copy/.agents/skills/night-run"
