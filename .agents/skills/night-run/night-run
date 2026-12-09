@@ -131,6 +131,7 @@ def main() -> None:
     parser.add_argument("--no-video", action="store_true")
     parser.add_argument("--render-plist", action="store_true")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--resume-paused", action="store_true", help="Move paused jobs back to ready once their usage limit has reset")
     args = parser.parse_args()
 
     here = Path(os.path.realpath(__file__)).parent
@@ -143,7 +144,7 @@ def main() -> None:
                 "com.reins.night-run",
                 repo / ".agents" / "skills" / "night-run" / "night-run",
                 repo,
-                [],
+                ["--resume-paused"] if args.resume_paused else [],
                 22,
                 0,
             )
@@ -179,6 +180,8 @@ def main() -> None:
     mb_res = subprocess.CompletedProcess([], 0, "", "")
     try:
         for _wave in range(max(0, args.max_waves)):
+            if args.resume_paused:
+                run_board(rb_prefix, repo, ["wake"], check=False)
             jobs_now = load_board_jobs(repo)
             ready_now = [j for j in jobs_now if j.get("status") == "ready"]
             if not ready_now:
@@ -238,6 +241,18 @@ def main() -> None:
                 subprocess.run([str(gd), "--repo", str(repo), "--today", args.date, "--check-agents"], capture_output=True, text=True, timeout=60)
             except (subprocess.TimeoutExpired, OSError):
                 pass
+
+        recap = here / "weekly-recap"
+        if recap.is_file() and date.fromisoformat(args.date).weekday() == 6:
+            recap_cmd = [str(recap), "--repo", str(repo), "--date", args.date]
+            if args.quota_file:
+                recap_cmd.extend(["--quota-file", args.quota_file])
+            try:
+                recap_res = subprocess.run(recap_cmd, capture_output=True, text=True, timeout=120)
+                if recap_res.returncode != 0:
+                    print(f"night-run: weekly recap failed: {recap_res.stderr.strip()[-200:]}", file=sys.stderr)
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                print(f"night-run: weekly recap failed: {exc}", file=sys.stderr)
 
         mb = here / "morning-brief"
         mb_cmd = [

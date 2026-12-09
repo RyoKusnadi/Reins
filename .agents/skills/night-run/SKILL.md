@@ -18,8 +18,12 @@ Runs approved Reins jobs overnight in bounded waves, stops before the weekly or 
 - **Morning brief (`morning-brief`):**
   - `.agents/skills/night-run/morning-brief [--repo <main>] [--date YYYY-MM-DD] [--since YYYY-MM-DD] [--quota-file <json>] [--stop-reason TEXT] [--waves-run N] [--no-video] [--json]`
   - Writes `memory/briefs/YYYY-MM-DD.md` and `memory/briefs/latest.md` (`Needs your yes`, `Shipped overnight`, `Decisions made`, `Usage & headroom`, `Gardener summary`) plus `memory/briefs/YYYY-MM-DD.mp4` via pure-Python 5x7 PPM slides + `ffmpeg` (skips cleanly if `--no-video` or `ffmpeg` is unavailable).
+- **Weekly recap (`weekly-recap`):**
+  - `.agents/skills/night-run/weekly-recap [--repo <main>] [--date YYYY-MM-DD] [--quota-file <json>] [--print]`
+  - Writes `memory/briefs/week-<date>.md` for the 7 days ending on `--date`: four numbers (merged with no changes, reworked, cost per job, weekly limit left), then Shipped, Learned (lessons and decisions quoted word for word) and Stuck, each line with its source. Fewer than 5 jobs shows counts, not percentages. 40 lines at most. Night-run writes it on Sundays.
 - **Night loop (`night-run`):**
-  - `.agents/skills/night-run/night-run [--repo <main>] [--max-waves 3] [--max-workers 2] [--tool claude|agy] [--weekly-reserve 20] [--five-hour-reserve 10] [--quota-file <json>] [--evening] [--dry-run] [--no-video] [--render-plist] [--json]`
+  - `.agents/skills/night-run/night-run [--repo <main>] [--max-waves 3] [--max-workers 2] [--tool claude|agy] [--weekly-reserve 20] [--five-hour-reserve 10] [--quota-file <json>] [--evening] [--dry-run] [--no-video] [--resume-paused] [--render-plist] [--json]`
+  - `--resume-paused` runs `reins-board wake` before each wave, so jobs paused at the usage limit resume after the reset. Without it they wait for you. Add it to `--render-plist` to put it in the timer.
   - Runs `promote` -> `health` -> wave loop (`usage-gauge --check-headroom --strict` -> `dispatch` -> `enqueue` -> `merge-queue run`) -> `gardener` -> `morning-brief`. `--render-plist` emits macOS `launchd` XML templates for `~/Library/LaunchAgents/` without auto-installing.
 - **TLA+ model (`spec/NightRun.tla`):**
   - Verified by `.agents/skills/formal-check/run .agents/skills/night-run/spec/NightRun.tla` (`ReserveNeverBreached`, `BriefWrittenOnStop`, `EventualNightEnd`).

@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""weekly-recap: one screen on the week. Plain code: it quotes and counts, never rewrites."""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(os.path.realpath(__file__)).parent))
+from night_common import atomic_write_bytes, resolve_repo, validate_iso_date  # noqa: E402
+
+MAX_LINES = 40
+PER_SECTION = 6
+SMALL_WEEK = 5
+STUCK = ("parked", "paused")
+JOB_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
+LESSON_RE = re.compile(r"^- (\d{4}-\d{2}-\d{2}), ([^:]+): (.+)$")
+
+
+def load_json(path: Path, fallback):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return fallback
+
+
+def in_week(raw: str, start: date, end: date) -> bool:
+    try:
+        return start <= date.fromisoformat(raw) <= end
+    except ValueError:
+        return False
+
+
+def epoch_day(raw) -> date | None:
+    try:
+        return datetime.fromtimestamp(int(raw)).date()
+    except (TypeError, ValueError, OSError, OverflowError):
+        return None
+
+
+def board_jobs(repo: Path) -> list[dict]:
+    board = load_json(repo / ".reins" / "board" / "board.json", {})
+    jobs = board.get("jobs", []) if isinstance(board, dict) else []
+    return [j for j in jobs if isinstance(j, dict) and isinstance(j.get("id"), str) and JOB_ID_RE.fullmatch(j["id"])]
+
+
+def job_rounds_tokens(repo: Path, job_id: str) -> tuple[int, int]:
+    state = load_json(repo / ".reins" / "state" / f"{job_id}.json", {})
+    if not isinstance(state, dict):
+        return 0, 0
+    try:
+        return int(state.get("rounds", 0)), int(state.get("tokens", 0))
+    except (TypeError, ValueError):
+        return 0, 0
+
+
+def lessons(repo: Path, start: date, end: date) -> list[str]:
+    path = repo / "memory" / "lessons.md"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    found = []
+    for line in text.splitlines():
+        m = LESSON_RE.match(line.strip())
+        if m and in_week(m.group(1), start, end):
+            found.append(f"- {m.group(3)} ({m.group(2)}, `memory/lessons.md`)")
+    return found[::-1]
+
+
+def decisions(repo: Path, start: date, end: date) -> list[str]:
+    try:
+        text = (repo / "memory" / "decisions.md").read_text(encoding="utf-8")
+    except OSError:
+        return []
+    found = []
+    for line in text.splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) >= 4 and in_week(cells[1], start, end):
+            found.append(f"- {cells[3]} ({cells[0]}, `memory/decisions.md`)")
+    return found
+
+
+def capped(lines: list[str], link: str) -> list[str]:
+    if len(lines) <= PER_SECTION:
+        return lines
+    return lines[:PER_SECTION] + [f"- and {len(lines) - PER_SECTION} more in {link}"]
+
+
+def share(part: int, whole: int) -> str:
+    if whole >= SMALL_WEEK:
+        return f"{part} of {whole} ({round(100 * part / whole)}%)"
+    return f"{part} of {whole}"
+
+
+def weekly_left(here: Path, repo: Path, quota_file: str | None) -> str:
+    cmd = [str(here / "usage-gauge"), "--repo", str(repo), "--json"]
+    if quota_file:
+        cmd.extend(["--quota-file", quota_file])
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        pct = json.loads(res.stdout).get("weekly_remaining_pct")
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+        return "unknown"
+    return "unknown" if pct is None else f"{round(float(pct))}%"
+
+
+def render(repo: Path, here: Path, end: date, quota_file: str | None) -> str:
+    start = end - timedelta(days=6)
+    jobs = board_jobs(repo)
+    shipped, first_try, tokens = [], 0, 0
+    for job in jobs:
+        day = epoch_day(job.get("updated_at"))
+        if job.get("status") != "done" or day is None or not start <= day <= end:
+            continue
+        rounds, used = job_rounds_tokens(repo, job["id"])
+        tokens += used
+        if rounds <= 1:
+            first_try += 1
+            how = "first try"
+        else:
+            how = f"reworked, {rounds} rounds"
+        shipped.append(f"- `{job['id']}`: {how} (`plans/{job['id']}/plan.md`)")
+    stuck = [
+        f"- `{j['id']}` {j['status']}: {str(j.get('note') or 'no note')[:160]} (`plans/{j['id']}/progress.md`)"
+        for j in jobs if j.get("status") in STUCK
+    ]
+    learned = lessons(repo, start, end) + decisions(repo, start, end)
+    done = len(shipped)
+    cost = f"{tokens // done:,} tokens" if done else "none shipped"
+    out = [
+        f"# Week {start.isoformat()} to {end.isoformat()}",
+        "",
+        f"- Merged with no changes: {share(first_try, done) if done else 'none shipped'}",
+        f"- Reworked: {share(done - first_try, done) if done else 'none shipped'}",
+        f"- Cost per job: {cost}",
+        f"- Weekly limit left: {weekly_left(here, repo, quota_file)}",
+        "",
+        "## Shipped",
+        *(capped(shipped, "`.reins/board/board.json`") or ["- Nothing this week."]),
+        "",
+        "## Learned",
+        *(capped(learned, "`memory/`") or ["- Nothing new this week."]),
+        "",
+        "## Stuck",
+        *(capped(stuck, "`.reins/board/board.json`") or ["- Nothing is stuck."]),
+    ]
+    return "\n".join(out[:MAX_LINES]) + "\n"
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Write memory/briefs/week-<date>.md.")
+    parser.add_argument("--repo")
+    parser.add_argument("--date", default=date.today().isoformat())
+    parser.add_argument("--quota-file")
+    parser.add_argument("--print", action="store_true", dest="print_only")
+    args = parser.parse_args()
+    end = validate_iso_date(args.date, "--date")
+    repo = resolve_repo(args.repo)
+    here = Path(os.path.realpath(__file__)).parent
+    text = render(repo, here, end, args.quota_file)
+    if args.print_only:
+        sys.stdout.write(text)
+        return
+    scan = here.parent / "secrets" / "secret-scan"
+    if not scan.is_file():
+        sys.exit(f"weekly-recap: missing {scan}, refusing to write an unscanned recap")
+    res = subprocess.run([str(scan), "--repo", str(repo), "--text-stdin"], input=text, capture_output=True, text=True, timeout=60)
+    if res.returncode != 0:
+        sys.exit(res.stderr.strip() or "weekly-recap: secret or canary detected")
+    briefs = repo / "memory" / "briefs"
+    repo_real = Path(os.path.realpath(repo))
+    for p in (repo / "memory", briefs):
+        if p.is_symlink() or (p.exists() and repo_real not in (Path(os.path.realpath(p)), *Path(os.path.realpath(p)).parents)):
+            sys.exit("weekly-recap: refused a symlink at memory/briefs")
+    target = briefs / f"week-{end.isoformat()}.md"
+    atomic_write_bytes(target, text.encode("utf-8"), ".recap.")
+    print(target)
+
+
+if __name__ == "__main__":
+    main()

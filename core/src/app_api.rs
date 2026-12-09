@@ -709,6 +709,7 @@ fn app_transition_job(
         "inbox" => matches!(new_status, "ready" | "parked"),
         "parked" => new_status == "ready",
         "ready" => new_status == "parked",
+        "paused" => matches!(new_status, "ready" | "parked"),
         _ => false,
     };
     if !legal {

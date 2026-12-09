@@ -755,7 +755,7 @@ pub fn transition_job(
         return Err(format!("job '{id}' is waiting for its plan"));
     }
     job.status = new_status.to_string();
-    if matches!(new_status, "done" | "parked" | "ready") {
+    if matches!(new_status, "done" | "parked" | "ready" | PAUSED) {
         job.owner = None;
     }
     if let Some(c) = commit {
@@ -771,6 +771,36 @@ pub fn transition_job(
     }
     save_board(repo, &board)?;
     Ok(updated)
+}
+
+pub const PAUSED: &str = "paused";
+pub const WOKE_NOTE: &str = "usage limit reset; resuming";
+
+fn pause_resume_at(repo: &Path, id: &str) -> Option<u64> {
+    validate_job_id(id).ok()?;
+    let text = fs::read_to_string(repo.join(".reins").join("state").join(format!("{id}.pause.json"))).ok()?;
+    let at = crate::json::parse(&text).ok()?.get("resume_at")?.as_i64()?;
+    u64::try_from(at).ok()
+}
+
+pub fn wake_paused(repo: &Path, now: u64) -> Result<Vec<String>, String> {
+    let _lock = BoardLock::acquire(repo)?;
+    let mut board = load_board(repo)?;
+    let mut woke = Vec::new();
+    for job in board.jobs.iter_mut().filter(|j| j.status == PAUSED) {
+        if pause_resume_at(repo, &job.id).is_some_and(|at| at > now) {
+            continue;
+        }
+        job.status = "ready".to_string();
+        job.owner = None;
+        job.note = WOKE_NOTE.to_string();
+        job.updated_at = now_epoch();
+        woke.push(job.id.clone());
+    }
+    if !woke.is_empty() {
+        save_board(repo, &board)?;
+    }
+    Ok(woke)
 }
 
 pub fn safe_git(dir: &Path, args: &[&str]) -> Result<std::process::Output, String> {
@@ -907,6 +937,32 @@ mod tests {
         fs::write(repo.join("plans/ask-one/plan.md"), "# Plan\n").unwrap();
         let job = transition_job(&repo, "ask-one", "ready", None, Some("plan approved")).unwrap();
         assert_eq!(job.status, "ready");
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn wake_moves_only_paused_jobs_whose_reset_passed() {
+        let repo = std::env::temp_dir().join(format!("reins-board-wake-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&repo);
+        fs::create_dir_all(repo.join(".reins/state")).unwrap();
+        init_board(&repo).unwrap();
+        for id in ["due", "later", "nofile", "other"] {
+            add_job(&repo, id, Some("low"), vec![], vec![], false, false).unwrap();
+        }
+        for id in ["due", "later", "nofile"] {
+            transition_job(&repo, id, PAUSED, None, Some("paused at the usage limit")).unwrap();
+        }
+        fs::write(repo.join(".reins/state/due.pause.json"), "{\"resume_at\": 1000}").unwrap();
+        fs::write(repo.join(".reins/state/later.pause.json"), "{\"resume_at\": 3000}").unwrap();
+        let mut woke = wake_paused(&repo, 2000).unwrap();
+        woke.sort();
+        assert_eq!(woke, vec!["due".to_string(), "nofile".to_string()]);
+        let board = load_board(&repo).unwrap();
+        let status = |id: &str| board.jobs.iter().find(|j| j.id == id).unwrap().status.clone();
+        assert_eq!(status("due"), "ready");
+        assert_eq!(status("later"), PAUSED);
+        assert_eq!(status("other"), "ready");
+        assert_eq!(wake_paused(&repo, 4000).unwrap(), vec!["later".to_string()]);
         let _ = fs::remove_dir_all(&repo);
     }
 }

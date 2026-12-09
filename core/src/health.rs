@@ -193,7 +193,7 @@ pub fn run_health(repo: &Path, stale_seconds: u64) -> Result<Value, String> {
             None => (0, String::new(), job.updated_at, None),
         };
 
-        if matches!(stage.as_str(), "verified" | "stopped") {
+        if matches!(stage.as_str(), "verified" | "stopped" | "paused") {
             continue;
         }
 

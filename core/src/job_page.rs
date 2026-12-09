@@ -27,6 +27,7 @@ pub const DONE: &str = "done";
 pub const NOW: &str = "now";
 pub const WAITS: &str = "waits";
 pub const PARKED: &str = "parked";
+pub const PAUSED: &str = "paused";
 pub const NOT_YET: &str = "";
 
 pub fn read_inside(canon_repo: &Path, rel: &Path) -> Option<String> {
@@ -122,6 +123,7 @@ pub fn leg_states(status: &str, has_plan: bool, decision: &str) -> Vec<&'static 
         "merge_queue" => ("merge", NOW),
         "done" => return LOOP.iter().map(|_| DONE).collect(),
         "parked" => ("build", PARKED),
+        "paused" => ("build", PAUSED),
         _ => ("ask", NOW),
     };
     let at = LOOP.iter().position(|(k, _, _)| *k == current).unwrap_or(0);
@@ -318,6 +320,7 @@ mod tests {
         assert_eq!(at("merge_queue", true, "approved"), Some(("merge", NOW)));
         assert_eq!(at("done", true, "approved"), None);
         assert_eq!(at("parked", true, "approved"), Some(("build", PARKED)));
+        assert_eq!(at("paused", true, "approved"), Some(("build", PAUSED)));
         assert_eq!(leg_states("parked", true, "approved").last(), Some(&NOT_YET));
     }
 

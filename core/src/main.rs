@@ -3,7 +3,7 @@ use std::process;
 
 use reins_board::board::{
     add_job, claim_job, init_board, load_board, load_speeds, promote_jobs, resolve_main_repo,
-    transition_job,
+    now_epoch, transition_job, wake_paused,
 };
 use reins_board::app_api::record_ask;
 use reins_board::ask::Options;
@@ -34,7 +34,7 @@ fn run_cli() -> Result<String, String> {
         i += 1;
     }
     if rest.is_empty() {
-        return Err("usage: reins-board [--repo DIR] <init|add|ask|promote|claim|transition|list|status|show|health|watch|enqueue|merge-queue|record-merge|undo|dispatch|race> ...".to_string());
+        return Err("usage: reins-board [--repo DIR] <init|add|ask|promote|claim|transition|list|status|show|health|watch|enqueue|merge-queue|record-merge|undo|dispatch|wake|race> ...".to_string());
     }
     let repo = resolve_main_repo(repo_arg)?;
     let cmd = rest[0].as_str();
@@ -260,6 +260,12 @@ fn run_cli() -> Result<String, String> {
                 k += 1;
             }
             Ok(dispatch(&repo, workers, tool.as_deref())?.to_pretty_string())
+        }
+        "wake" => {
+            let woke = wake_paused(&repo, now_epoch())?;
+            let mut out = std::collections::BTreeMap::new();
+            out.insert("woke".to_string(), Value::Array(woke.into_iter().map(Value::Str).collect()));
+            Ok(Value::Object(out).to_pretty_string())
         }
         "race" => {
             if sub.is_empty() {

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use crate::board::{claim_job, safe_git, transition_job, validate_job_id, BoardLock};
+use crate::board::{claim_job, safe_git, transition_job, validate_job_id, BoardLock, PAUSED};
 use crate::health::kill_process_tree;
 use crate::json::{self, Value};
 
@@ -46,6 +46,7 @@ pub fn dispatch(repo: &Path, max_workers: usize, tool: Option<&str>) -> Result<V
     let workers = max_workers.max(1);
     let results = Arc::new(Mutex::new(Vec::<String>::new()));
     let parked = Arc::new(Mutex::new(Vec::<String>::new()));
+    let paused = Arc::new(Mutex::new(Vec::<String>::new()));
     let mut handles = Vec::with_capacity(workers);
 
     for idx in 0..workers {
@@ -53,6 +54,7 @@ pub fn dispatch(repo: &Path, max_workers: usize, tool: Option<&str>) -> Result<V
         let tool_s = tool.map(str::to_string);
         let res_vec = Arc::clone(&results);
         let park_vec = Arc::clone(&parked);
+        let pause_vec = Arc::clone(&paused);
         let h = thread::spawn(move || loop {
             let owner = format!("dispatcher-{}-{}", std::process::id(), idx);
             let Ok(claimed) = claim_job(&repo_p, &owner, None) else {
@@ -93,6 +95,11 @@ pub fn dispatch(repo: &Path, max_workers: usize, tool: Option<&str>) -> Result<V
                     let _ = transition_job(&repo_p, &job_id, "verified", Some(&head_sha), None);
                     res_vec.lock().expect("lock").push(job_id);
                 }
+                Ok(out) if out.status.code() == Some(EXIT_PAUSED) => {
+                    let note = pause_note(&String::from_utf8_lossy(&out.stderr));
+                    let _ = transition_job(&repo_p, &job_id, PAUSED, None, Some(&note));
+                    pause_vec.lock().expect("lock").push(job_id);
+                }
                 _ => {
                     let _ = transition_job(&repo_p, &job_id, "parked", None, Some("run-job failed"));
                     park_vec.lock().expect("lock").push(job_id);
@@ -115,7 +122,23 @@ pub fn dispatch(repo: &Path, max_workers: usize, tool: Option<&str>) -> Result<V
         "parked".to_string(),
         Value::Array(parked.lock().expect("lock").iter().cloned().map(Value::Str).collect()),
     );
+    out.insert(
+        PAUSED.to_string(),
+        Value::Array(paused.lock().expect("lock").iter().cloned().map(Value::Str).collect()),
+    );
     Ok(Value::Object(out))
+}
+
+pub const EXIT_PAUSED: i32 = 75;
+const PAUSE_PREFIX: &str = "run-job: paused";
+
+pub fn pause_note(stderr: &str) -> String {
+    stderr
+        .lines()
+        .rev()
+        .find_map(|l| l.trim().strip_prefix(PAUSE_PREFIX))
+        .map(|rest| format!("paused{}", rest.chars().take(160).collect::<String>()))
+        .unwrap_or_else(|| "paused at the usage limit".to_string())
 }
 
 struct TryWin {
@@ -375,5 +398,17 @@ pub fn race(repo: &Path, job_id: &str, tries: usize, tool: Option<&str>) -> Resu
             Ok(Value::Object(out))
         }
         None => Err(format!("all {count} race tries failed for '{job_id}'")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pause_note;
+
+    #[test]
+    fn pause_note_uses_run_jobs_last_pause_line() {
+        let err = "warning: x\nrun-job: paused at the usage limit until 2026-12-11 05:05 JST\n";
+        assert_eq!(pause_note(err), "paused at the usage limit until 2026-12-11 05:05 JST");
+        assert_eq!(pause_note("boom"), "paused at the usage limit");
     }
 }

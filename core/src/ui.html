@@ -53,7 +53,7 @@
   .muted{color:var(--muted)}
   .linkbtn{background:none;border:0;padding:0;color:var(--accent);font:inherit;font-family:ui-monospace,Menlo,monospace;cursor:pointer;text-decoration:underline}
   .jobhead{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px}.jobhead h2{margin:0;font-family:ui-monospace,Menlo,monospace}
-  .leg{border-left:4px solid var(--line)}.leg.done{border-left-color:var(--ok)}.leg.now{border-left-color:#9cc3ff}.leg.waits{border-left-color:var(--warn)}.leg.parked{border-left-color:var(--accent)}.leg.wait{opacity:.65}
+  .leg{border-left:4px solid var(--line)}.leg.done{border-left-color:var(--ok)}.leg.now{border-left-color:#9cc3ff}.leg.waits{border-left-color:var(--warn)}.leg.parked{border-left-color:var(--accent)}.leg.paused{border-left-color:var(--warn)}.leg.wait{opacity:.65}
   .leg h3{margin:0}.leg pre{margin:10px 0 0;max-height:220px;overflow:auto}
   .no-proves .proves{display:none}
   .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px}.grid .card{margin:0}
@@ -194,8 +194,8 @@ function openJob(id) {
   showView('job');
 }
 document.getElementById('jobBack').addEventListener('click', () => showView('jobs'));
-const LEG_WORD = { done: 'Done', now: 'Now', waits: 'Waits for your yes', parked: 'Parked', '': 'Not yet' };
-const LEG_TONE = { done: 'low', now: 'info', waits: 'warning', parked: 'danger', '': '' };
+const LEG_WORD = { done: 'Done', now: 'Now', waits: 'Waits for your yes', parked: 'Parked', paused: 'Paused until the limit resets', '': 'Not yet' };
+const LEG_TONE = { done: 'low', now: 'info', waits: 'warning', parked: 'danger', paused: 'warning', '': '' };
 function renderJobPage(d) {
   const head = document.getElementById('jobPageHead');
   const body = document.getElementById('jobPageBody');
@@ -370,7 +370,7 @@ async function refreshAll(forceAll = true) {
     if (jobsData) {
       const sp = jobsData.speeds || {};
       document.getElementById('speedsSummary').textContent = ['low', 'medium', 'high'].map(r => `${r}: speed ${sp[r]?.speed ?? 1} (streak ${sp[r]?.streak ?? 0})`).join(' | ');
-      document.getElementById('jobsBody').innerHTML = (jobsData.jobs || []).map(j => `<tr><td><button class="linkbtn" data-job-id="${esc(j.id)}">${esc(j.id)}</button></td><td><span class="pill">${esc(j.status)}</span></td><td>${esc(j.risk)}</td><td>${esc((j.areas || []).join(', '))}</td><td>${esc(j.owner || '-')}</td><td>${(j.status === 'inbox' || j.status === 'parked') ? `<button class="btn" data-ready-id="${esc(j.id)}">Ready</button>` : ''}</td></tr>`).join('');
+      document.getElementById('jobsBody').innerHTML = (jobsData.jobs || []).map(j => `<tr><td><button class="linkbtn" data-job-id="${esc(j.id)}">${esc(j.id)}</button></td><td><span class="pill">${esc(j.status)}</span></td><td>${esc(j.risk)}</td><td>${esc((j.areas || []).join(', '))}</td><td>${esc(j.owner || '-')}</td><td>${(j.status === 'inbox' || j.status === 'parked' || j.status === 'paused') ? `<button class="btn" data-ready-id="${esc(j.id)}">Ready</button>` : ''}</td></tr>`).join('');
     }
     if (healthData) {
       document.getElementById('healthSummary').textContent = healthData.ok ? 'All workers healthy' : 'Attention needed';

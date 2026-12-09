@@ -17,6 +17,10 @@ import tempfile
 import threading
 import time
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import usage_limit  # noqa: E402
+
 
 def resolve_main(repo_arg: str | None) -> Path:
     if repo_arg:
@@ -117,6 +121,80 @@ def get_process_lstart() -> str:
         except OSError:
             PROCESS_LSTART = ""
     return PROCESS_LSTART
+
+
+def run_builder(cmd: list[str], job_dir: Path, env: dict[str, str], timeout: int) -> tuple[int, str, str]:
+    try:
+        res = subprocess.run(cmd, cwd=str(job_dir), env=env, capture_output=True, text=True, timeout=timeout)
+        return res.returncode, res.stdout, res.stderr or ""
+    except subprocess.TimeoutExpired as exc:
+        return 124, as_text(exc.stdout), as_text(exc.stderr)
+
+
+def as_text(raw: bytes | str | None) -> str:
+    if isinstance(raw, bytes):
+        return raw.decode("utf-8", errors="replace")
+    return raw or ""
+
+
+def pause_file_of(main_dir: Path, job: str) -> Path:
+    return main_dir / ".reins" / "state" / f"{job}.pause.json"
+
+
+def read_pause(main_dir: Path, job: str) -> dict | None:
+    path = pause_file_of(main_dir, job)
+    if path.is_symlink() or not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def local_time(epoch: int) -> str:
+    return datetime.fromtimestamp(epoch).astimezone().strftime("%Y-%m-%d %H:%M %Z")
+
+
+def exit_paused(resume_at: int) -> None:
+    print(f"run-job: paused at the usage limit until {local_time(resume_at)}", file=sys.stderr)
+    sys.exit(usage_limit.EXIT_PAUSED)
+
+
+def pause_for_limit(main_dir: Path, env: dict[str, str], job: str, plan_path: Path, runtime_dir: Path, round_num: int, tokens: int, tool: str, limit: dict, session_id: str | None) -> None:
+    record = {
+        "job": job,
+        "tool": tool,
+        "round": round_num,
+        "paused_at": int(time.time()),
+        "reset_at": limit["reset_at"],
+        "resume_at": limit["resume_at"],
+        "reset_read": limit["read"],
+        "session_id": session_id,
+    }
+    path = pause_file_of(main_dir, job)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{job}.pause.", dir=str(path.parent))
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(record, indent=2) + "\n")
+    os.replace(tmp_name, path)
+    try:
+        record_handoff(main_dir, job, plan_path, f"Round {round_num} stopped at the {tool} usage limit; it is not counted", f"Resume after {local_time(limit['resume_at'])}")
+    except SecretLeakError as leak_err:
+        halt_with_stop(main_dir, env, job, "1", str(leak_err), runtime_dir, round_num - 1, tokens)
+    write_heartbeat(runtime_dir, job, "paused", round_num - 1, tokens)
+    exit_paused(limit["resume_at"])
+
+
+def probe_limit(sandbox: Path, job: str, job_dir: Path, main_dir: Path, branch: str, mcp_config: str, env: dict[str, str]) -> dict | None:
+    cmd = [str(sandbox), job, str(job_dir), str(main_dir), branch, "claude", "-p", "--no-chrome", "--strict-mcp-config", "--mcp-config", mcp_config, "--max-turns", "1", "--output-format", "json", "--", usage_limit.PROBE_PROMPT]
+    probe_env = env.copy()
+    probe_env["REINS_BUILD_SECONDS"] = "120"
+    try:
+        res = subprocess.run(cmd, cwd=str(job_dir), env=probe_env, capture_output=True, text=True, timeout=180)
+    except subprocess.TimeoutExpired:
+        return None
+    return usage_limit.read_limit(f"{res.stdout}\n{res.stderr}", res.returncode != 0)
 
 
 def write_heartbeat(runtime_dir: Path, job: str, stage: str, round_num: int, tokens: int) -> None:
@@ -752,6 +830,23 @@ def main() -> None:
     rev_timeout = int(os.environ.get("REINS_REVIEW_SECONDS", "900")) + 60
     try_tokens = 0
     try_round = 0
+    resume_session: str | None = None
+
+    pause = None if try_mode else read_pause(main_dir, job)
+    if pause is not None:
+        paused_tokens = int(json.loads(state_file.read_text(encoding="utf-8")).get("tokens", 0))
+        resume_at = int(pause.get("resume_at") or 0)
+        if time.time() < resume_at:
+            write_heartbeat(runtime_dir, job, "paused", failures, paused_tokens)
+            exit_paused(resume_at)
+        if tool == "claude":
+            still = probe_limit(sandbox, job, job_dir, main_dir, branch, mcp_config, env)
+            if still is not None:
+                pause_for_limit(main_dir, env, job, plan_path, runtime_dir, failures + 1, paused_tokens, tool, still, pause.get("session_id"))
+            sid = pause.get("session_id")
+            if pause.get("tool") == "claude" and isinstance(sid, str) and usage_limit.SESSION_RE.fullmatch(sid):
+                resume_session = sid
+        pause_file_of(main_dir, job).unlink(missing_ok=True)
 
     while True:
         if try_mode:
@@ -801,8 +896,9 @@ def main() -> None:
             d.mkdir(parents=True, exist_ok=True)
             add_flags.extend(["--add-dir", str(d)])
 
+        resume_flags = ["--resume", resume_session] if resume_session else []
         if tool == "claude":
-            ai_cmd = [str(sandbox), job, str(job_dir), str(main_dir), branch, "claude", "-p", "--permission-mode", "acceptEdits", "--allowedTools=Bash,Edit,Write,Read,Glob,Grep", "--no-chrome", "--strict-mcp-config", "--mcp-config", mcp_config, *budget_flags, "--output-format", "json", *add_flags, "--", prompt]
+            ai_cmd = [str(sandbox), job, str(job_dir), str(main_dir), branch, "claude", "-p", *resume_flags, "--permission-mode", "acceptEdits", "--allowedTools=Bash,Edit,Write,Read,Glob,Grep", "--no-chrome", "--strict-mcp-config", "--mcp-config", mcp_config, *budget_flags, "--output-format", "json", *add_flags, "--", prompt]
         else:
             ai_cmd = [str(sandbox), job, str(job_dir), str(main_dir), branch, "agy", *budget_flags, "--mode", "accept-edits", "--output-format", "json", *add_flags, "--print-timeout", "600s", "-p", prompt]
 
@@ -812,15 +908,15 @@ def main() -> None:
         build_env["REINS_WEB_LOG"] = str(runtime_dir / "web.log")
         stop_ticker = start_heartbeat_ticker(runtime_dir, job, "building", round_num, total_tokens)
         try:
-            ai_res = subprocess.run(ai_cmd, cwd=str(job_dir), env=build_env, capture_output=True, text=True, timeout=build_seconds + 60)
-            ai_rc = ai_res.returncode
-            ai_stdout = ai_res.stdout
-        except subprocess.TimeoutExpired as exc:
-            ai_rc = 124
-            raw_out = exc.stdout or ""
-            ai_stdout = raw_out.decode("utf-8", errors="replace") if isinstance(raw_out, bytes) else raw_out
+            ai_rc, ai_stdout, ai_stderr = run_builder(ai_cmd, job_dir, build_env, build_seconds + 60)
+            if resume_flags and ai_rc not in (0, 2) and not usage_limit.read_limit(f"{ai_stdout}\n{ai_stderr}", True):
+                print("run-job: the paused chat didn't resume; starting a fresh chat from progress.md", file=sys.stderr)
+                at = ai_cmd.index("--resume")
+                fresh_cmd = ai_cmd[:at] + ai_cmd[at + 2:]
+                ai_rc, ai_stdout, ai_stderr = run_builder(fresh_cmd, job_dir, build_env, build_seconds + 60)
         finally:
             stop_ticker()
+        resume_session = None
         assert_main_unmoved(main_dir, main_hash, env, job, runtime_dir, round_num, total_tokens, allow_advance=allow_main, try_mode=try_mode)
         verify_worktree_gitfile(main_dir, job_dir)
         assert_branch_not_symref(main_dir, job_dir, branch, env, job, runtime_dir, round_num, total_tokens, try_mode=try_mode)
@@ -834,6 +930,11 @@ def main() -> None:
 
         if not scan_secret_text(main_dir, ai_stdout):
             halt_with_stop(main_dir, env, job, "1", "secret or canary detected in builder output", runtime_dir, round_num, total_tokens, try_mode=try_mode)
+
+        if not try_mode and ai_rc not in (0, 2):
+            limit = usage_limit.read_limit(f"{ai_stdout}\n{ai_stderr}", True)
+            if limit is not None:
+                pause_for_limit(main_dir, env, job, plan_path, runtime_dir, round_num, total_tokens, tool, limit, usage_limit.session_of(ai_stdout))
 
         parsed_details = parse_usage_details(ai_stdout)
         if parsed_details is None:
