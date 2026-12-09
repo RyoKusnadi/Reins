@@ -8,7 +8,6 @@
   (subpath (string-append (param "MAIN") "/memory"))
   (subpath (string-append (param "MAIN") "/.reins/canary"))
   (subpath (string-append (param "MAIN") "/.reins/runtime"))
-  (subpath (string-append (param "HOME") "/Library/Keychains"))
   (regex #"/\.[Ss][Ss][Hh](/|$)")
   (regex #"/\.[Aa][Ww][Ss](/|$)")
   (regex #"/\.[Gg][Nn][Uu][Pp][Gg](/|$)")
