@@ -44,6 +44,22 @@ for bad_name in ("../demo-key", "sub/demo-key", ".."):
     r_bad = subprocess.run([tool, "has", bad_name, "--keychain", kc], capture_output=True, text=True)
     assert r_bad.returncode != 0, f"has accepted traversal name {bad_name}"
 
+env_no_hands = {k: v for k, v in os.environ.items() if k != "REINS_HANDS_ON"}
+r_nokc = subprocess.run([tool, "has", "demo-key"], capture_output=True, text=True, env=env_no_hands)
+assert r_nokc.returncode == 2 and "REINS_HANDS_ON" in r_nokc.stderr, ("real keychain read without a human", r_nokc.returncode)
+
+r_empty = subprocess.run([tool, "run", "--keychain", "", "--name", "demo-key", "--env", "V", "--", "true"], capture_output=True, text=True)
+assert r_empty.returncode == 2 and "empty" in r_empty.stderr, ("empty --keychain accepted", r_empty.returncode)
+
+link = os.path.join(os.path.dirname(kc), "link.keychain-db")
+os.symlink(kc, link)
+r_link = subprocess.run([tool, "has", "demo-key", "--keychain", link], capture_output=True, text=True)
+assert r_link.returncode == 2 and "symlink" in r_link.stderr, ("symlinked --keychain accepted", r_link.returncode)
+
+home_kc = os.path.expanduser("~/Library/Keychains/login.keychain-db")
+r_home = subprocess.run([tool, "has", "demo-key", "--keychain", home_kc], capture_output=True, text=True)
+assert r_home.returncode == 2, ("keychain outside temp folders accepted", r_home.returncode)
+
 r_abbrev = subprocess.run([tool, "has", "demo-key", "--keyc", kc], capture_output=True, text=True)
 assert r_abbrev.returncode != 0, "secrets accepted abbreviated --keychain flag"
 

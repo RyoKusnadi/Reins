@@ -58,4 +58,6 @@
   (regex #"/\.[Ee][Nn][Vv](\.[^/]*)?$")
   (regex #"/\.[^/]*_history$")
   (regex #"/\.history$")
-  (regex #"/\.lesshst$"))
+  (regex #"/\.lesshst$")
+  (regex #"/\.zsh_sessions(/|$)")
+  (regex #"/fish/fish_history$"))

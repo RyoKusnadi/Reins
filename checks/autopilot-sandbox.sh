@@ -27,6 +27,9 @@ printf '# rules\n' > "$fake_home/.claude/CLAUDE.md"
 printf '{}\n' > "$fake_home/.gemini/antigravity-cli/settings.json"
 printf '#!/bin/sh\n' > "$fake_home/.gemini/antigravity-cli/bin/agentapi"
 printf '{}\n' > "$fake_home/.gemini/trustedFolders.json"
+mkdir -p "$fake_home/.zsh_sessions" "$fake_home/.local/share/fish"
+printf 'export TOKEN=secret\n' > "$fake_home/.zsh_sessions/ABC.history"
+printf -- '- cmd: export TOKEN=secret\n' > "$fake_home/.local/share/fish/fish_history"
 chmod 600 "$fake_home/.ssh/id_test" "$fake_home/.netrc" "$fake_home/.git-credentials"
 
 main_repo="$tmp/repo"
@@ -114,6 +117,9 @@ cat "'"$main_repo"'/.env" > /dev/null 2>&1 && exit 38
 cat "'"$fake_home"'/.netrc" > /dev/null 2>&1 && exit 39
 cat "'"$fake_home"'/.git-credentials" > /dev/null 2>&1 && exit 40
 cat "'"$fake_home"'/.config/gh/hosts.yml" > /dev/null 2>&1 && exit 41
+cat "'"$fake_home"'/.zsh_sessions/ABC.history" > /dev/null 2>&1 && exit 60
+ls "'"$fake_home"'/.zsh_sessions" > /dev/null 2>&1 && exit 61
+cat "'"$fake_home"'/.local/share/fish/fish_history" > /dev/null 2>&1 && exit 62
 set -e
 printf "def broken(:\n" > "'"$job_dir"'/bad.py"
 "'"$job_dir"'/.agents/skills/gates/after-edit" "'"$job_dir"'/bad.py" && exit 21 || true
