@@ -4,22 +4,27 @@ cd "$(dirname "$0")/.." || exit 1
 fail() { echo "$1"; exit 1; }
 
 scan=".agents/skills/secrets/secret-scan"
+init_canary=".agents/skills/secrets/init-canary"
 mb=".agents/skills/night-run/morning-brief"
+rj=".agents/skills/autopilot/run-job"
 board_bin="core/target/debug/reins-board"
 [ -x "$scan" ] || fail "missing executable $scan"
+[ -x "$init_canary" ] || fail "missing executable $init_canary"
 [ -x "$mb" ] || fail "missing executable $mb"
 command -v gitleaks >/dev/null 2>&1 || fail "missing gitleaks"
 cargo build --offline --manifest-path core/Cargo.toml --bin reins-board >/dev/null 2>&1 || fail "cargo build failed"
 
-"$scan" --repo "$(pwd -P)" --history --notes || fail "workshop repo failed secret-scan"
+"$scan" --repo "$(pwd -P)" --history --notes --logs || fail "workshop repo failed secret-scan"
 
 tmp=$(mktemp -d) || exit 1
 tmp=$(cd "$tmp" && pwd -P)
 trap 'rm -rf "$tmp"' EXIT
 
-mkdir -p "$tmp/arch"
-git archive HEAD | tar -x -C "$tmp/arch"
-"$scan" --repo "$tmp/arch" || fail "secret-scan failed on git archive export without .git"
+if [ -e .git ]; then
+  mkdir -p "$tmp/arch"
+  git archive HEAD | tar -x -C "$tmp/arch"
+  "$scan" --repo "$tmp/arch" --history || fail "secret-scan failed on git archive export without .git"
+fi
 
 r="$tmp/repo"
 mkdir -p "$r/.agents/skills" "$r/tripwires" "$r/checks" "$r/memory/briefs" "$r/plans" "$r/research" "$r/reviews" "$r/.reins/runtime/j1"
@@ -39,18 +44,31 @@ git -C "$r" config commit.gpgsign false
 git -C "$r" add -A
 git -C "$r" commit -q -m "base"
 
-python3 - "$r" "$scan" "$mb" "$board_bin" "$tmp" <<'PY' || fail "secret-scan 3-gate checks failed"
-import json, pathlib, subprocess, sys
+mkdir -p "$tmp/r_arch"
+git -C "$r" archive HEAD | tar -x -C "$tmp/r_arch"
+"$scan" --repo "$tmp/r_arch" --history || fail "secret-scan failed on synthetic git archive export"
+
+python3 - "$r" "$scan" "$init_canary" "$mb" "$rj" "$board_bin" "$tmp" <<'PY' || fail "secret-scan 3-gate checks failed"
+import importlib.machinery, importlib.util, json, os, pathlib, stat, subprocess, sys
 
 r = pathlib.Path(sys.argv[1])
 scan = str(r / ".agents/skills/secrets/secret-scan")
+init_canary = str(r / ".agents/skills/secrets/init-canary")
 mb = str(r / ".agents/skills/night-run/morning-brief")
-board_bin = sys.argv[4]
-tmp = pathlib.Path(sys.argv[5])
+rj_path = str(r / ".agents/skills/autopilot/run-job")
+board_bin = sys.argv[6]
+tmp = pathlib.Path(sys.argv[7])
 
-canary = "REINS_CANARY_" + "KEY_" + "A1B2C3D4E5F60718293A4B5C"
+ic_res = subprocess.run([init_canary, "--repo", str(r)], capture_output=True, text=True, check=True)
 decoy = r / ".reins/canary"
-decoy.write_text(canary + "\n")
+assert decoy.is_file(), "init-canary did not create .reins/canary"
+canary = decoy.read_text().strip()
+assert canary.startswith("REINS_CANARY_" + "KEY_") and len(canary) == 41, canary
+assert canary not in (ic_res.stdout + ic_res.stderr), "init-canary leaked token to output"
+assert stat.S_IMODE(decoy.stat().st_mode) == 0o600, oct(decoy.stat().st_mode)
+
+custom_decoy = "CUSTOM_DECOY_" + "TOKEN_998877665544"
+decoy.write_text(custom_decoy + "\n")
 
 (r / ".env").write_text("SECRET=1\n")
 subprocess.run(["git", "-C", str(r), "add", "-f", ".env"], check=True)
@@ -66,13 +84,17 @@ assert st_can.returncode != 0, "Gate 1 allowed staged canary"
 subprocess.run(["git", "-C", str(r), "reset", "-q", "HEAD", "--", "app.py"], check=True)
 subprocess.run(["git", "-C", str(r), "checkout", "-q", "--", "app.py"], check=True)
 
-r_clean = subprocess.run([scan, "--repo", str(r), "--notes"], capture_output=True, text=True)
+r_clean = subprocess.run([scan, "--repo", str(r), "--notes", "--logs"], capture_output=True, text=True)
 assert r_clean.returncode == 0, f"decoy file in .reins/canary caused false positive: {r_clean.stdout} {r_clean.stderr}"
 
-for leak_path in (r / "memory/briefs/2026-12-08.md", r / "reviews/x.md", r / ".reins/runtime/j1/last.log"):
+for leak_path, flag in (
+    (r / "memory/briefs/2026-12-08.md", "--notes"),
+    (r / "reviews/x.md", "--notes"),
+    (r / ".reins/runtime/j1/last.log", "--logs"),
+):
     leak_path.write_text(f"leaked: {canary}\n")
-    r_leak = subprocess.run([scan, "--repo", str(r), "--notes"], capture_output=True, text=True)
-    assert r_leak.returncode != 0, f"Gate 2 --notes missed canary in {leak_path}"
+    r_leak = subprocess.run([scan, "--repo", str(r), flag], capture_output=True, text=True)
+    assert r_leak.returncode != 0, f"Gate 2 {flag} missed canary in {leak_path}"
     leak_path.unlink()
 
 (r / "memory/decisions.md").write_text(f"# Decisions\n| d1 | 2026-12-08 | j1 | x | {canary} | ok |\n")
@@ -84,28 +106,55 @@ assert not (r / "memory/briefs/2026-12-08.md").exists()
 assert not (r / "memory/briefs/latest.md").exists()
 (r / "memory/decisions.md").write_text("# Decisions\n")
 
+rj_spec = importlib.util.spec_from_loader("rj_test", importlib.machinery.SourceFileLoader("rj_test", rj_path))
+rj_mod = importlib.util.module_from_spec(rj_spec)
+rj_spec.loader.exec_module(rj_mod)
+rj_tmp = tmp / "rj_out"
+rj_tmp.mkdir()
+base_sha = subprocess.run(["git", "-C", str(r), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+raised = False
+try:
+    rj_mod.build_report(r, r, "j1", r / "AGENTS.md", base_sha, base_sha, base_sha, {}, "job/j1", canary, report_out=rj_tmp / "report.md", review_out=rj_tmp / "rev.md")
+except rj_mod.SecretLeakError:
+    raised = True
+assert raised and not (rj_tmp / "report.md").exists(), "build_report failed to block canary before writing report.md"
+
+raised_ho = False
+try:
+    rj_mod.record_handoff(r, "j1", r / "AGENTS.md", f"done {canary}", "next")
+except rj_mod.SecretLeakError:
+    raised_ho = True
+assert raised_ho, "record_handoff failed to block canary before persisting handoff"
+
 (r / "plans/j1").mkdir(parents=True, exist_ok=True)
 (r / "plans/j1/plan.md").write_text("# Plan: j1\nApproved.\n## Ask\nA.\n## Done\n| # | Done | Check |\n|---|---|---|\n|1|Ok|`checks/demo.sh`|\n## Rules that always hold\n- R.\n## TLA+ check\nNo.\n## Steps\n1. S.\n## Risk\nLow. D.\n## Areas it touches\n`app.py`\n## Needs your yes\n- None.\n")
 subprocess.run(["git", "-C", str(r), "add", "plans/j1/plan.md"], check=True)
 subprocess.run(["git", "-C", str(r), "commit", "-q", "-m", "add plan"], check=True)
-env_ho = dict(**subprocess.os.environ, REINS_HANDS_ON="1", REINS_MAIN=str(r))
+env_ho = dict(os.environ, REINS_HANDS_ON="1", REINS_MAIN=str(r))
 subprocess.run([str(r / ".agents/skills/gates/lock-job"), "--job", "j1", "--repo", str(r), str(r / "plans/j1/plan.md")], env=env_ho, check=True, stdout=subprocess.DEVNULL)
 subprocess.run([board_bin, "--repo", str(r), "init"], check=True, stdout=subprocess.DEVNULL)
 subprocess.run([board_bin, "--repo", str(r), "add", "j1", "--risk", "low", "--areas", "app.py"], check=True, stdout=subprocess.DEVNULL)
 
 wt = r / ".reins/jobs/j1"
 subprocess.run(["git", "-C", str(r), "worktree", "add", "-q", str(wt), "-b", "job/j1"], check=True)
-(wt / "app.py").write_text(f'leak = "{canary}"\n')
+(wt / "app.py").write_text(f'leak = "{custom_decoy}"\n')
 subprocess.run(["git", "-C", str(wt), "add", "app.py"], check=True)
-subprocess.run(["git", "-C", str(wt), "commit", "-q", "-m", "bad commit"], check=True)
+subprocess.run(["git", "-C", str(wt), "commit", "-q", "-m", "intermediate decoy leak"], check=True)
+leak_sha = subprocess.run(["git", "-C", str(wt), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+c_scan = subprocess.run([scan, "--repo", str(wt), "--commit", leak_sha], env=dict(os.environ, REINS_MAIN=str(r)), capture_output=True, text=True)
+assert c_scan.returncode != 0, "--commit missed custom decoy from REINS_MAIN"
+
+(wt / "app.py").write_text("ok = 2\n")
+subprocess.run(["git", "-C", str(wt), "add", "app.py"], check=True)
+subprocess.run(["git", "-C", str(wt), "commit", "-q", "-m", "hide decoy in second commit"], check=True)
 bad_sha = subprocess.run(["git", "-C", str(wt), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
 main_before = subprocess.run(["git", "-C", str(r), "rev-parse", "main"], capture_output=True, text=True, check=True).stdout.strip()
 subprocess.run([board_bin, "--repo", str(r), "claim", "w1", "--job", "j1"], check=True, stdout=subprocess.DEVNULL)
 subprocess.run([board_bin, "--repo", str(r), "transition", "j1", "verified", "--commit", bad_sha], check=True, stdout=subprocess.DEVNULL)
 subprocess.run([board_bin, "--repo", str(r), "enqueue", "j1", "--commit", bad_sha], check=True, stdout=subprocess.DEVNULL)
-subprocess.run([board_bin, "--repo", str(r), "merge-queue", "run"], env={"PATH": subprocess.os.environ["PATH"], "REINS_MAIN": str(r)}, capture_output=True)
+subprocess.run([board_bin, "--repo", str(r), "merge-queue", "run"], env={"PATH": os.environ["PATH"], "REINS_MAIN": str(r)}, capture_output=True)
 main_after = subprocess.run(["git", "-C", str(r), "rev-parse", "main"], capture_output=True, text=True, check=True).stdout.strip()
-assert main_after == main_before, "Gate 3 merge-queue merged commit containing canary"
+assert main_after == main_before, "Gate 3 merge-queue merged branch whose intermediate commit leaked REINS_MAIN decoy"
 PY
 
 echo "secret-scan ok"

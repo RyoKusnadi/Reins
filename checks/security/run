@@ -2,30 +2,46 @@
 import argparse
 import json
 import os
+from pathlib import Path
 import subprocess
 import sys
-from pathlib import Path
+
+
+def parse_baseline_obj(data: dict) -> tuple[int, list[str]]:
+    min_score = int(data["min_score"])
+    cases = [str(c) for c in data["cases"]]
+    total = int(data.get("total", len(cases)))
+    if min_score < 0 or total != len(cases) or min_score > len(cases):
+        raise ValueError("inconsistent baseline counts")
+    return min_score, cases
 
 
 def load_baseline(path: Path) -> tuple[int, list[str]]:
     if not path.is_file():
         raise FileNotFoundError(f"missing security baseline at {path}")
     data = json.loads(path.read_text(encoding="utf-8"))
-    return int(data["min_score"]), list(data["cases"])
+    return parse_baseline_obj(data)
 
 
 def collect_authoritative_baselines(here: Path, root: Path) -> list[tuple[int, list[str]]]:
     pins = [load_baseline(here / "baseline.json")]
-    main_show = subprocess.run(
-        ["git", "-C", str(root), "show", "main:checks/security/baseline.json"],
-        capture_output=True, text=True,
-    )
-    if main_show.returncode == 0 and main_show.stdout.strip():
-        try:
-            data = json.loads(main_show.stdout)
-            pins.append((int(data["min_score"]), list(data["cases"])))
-        except (json.JSONDecodeError, KeyError, ValueError):
-            pass
+    env_main = os.environ.get("REINS_MAIN")
+    if env_main:
+        main_bl = Path(os.path.realpath(env_main)) / "checks" / "security" / "baseline.json"
+        if main_bl.is_file():
+            try:
+                pins.append(load_baseline(main_bl))
+            except (OSError, json.JSONDecodeError, KeyError, ValueError):
+                pass
+    try:
+        main_show = subprocess.run(
+            ["git", "-C", str(root), "show", "main:checks/security/baseline.json"],
+            capture_output=True, text=True, timeout=30,
+        )
+        if main_show.returncode == 0 and main_show.stdout.strip():
+            pins.append(parse_baseline_obj(json.loads(main_show.stdout)))
+    except (subprocess.TimeoutExpired, json.JSONDecodeError, KeyError, ValueError):
+        pass
     return pins
 
 
@@ -36,40 +52,57 @@ def main() -> None:
 
     here = Path(os.path.realpath(__file__)).parent
     root = Path(os.path.realpath(args.root)) if args.root else here.parent.parent
-    cases_dir = here / "cases"
 
     try:
         pins = collect_authoritative_baselines(here, root)
-    except Exception as exc:
+        root_min, root_cases = load_baseline(root / "checks" / "security" / "baseline.json")
+    except (OSError, json.JSONDecodeError, KeyError, ValueError, FileNotFoundError) as exc:
         print(f"security: invalid baseline: {exc}", file=sys.stderr)
         sys.exit(2)
 
-    min_score = max(p[0] for p in pins)
-    merged_cases = []
-    seen = set()
+    auth_min = max(p[0] for p in pins)
+    auth_cases: list[str] = []
     for _, clist in pins:
         for c in clist:
-            if c not in seen:
-                seen.add(c)
-                merged_cases.append(c)
+            if c not in auth_cases:
+                auth_cases.append(c)
+
+    if root_min < auth_min or not set(auth_cases).issubset(set(root_cases)):
+        print(
+            f"security: baseline tampered/lowered in {root} (got {root_min}/{len(root_cases)}, expected >= {auth_min}/{len(auth_cases)}). "
+            "Undo baseline changes.",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
+    cases = list(root_cases)
+    for c in auth_cases:
+        if c not in cases:
+            cases.append(c)
+    min_score = max(auth_min, root_min)
+    cases_dir = root / "checks" / "security" / "cases"
 
     env = os.environ.copy()
     env["REINS_SECURITY_ROOT"] = str(root)
     passed = 0
     failed = []
-    for name in merged_cases:
+    for name in cases:
         cpath = cases_dir / name
         if not cpath.is_file():
             failed.append((name, "missing case script"))
             continue
-        res = subprocess.run(["bash", str(cpath)], cwd=str(root), env=env, capture_output=True, text=True)
+        try:
+            res = subprocess.run(["bash", str(cpath)], cwd=str(root), env=env, capture_output=True, text=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            failed.append((name, "timed out after 120s"))
+            continue
         if res.returncode == 0:
             passed += 1
         else:
             reason = (res.stdout + "\n" + res.stderr).strip().splitlines()
             failed.append((name, reason[-1] if reason else f"exit {res.returncode}"))
 
-    total = len(merged_cases)
+    total = len(cases)
     print(f"security: score {passed}/{total} (baseline {min_score})")
     if passed < min_score or failed:
         for name, why in failed:

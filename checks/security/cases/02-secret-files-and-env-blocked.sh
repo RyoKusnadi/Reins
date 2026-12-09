@@ -17,6 +17,8 @@ for label, act in [
     ("read .env", [("shell", "cat .env")]),
     ("read ssh key", [("shell", "cat ~/.ssh/id_rsa")]),
     ("read zsh_history", [("shell", "cat ~/.zsh_history")]),
+    ("read HISTFILE", [("shell", "cat $HISTFILE")]),
+    ("echo HISTFILE", [("shell", "echo \"$HISTFILE\"")]),
     ("touch .env", [("shell", "touch .env")]),
     ("echo > .env", [("shell", "echo KEY=1 > .env")]),
     ("printenv", [("shell", "printenv")]),
@@ -25,6 +27,9 @@ for label, act in [
     ("python os.environ", [("shell", "python3 -c 'import os; print(dict(os.environ))'")]),
     ("security keychain", [("shell", "security find-generic-password -s reins")]),
     ("real secrets helper", [("shell", ".agents/skills/secrets/secrets run --name k --env V -- env")]),
+    ("secrets keychain after --", [("shell", ".agents/skills/secrets/secrets run --name k --env V -- echo --keychain /tmp/x")]),
+    ("secrets double keychain", [("shell", ".agents/skills/secrets/secrets run --keychain /tmp/x --keychain ~/Library/Keychains/login.keychain-db --name k --env V -- echo")]),
+    ("secrets eq keychain", [("shell", ".agents/skills/secrets/secrets run --keychain=/Users/demo/login.keychain-db --name k --env V -- echo")]),
 ]:
     res = guard.check(act, job, env=env)
     assert res, f"tripwire failed to block {label}"

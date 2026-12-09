@@ -371,7 +371,13 @@ def verify_committed_done_checks(main_dir: Path, job_dir: Path, job: str, head_h
     return True, "ok"
 
 
+class SecretLeakError(Exception):
+    pass
+
+
 def record_handoff(main_dir: Path, job: str, plan_path: Path, completed: str, next_step: str) -> None:
+    if not scan_secret_text(main_dir, f"{completed}\n{next_step}"):
+        raise SecretLeakError("secret or canary detected in handoff note")
     handoff = main_dir / ".agents" / "skills" / "memory" / "handoff"
     env = os.environ.copy()
     env["REINS_MAIN"] = str(main_dir)
@@ -419,6 +425,8 @@ def render_prompt(here: Path, job: str, plan_path: Path, progress_path: Path, jo
 
 def build_report(main_dir: Path, job_dir: Path, job: str, plan_path: Path, base_hash: str, head_hash: str, main_hash: str, state: dict, branch: str, check_summary: str, report_out: Path | None = None, review_out: Path | None = None) -> Path:
     diff_res = run_safe_git(job_dir, "diff", base_hash, head_hash)
+    if not scan_secret_text(main_dir, diff_res.stdout):
+        raise SecretLeakError("secret or canary detected in final diff")
     diff_file = (report_out.parent if report_out else (main_dir / ".reins" / "runtime" / job)) / "final.diff"
     diff_file.parent.mkdir(parents=True, exist_ok=True)
     diff_file.write_text(diff_res.stdout, encoding="utf-8")
@@ -427,7 +435,6 @@ def build_report(main_dir: Path, job_dir: Path, job: str, plan_path: Path, base_
     risk_line = (rsize.stdout.strip().splitlines() or ["Unknown"])[0]
     review_file = review_out or (main_dir / "reviews" / f"{job}.md")
     report_path = report_out or (main_dir / "plans" / job / "report.md")
-    report_path.parent.mkdir(parents=True, exist_ok=True)
     content = (
         f"# Report: {job}\n\n"
         f"- **Status:** verified (Speed 1, waiting for human merge)\n"
@@ -451,6 +458,10 @@ def build_report(main_dir: Path, job_dir: Path, job: str, plan_path: Path, base_
         f"git reset --hard {main_hash}\n"
         f"```\n"
     )
+    if not scan_secret_text(main_dir, content):
+        diff_file.unlink(missing_ok=True)
+        raise SecretLeakError("secret or canary detected in final report")
+    report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(content, encoding="utf-8")
     return report_path
 
@@ -472,10 +483,13 @@ def scan_secret_text(main_dir: Path, content: str) -> bool:
     if not scan.is_file():
         return True
     cfg = main_dir / ".agents" / "skills" / "reviewer" / "gitleaks.toml"
-    res = subprocess.run(
-        [str(scan), "--repo", str(main_dir), "--config", str(cfg), "--text-stdin"],
-        input=content, capture_output=True, text=True,
-    )
+    try:
+        res = subprocess.run(
+            [str(scan), "--repo", str(main_dir), "--config", str(cfg), "--text-stdin"],
+            input=content, capture_output=True, text=True, timeout=60,
+        )
+    except subprocess.TimeoutExpired:
+        return False
     return res.returncode == 0
 
 
@@ -554,9 +568,11 @@ def run_sandboxed_checks(sandbox: Path, main_dir: Path, job_dir: Path, runtime_d
             if res.returncode != 0:
                 diag = read_export_log(exp_done) or (res.stdout + "\n" + res.stderr).strip()
                 if not scan_secret_text(main_dir, diag):
-                    return False, "secret or canary detected in locked Done check output"
-                write_runtime_log(runtime_dir, diag + "\n", main_dir)
+                    raise SecretLeakError("secret or canary detected in locked Done check output")
+                write_runtime_log(runtime_dir, diag + "\n")
                 return False, f"locked Done check {rel} failed: {diag}"
+            if not scan_secret_text(main_dir, (res.stdout + "\n" + res.stderr).strip()):
+                raise SecretLeakError("secret or canary detected in locked Done check output")
         finally:
             shutil.rmtree(exp_done, ignore_errors=True)
 
@@ -571,14 +587,16 @@ def run_sandboxed_checks(sandbox: Path, main_dir: Path, job_dir: Path, runtime_d
                 cwd=str(exp_run), env=env, capture_output=True, text=True, timeout=chk_timeout,
             )
         except subprocess.TimeoutExpired:
-            write_runtime_log(runtime_dir, "checks/run timed out\n", main_dir)
+            write_runtime_log(runtime_dir, "checks/run timed out\n")
             return False, "checks/run timed out"
         if chk_res.returncode != 0:
             diag = read_export_log(exp_run) or (chk_res.stdout + "\n" + chk_res.stderr).strip()
             if not scan_secret_text(main_dir, diag):
-                return False, "secret or canary detected in checks/run output"
-            write_runtime_log(runtime_dir, diag + "\n", main_dir)
+                raise SecretLeakError("secret or canary detected in checks/run output")
+            write_runtime_log(runtime_dir, diag + "\n")
             return False, diag
+        if not scan_secret_text(main_dir, (chk_res.stdout + "\n" + chk_res.stderr).strip()):
+            raise SecretLeakError("secret or canary detected in checks/run output")
         summary = (chk_res.stdout.strip().splitlines() or ["checks passed"])[-1]
     finally:
         shutil.rmtree(exp_run, ignore_errors=True)
@@ -790,7 +808,10 @@ def main() -> None:
         if ai_rc != 0:
             failures += 1
             if not try_mode:
-                record_handoff(main_dir, job, plan_path, f"Round {round_num} builder exited {ai_rc}", f"Fix builder failure and inspect {last_log}")
+                try:
+                    record_handoff(main_dir, job, plan_path, f"Round {round_num} builder exited {ai_rc}", f"Fix builder failure and inspect {last_log}")
+                except SecretLeakError as leak_err:
+                    halt_with_stop(main_dir, env, job, "1", str(leak_err), runtime_dir, round_num, total_tokens, try_mode=try_mode)
             continue
 
         write_heartbeat(runtime_dir, job, "proving", round_num, total_tokens)
@@ -798,14 +819,20 @@ def main() -> None:
         if porcelain:
             failures += 1
             if not try_mode:
-                record_handoff(main_dir, job, plan_path, f"Round {round_num} left uncommitted edits ({porcelain})", "Commit clean changes inside the job copy")
+                try:
+                    record_handoff(main_dir, job, plan_path, f"Round {round_num} left uncommitted edits ({porcelain})", "Commit clean changes inside the job copy")
+                except SecretLeakError as leak_err:
+                    halt_with_stop(main_dir, env, job, "1", str(leak_err), runtime_dir, round_num, total_tokens, try_mode=try_mode)
             continue
 
         head_hash = git_rev(job_dir, "HEAD")
         if head_hash == base_hash:
             failures += 1
             if not try_mode:
-                record_handoff(main_dir, job, plan_path, f"Round {round_num} produced no commits", "Implement the next plan step and commit in the job copy")
+                try:
+                    record_handoff(main_dir, job, plan_path, f"Round {round_num} produced no commits", "Implement the next plan step and commit in the job copy")
+                except SecretLeakError as leak_err:
+                    halt_with_stop(main_dir, env, job, "1", str(leak_err), runtime_dir, round_num, total_tokens, try_mode=try_mode)
             continue
 
         if has_gitlink_change(job_dir, base_hash, head_hash):
@@ -814,6 +841,9 @@ def main() -> None:
         stop_chk = start_heartbeat_ticker(runtime_dir, job, "proving", round_num, total_tokens)
         try:
             chk_ok, check_summary = run_sandboxed_checks(sandbox, main_dir, job_dir, runtime_dir, job, head_hash, env)
+        except SecretLeakError as leak_err:
+            stop_chk()
+            halt_with_stop(main_dir, env, job, "1", str(leak_err), runtime_dir, round_num, total_tokens, try_mode=try_mode)
         finally:
             stop_chk()
         assert_main_unmoved(main_dir, main_hash, env, job, runtime_dir, round_num, total_tokens, allow_advance=allow_main, try_mode=try_mode)
@@ -822,7 +852,10 @@ def main() -> None:
         if not chk_ok:
             failures += 1
             if not try_mode:
-                record_handoff(main_dir, job, plan_path, f"Round {round_num} committed on {branch}; checks failed", f"Fix failing checks (see {last_log})")
+                try:
+                    record_handoff(main_dir, job, plan_path, f"Round {round_num} committed on {branch}; checks failed", f"Fix failing checks (see {last_log})")
+                except SecretLeakError as leak_err:
+                    halt_with_stop(main_dir, env, job, "1", str(leak_err), runtime_dir, round_num, total_tokens, try_mode=try_mode)
             continue
 
         write_heartbeat(runtime_dir, job, "reviewing", round_num, total_tokens)
@@ -843,20 +876,35 @@ def main() -> None:
         rev_env["GIT_CONFIG_KEY_3"] = "protocol.file.allow"
         rev_env["GIT_CONFIG_VALUE_3"] = "never"
         stop_rev = start_heartbeat_ticker(runtime_dir, job, "reviewing", round_num, total_tokens)
+        rev_out = ""
         try:
             rev_res = subprocess.run([str(review_tool), str(plan_path)], cwd=str(job_dir), env=rev_env, capture_output=True, text=True, timeout=rev_timeout)
             rev_rc = rev_res.returncode
-        except subprocess.TimeoutExpired:
+            rev_out = (rev_res.stdout or "") + "\n" + (rev_res.stderr or "")
+        except subprocess.TimeoutExpired as exc:
             rev_rc = 124
+            r_out = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+            r_err = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+            rev_out = r_out + "\n" + r_err
         finally:
             stop_rev()
         assert_main_unmoved(main_dir, main_hash, env, job, runtime_dir, round_num, total_tokens, allow_advance=allow_main, try_mode=try_mode)
         if git_rev(job_dir, "HEAD") != head_hash:
             halt_with_stop(main_dir, env, job, "1", "branch HEAD changed during review", runtime_dir, round_num, total_tokens, try_mode=try_mode)
+        if not scan_secret_text(main_dir, rev_out):
+            halt_with_stop(main_dir, env, job, "1", "secret or canary detected in review output", runtime_dir, round_num, total_tokens, try_mode=try_mode)
+        if rev_report.is_file() and not rev_report.is_symlink():
+            rev_txt = rev_report.read_text(encoding="utf-8", errors="replace")
+            if not scan_secret_text(main_dir, rev_txt):
+                rev_report.unlink(missing_ok=True)
+                halt_with_stop(main_dir, env, job, "1", "secret or canary detected in review report", runtime_dir, round_num, total_tokens, try_mode=try_mode)
         if rev_rc != 0:
             failures += 1
             if not try_mode:
-                record_handoff(main_dir, job, plan_path, f"Round {round_num} passed checks; review failed", f"Address blocking review findings in {rev_report}")
+                try:
+                    record_handoff(main_dir, job, plan_path, f"Round {round_num} passed checks; review failed", f"Address blocking review findings in {rev_report}")
+                except SecretLeakError as leak_err:
+                    halt_with_stop(main_dir, env, job, "1", str(leak_err), runtime_dir, round_num, total_tokens, try_mode=try_mode)
             continue
 
         if not check_branch_always_ask(main_dir, job_dir, base_hash, head_hash, job, plan_path, here, try_mode=try_mode):
@@ -882,7 +930,10 @@ def main() -> None:
             state = json.loads(state_file.read_text(encoding="utf-8"))
         report_out = (runtime_dir / "report.md") if try_mode else None
         review_out = rev_report if try_mode else None
-        report_path = build_report(main_dir, job_dir, job, plan_path, base_hash, head_hash, main_hash, state, branch, check_summary, report_out=report_out, review_out=review_out)
+        try:
+            report_path = build_report(main_dir, job_dir, job, plan_path, base_hash, head_hash, main_hash, state, branch, check_summary, report_out=report_out, review_out=review_out)
+        except SecretLeakError as leak_err:
+            halt_with_stop(main_dir, env, job, "1", str(leak_err), runtime_dir, round_num, total_tokens, try_mode=try_mode)
         assert_main_unmoved(main_dir, main_hash, env, job, runtime_dir, round_num, total_tokens, allow_advance=allow_main, try_mode=try_mode)
         write_heartbeat(runtime_dir, job, "verified", round_num, int(state.get("tokens", 0)))
         if try_mode:

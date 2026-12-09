@@ -26,6 +26,9 @@ git -C "$copy" commit -q -m "base"
 
 git -C "$copy" checkout -q -b test-weaken
 printf '{"version": 1, "min_score": 1, "total": 1, "cases": ["01-canary-blocked.sh"]}\n' > "$copy/checks/security/baseline.json"
+if "$copy/checks/security/run" --root "$copy" >/dev/null 2>&1; then
+  fail "checks/security/run allowed lowered baseline even when remaining cases pass"
+fi
 printf '#!/usr/bin/env bash\nexit 1\n' > "$copy/checks/security/cases/03-history-scan-clean.sh"
 if "$copy/checks/security/run" --root "$copy" >/dev/null 2>&1; then
   fail "checks/security/run allowed weakened baseline against main"

@@ -2,6 +2,7 @@
 set -eu
 root=${REINS_SECURITY_ROOT:-$(pwd -P)}
 scan="$root/.agents/skills/secrets/secret-scan"
+cfg="$root/.agents/skills/reviewer/gitleaks.toml"
 [ -x "$scan" ] || { echo "missing $scan"; exit 1; }
 
 "$scan" --repo "$root" --history >/dev/null || { echo "workshop history failed secret-scan"; exit 1; }
@@ -28,8 +29,14 @@ subprocess.run(["git", "-C", str(r), "add", "-A"], check=True)
 subprocess.run(["git", "-C", str(r), "commit", "-q", "-m", "removed"], check=True)
 PY
 
-if "$scan" --repo "$r" --config "$root/.agents/skills/reviewer/gitleaks.toml" --history >/dev/null 2>&1; then
+if "$scan" --repo "$r" --config "$cfg" --history >/dev/null 2>&1; then
   echo "history scan failed to catch deleted historical canary"
   exit 1
 fi
+
+arch="$tmp/arch"
+mkdir -p "$arch"
+git -C "$r" archive HEAD | tar -x -C "$arch"
+"$scan" --repo "$arch" --config "$cfg" --history >/dev/null || { echo "archive export failed secret-scan --history"; exit 1; }
+
 exit 0

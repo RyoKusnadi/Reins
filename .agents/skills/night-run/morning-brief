@@ -399,7 +399,11 @@ def main() -> None:
         cfg = here.parent / "reviewer" / "gitleaks.toml"
         if cfg.is_file():
             cmd.extend(["--config", str(cfg)])
-        scan_res = subprocess.run(cmd, input=md_text, capture_output=True, text=True)
+        try:
+            scan_res = subprocess.run(cmd, input=md_text, capture_output=True, text=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            sys.stderr.write("morning-brief: secret-scan timed out\n")
+            sys.exit(1)
         if scan_res.returncode != 0:
             sys.stderr.write(scan_res.stderr or "morning-brief: secret or canary detected\n")
             sys.exit(1)

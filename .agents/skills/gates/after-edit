@@ -91,12 +91,15 @@ def check_targeted(path: Path, rel: str, root: Path, deadline: float) -> tuple[s
             if rc != 0:
                 return (f"targeted check failed (checks/{path.stem}.sh)", out, f"Fix the code to satisfy checks/{path.stem}.sh.")
 
-    if rel == "AGENTS.md" or rel.startswith(".agents/skills/") or rel == "memory/lessons.md" or rel.startswith("checks/security/"):
+    run_harness = rel == "AGENTS.md" or rel.startswith(".agents/skills/") or rel == "memory/lessons.md" or rel.startswith("checks/harness/")
+    run_security = rel == "AGENTS.md" or rel.startswith(".agents/skills/") or rel == "memory/lessons.md" or rel.startswith("checks/security/")
+    if run_harness:
         harness = root / "checks" / "harness" / "run"
         if harness.is_file() and os.access(harness, os.X_OK):
             rc, out = run_cmd([str(harness), "--root", str(root)], root, remaining(deadline))
             if rc != 0:
                 return ("harness regression", out, "Undo or fix the rule/skill/lesson change that lowered the harness score.")
+    if run_security:
         sec_suite = root / "checks" / "security" / "run"
         if sec_suite.is_file() and os.access(sec_suite, os.X_OK):
             rc, out = run_cmd([str(sec_suite), "--root", str(root)], root, remaining(deadline))

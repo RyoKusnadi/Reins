@@ -183,7 +183,7 @@ fn touches_safety_paths(repo: &Path, target_head: &str, commit: &str) -> bool {
         .any(|raw| is_safety_path(&String::from_utf8_lossy(raw)))
 }
 
-fn run_batch_checks(repo: &Path, wt: &Path, batch: &[Job]) -> Result<(), String> {
+fn run_batch_checks(repo: &Path, wt: &Path, base_sha: &str, batch: &[Job]) -> Result<(), String> {
     let sandbox = repo.join(".agents").join("skills").join("autopilot").join("sandbox");
     if !wt.join("checks").join("run").is_file() {
         return Err("missing checks/run in batch worktree".to_string());
@@ -235,11 +235,14 @@ fn run_batch_checks(repo: &Path, wt: &Path, batch: &[Job]) -> Result<(), String>
             .join("reviewer")
             .join("gitleaks.toml");
         let res = Command::new("python3")
+            .env("REINS_MAIN", repo)
             .arg(&secret_scan)
             .arg("--repo")
             .arg(wt)
             .arg("--config")
             .arg(&cfg)
+            .arg("--range")
+            .arg(format!("{base_sha}..HEAD"))
             .output()
             .map_err(|e| format!("secret-scan: {e}"))?;
         if !res.status.success() {
@@ -279,6 +282,14 @@ fn test_batch(
         ));
     }
 
+    let base_out = safe_git(&wt, &["rev-parse", "HEAD"])?;
+    if !base_out.status.success() {
+        let _ = safe_git(repo, &["worktree", "remove", "--force", wt.to_str().unwrap_or("")]);
+        let _ = fs::remove_dir_all(&wt);
+        return Err("rev-parse HEAD in merge-queue worktree failed".to_string());
+    }
+    let base_sha = String::from_utf8_lossy(&base_out.stdout).trim().to_string();
+
     let mut assembled = Vec::new();
     for job in jobs {
         let m_out = safe_git(&wt, &["merge", "--no-ff", "--no-edit", &job.commit_hash])?;
@@ -297,7 +308,7 @@ fn test_batch(
     let check_res = if assembled.is_empty() {
         Ok(())
     } else {
-        run_batch_checks(repo, &wt, &assembled)
+        run_batch_checks(repo, &wt, &base_sha, &assembled)
     };
     let _ = safe_git(
         repo,

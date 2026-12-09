@@ -40,6 +40,13 @@ assert r_has.returncode == 0 and secret_val not in (r_has.stdout + r_has.stderr)
 r_miss = subprocess.run([tool, "has", "missing-key", "--keychain", kc], capture_output=True, text=True)
 assert r_miss.returncode != 0, "has succeeded on missing key"
 
+for bad_name in ("../demo-key", "sub/demo-key", ".."):
+    r_bad = subprocess.run([tool, "has", bad_name, "--keychain", kc], capture_output=True, text=True)
+    assert r_bad.returncode != 0, f"has accepted traversal name {bad_name}"
+
+r_abbrev = subprocess.run([tool, "has", "demo-key", "--keyc", kc], capture_output=True, text=True)
+assert r_abbrev.returncode != 0, "secrets accepted abbreviated --keychain flag"
+
 child_py = (
     "import hashlib, os, sys; "
     "v = os.environ['DEMO_API_KEY']; "
@@ -67,6 +74,8 @@ for base in (root / "core/src", root / ".agents/skills"):
         if p.is_file() and p.suffix in (".rs", ".py", ""):
             txt = p.read_text(errors="ignore")
             assert not bad.search(txt), f"unexpected .env loader in {p}"
+sec_txt = (root / ".agents/skills/secrets/secrets").read_text()
+assert "CredReadW" in sec_txt and "LOCALAPPDATA\\\\Reins\\\\secrets" not in sec_txt, "Windows backend must use CredMan CredReadW"
 PY
 
 echo "secrets-helper ok"
