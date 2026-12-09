@@ -1,7 +1,8 @@
 (version 1)
 (allow default)
 (deny file-write*)
-(deny network-outbound (remote ip "localhost:*"))
+(deny network-outbound)
+(allow network-outbound (remote ip (string-append "localhost:" (param "PROXY_PORT"))))
 
 (allow file-write*
   (subpath (param "JOB"))
@@ -29,6 +30,8 @@
   (literal (string-append (param "JOB") "/.cursor/hooks.json"))
   (literal (string-append (param "JOB") "/.codex/hooks.json"))
   (literal (string-append (param "JOB") "/.opencode/plugins/reins-tripwires.ts"))
+  (literal (string-append (param "JOB") "/pins.lock"))
+  (literal (string-append (param "JOB") "/.mcp.json"))
   (literal (string-append (param "GIT_WORKTREE_DIR") "/HEAD"))
   (literal (string-append (param "GIT_WORKTREE_DIR") "/commondir"))
   (literal (string-append (param "GIT_WORKTREE_DIR") "/gitdir"))

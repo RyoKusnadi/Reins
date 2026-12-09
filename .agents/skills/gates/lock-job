@@ -68,6 +68,16 @@ def extract_risk(risk_section: str) -> str:
     return m.group(1) if m else ""
 
 
+def extract_sites(sites_section: str) -> list[str]:
+    sites = []
+    for line in sites_section.splitlines():
+        if line.strip().startswith("- "):
+            entry = line.strip()[2:].strip().strip("`").lower()
+            if entry and entry not in sites:
+                sites.append(entry)
+    return sites
+
+
 def extract_allowed(needs_yes: str, extra_allows: list[str]) -> list[str]:
     allowed = []
     for line in needs_yes.splitlines():
@@ -122,7 +132,7 @@ def verify_lock(plan: Path, job: str, main_dir: Path, check_root: Path) -> int:
         print(f"cannot verify lock: {err}")
         return 2
     drifts = []
-    for key, section_name in [("done_hash", "Done"), ("rules_hash", "Rules that always hold"), ("risk_hash", "Risk")]:
+    for key, section_name in [("done_hash", "Done"), ("rules_hash", "Rules that always hold"), ("risk_hash", "Risk"), ("sites_hash", "Sites")]:
         if key in lock:
             current = sha256_bytes(sec.get(section_name, "").encode("utf-8"))
             if lock.get(key) != current:
@@ -225,6 +235,8 @@ def main():
         "rules_hash": sha256_bytes(sec.get("Rules that always hold", "").encode("utf-8")),
         "risk_hash": sha256_bytes(sec.get("Risk", "").encode("utf-8")),
         "risk": risk,
+        "sites": extract_sites(sec.get("Sites", "")),
+        "sites_hash": sha256_bytes(sec.get("Sites", "").encode("utf-8")),
         "allowed_always_ask": allowed,
         "caps": DEFAULT_CAPS,
         "harness_baseline": harness_baseline,

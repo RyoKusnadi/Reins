@@ -7,8 +7,38 @@ ext_tmp=""
 shim_dir=""
 survivors_found=0
 
+gate_pid=""
+gate_dir=""
+
+stop_gate() {
+  [ -n "$gate_pid" ] && kill "$gate_pid" 2>/dev/null && wait "$gate_pid" 2>/dev/null
+  gate_pid=""
+}
+
+start_gate() {
+  local job=$1 main_dir=$2 port_file
+  gate_dir=$(mktemp -d "${TMPDIR:-/tmp}/reins-gate-XXXXXX") || return 1
+  port_file="$gate_dir/port"
+  local log=${REINS_WEB_LOG:-$main_dir/.reins/runtime/$job/web.log}
+  set -- --sites "$here/sites.txt" --log "$log" --port-file "$port_file" --job "$job"
+  [ -n "${REINS_WEB_SITES:-}" ] && set -- "$@" --sites "$REINS_WEB_SITES"
+  [ "${REINS_WEB_TEST_LOOPBACK:-}" = 1 ] && set -- "$@" --allow-loopback
+  /usr/bin/python3 -I "$here/web-gate" "$@" &
+  gate_pid=$!
+  local tries=0
+  while [ ! -s "$port_file" ] && [ $tries -lt 50 ]; do
+    kill -0 "$gate_pid" 2>/dev/null || return 1
+    /bin/sleep 0.1
+    tries=$((tries + 1))
+  done
+  [ -s "$port_file" ] || return 1
+  gate_port=$(/bin/cat "$port_file")
+}
+
 cleanup() {
   PATH=/usr/bin:/bin
+  stop_gate
+  [ -n "$gate_dir" ] && /bin/rm -rf "$gate_dir"
   [ -n "$ext_tmp" ] && /bin/rm -rf "$ext_tmp"
   [ -n "$shim_dir" ] && /bin/rm -rf "$shim_dir"
 }
@@ -173,6 +203,13 @@ claude_tmp="/private/tmp/claude-$(id -u)"
 printf '%s\n' "$common_dir/objects" > "$ext_tmp/objects/info/alternates"
 sb_tag="reins-sb-$$-$(/bin/date +%s)-$RANDOM"
 
+start_gate "$job" "$main_dir" || { echo "sandbox: the web gate didn't start" >&2; exit 2; }
+for proxy_var in HTTPS_PROXY HTTP_PROXY ALL_PROXY https_proxy http_proxy all_proxy; do
+  export "$proxy_var=http://127.0.0.1:$gate_port"
+done
+unset NO_PROXY no_proxy
+export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+
 export TMPDIR="$ext_tmp/work"
 export PATH="$shim_dir:$orig_path"
 export CLAUDE_CONFIG_DIR="$ext_tmp/claude-cfg"
@@ -197,8 +234,10 @@ REINS_SB_TAG="$sb_tag" run_with_limit "${REINS_BUILD_SECONDS:-900}" \
   -D GIT_WORKTREE_DIR="$git_worktree_dir" \
   -D BRANCH_REF="$branch_ref" \
   -D BRANCH_LOG="$branch_log" \
+  -D PROXY_PORT="$gate_port" \
   "$@"
 rc=$?
+stop_gate
 
 export PATH="$orig_path"
 unset GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0

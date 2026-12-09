@@ -6,6 +6,7 @@ from pathlib import Path
 
 PARTS = ["Ask", "Done", "Rules that always hold", "TLA+ check", "Steps", "Risk", "Areas it touches", "Needs your yes"]
 RISK_LEVELS = ("Low", "Medium", "High")
+SITE = re.compile(r"^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
 URL = re.compile(r"https?://[^\s\"'`<>)\]]+")
 COMMAND = re.compile(
     r"\b(?:curl|wget|bash|sh|zsh|python3?|node|perl|ruby|rm|chmod|chown|sudo|nc|ncat|ssh|scp|rsync|git|npm|npx|pip3?|brew|eval|osascript)\b[^\n\"`]*"
@@ -58,6 +59,14 @@ def flagged_orders(folder):
                     yield note.name, command
 
 
+def site_problems(sites):
+    for line in sites.splitlines():
+        if line.strip().startswith("- "):
+            entry = line.strip()[2:].strip().strip("`")
+            if not SITE.match(entry):
+                yield f"## Sites: '{entry}' is not a host name like docs.example.com or *.example.com"
+
+
 def flagged_steps(steps, folder):
     steps = plain(steps)
     seen = set()
@@ -85,6 +94,7 @@ def problems(text, folder=None):
     risk = found.get("Risk", "")
     if risk and not re.match(rf"({'|'.join(RISK_LEVELS)})\b", risk):
         yield "Risk must start with Low, Medium or High"
+    yield from site_problems(found.get("Sites", ""))
     yield from flagged_steps(found.get("Steps", ""), folder)
 
 

@@ -14,6 +14,7 @@ ANGLES = {"Low": "safety", "Medium": "safety overbuilding", "High": "safety spee
 HIGH_PREFIXES = ("tripwires/", "checks/", ".agents/hooks.json", ".claude/", ".codex/", ".cursor/", ".opencode/", ".github/hooks/", ".github/workflows/")
 HIGH_WORDS = ("auth", "login", "session", "password", "token", "oauth", "payment", "billing", "migration")
 ADDON_LISTS = {
+    ".mcp.json",
     "package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "bun.lockb",
     "Cargo.toml", "pyproject.toml", "Pipfile", "go.mod", "go.sum", "Brewfile", "Brewfile.lock.json", "composer.json",
 }

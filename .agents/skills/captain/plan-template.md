@@ -24,6 +24,10 @@ The checks are written first and must fail before the build starts. After the hu
 
 1. **<Short name>:** <one small step, checked before the next.>
 
+## Sites
+
+<Optional. Web sites the Builder needs beyond the usual list in .agents/skills/autopilot/sites.txt, one per line, like - docs.example.com or - *.example.com. Delete this part if none.>
+
 ## Risk
 
 Medium. <Why. The fixed floor in the captain skill can only raise this, never lower it.>

@@ -20,6 +20,8 @@ Takes locked, human-approved plans from Build -> Prove -> Fresh-eyes Review insi
   - `reins-board --repo <main> dispatch --max-workers <n>` and `race <job> --tries <1..3>` (parallel disjoint workers; retry-only 3-way race).
 - **Builder sandbox (`sandbox`, `builder.sb`):**
   - `.agents/skills/autopilot/sandbox <job> <job-dir> <main-dir> <command...>`
-  - Uses macOS `sandbox-exec` with `(deny file-write*)` and an explicit allow-list for the job copy, worktree git refs/objects, external `$TMPDIR`, and tool state directories, blocking `MAIN`, `.reins/locks/`, `.reins/state/`, `tripwires/`, hook configs, `refs/heads/main`, and secrets.
+  - Uses macOS `sandbox-exec` with `(deny file-write*)` and an explicit allow-list for the job copy, worktree git refs/objects, external `$TMPDIR`, and tool state directories, blocking `MAIN`, `.reins/locks/`, `.reins/state/`, `tripwires/`, hook configs, `refs/heads/main`, `pins.lock`, `.mcp.json`, and secrets.
+  - The web: the Builder can reach only `web-gate`, a local proxy started for each run. It lets through the sites in `sites.txt` plus the plan's locked `## Sites`, refuses every other site and any address inside this Mac or network, and logs each visit to `.reins/runtime/<job>/web.log`. Blocked visits are listed in the job report.
+  - Pins: `run-job` refuses to start when `.agents/skills/pins/pins check --tools` fails, and gives Claude only pinned MCP servers (`--strict-mcp-config`).
 - **Live demo (`eval`):**
   - `.agents/skills/autopilot/eval` runs one small locked demo job in a throwaway repo with real `claude` Builder + real `agy` Reviewer at Speed 1.

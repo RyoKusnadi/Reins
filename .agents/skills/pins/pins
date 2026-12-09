@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import select
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+LOCK_NAME = "pins.lock"
+MCP_NAME = ".mcp.json"
+RUNNERS = {"npx", "uvx", "bunx", "pnpx"}
+EXACT_VERSION = re.compile(r"(?:@|==)v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$")
+TOOLS_TIMEOUT = 30
+
+
+def canonical(value) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def sha(data: bytes) -> str:
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def read_json(path: Path, empty):
+    if not path.is_file():
+        return empty
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def frontmatter(skill_md: Path) -> dict[str, str]:
+    lines = skill_md.read_text(encoding="utf-8", errors="replace").splitlines()
+    if not lines or lines[0].strip() != "---":
+        return {}
+    fields = {}
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        key, sep, value = line.partition(":")
+        if sep:
+            fields[key.strip()] = value.strip()
+    return fields
+
+
+def outside_skills(repo: Path) -> dict[str, Path]:
+    found = {}
+    for skill_md in sorted((repo / ".agents" / "skills").glob("*/SKILL.md")):
+        if frontmatter(skill_md).get("source"):
+            found[skill_md.parent.name] = skill_md.parent
+    return found
+
+
+def folder_hash(folder: Path) -> str:
+    digest = hashlib.sha256()
+    for path in sorted(p for p in folder.rglob("*") if p.is_file() or p.is_symlink()):
+        rel = path.relative_to(folder).as_posix()
+        digest.update(rel.encode("utf-8") + b"\0")
+        digest.update((b"link:" + os.readlink(path).encode("utf-8")) if path.is_symlink() else path.read_bytes())
+        digest.update(b"\0")
+    return "sha256:" + digest.hexdigest()
+
+
+def mcp_servers(repo: Path) -> dict[str, dict]:
+    servers = read_json(repo / MCP_NAME, {}).get("mcpServers", {})
+    if not isinstance(servers, dict):
+        raise ValueError(f"{MCP_NAME}: mcpServers must be an object")
+    return servers
+
+
+def server_problem(name: str, server: dict) -> str | None:
+    if not isinstance(server, dict):
+        return f"MCP server {name}: its settings must be an object"
+    if server.get("url") or server.get("type") not in (None, "stdio"):
+        return f"MCP server {name}: only local (stdio) servers can be pinned"
+    command = Path(str(server.get("command", ""))).name
+    if not command:
+        return f"MCP server {name}: no command"
+    if command in RUNNERS:
+        packages = [arg for arg in server.get("args", []) if isinstance(arg, str) and not arg.startswith("-")]
+        if not packages or not EXACT_VERSION.search(packages[0]):
+            return f"MCP server {name}: {command} needs an exact version, like package@1.2.3"
+    return None
+
+
+def server_hash(server: dict) -> str:
+    shape = {"command": server.get("command"), "args": server.get("args", []), "env": sorted((server.get("env") or {}).keys())}
+    return sha(canonical(shape))
+
+
+def rpc_exchange(server: dict, timeout: int = TOOLS_TIMEOUT) -> list:
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", "/")}
+    env.update({k: str(v) for k, v in (server.get("env") or {}).items()})
+    proc = subprocess.Popen(
+        [server["command"], *[str(a) for a in server.get("args", [])]],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env,
+    )
+    deadline = time.monotonic() + timeout
+    buffer = b""
+
+    def send(message: dict) -> None:
+        proc.stdin.write(json.dumps(message).encode("utf-8") + b"\n")
+        proc.stdin.flush()
+
+    def answer(request_id: int) -> dict:
+        nonlocal buffer
+        while True:
+            while b"\n" in buffer:
+                line, buffer = buffer.split(b"\n", 1)
+                try:
+                    message = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(message, dict) and message.get("id") == request_id:
+                    if "error" in message:
+                        raise RuntimeError(f"server error: {message['error']}")
+                    return message.get("result") or {}
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError("no answer in time")
+            ready, _, _ = select.select([proc.stdout], [], [], left)
+            if ready:
+                chunk = os.read(proc.stdout.fileno(), 65536)
+                if not chunk:
+                    raise RuntimeError("server closed before answering")
+                buffer += chunk
+
+    try:
+        send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "reins-pins", "version": "1"}}})
+        answer(1)
+        send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        tools, cursor, request_id = [], None, 2
+        while True:
+            send({"jsonrpc": "2.0", "id": request_id, "method": "tools/list", "params": {"cursor": cursor} if cursor else {}})
+            result = answer(request_id)
+            tools.extend(result.get("tools", []))
+            cursor = result.get("nextCursor")
+            request_id += 1
+            if not cursor:
+                return tools
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def tools_hash(server: dict) -> str:
+    tools = rpc_exchange(server)
+    return sha(canonical(sorted(tools, key=lambda tool: str(tool.get("name", "")))))
+
+
+def load_lock(repo: Path) -> dict:
+    lock = read_json(repo / LOCK_NAME, {"version": 1, "pins": []})
+    if not isinstance(lock.get("pins"), list):
+        raise ValueError(f"{LOCK_NAME}: pins must be a list")
+    return lock
+
+
+def pinned(lock: dict, kind: str, name: str) -> dict | None:
+    return next((p for p in lock["pins"] if p.get("kind") == kind and p.get("name") == name), None)
+
+
+def problems(repo: Path, with_tools: bool):
+    lock = load_lock(repo)
+    for name, folder in outside_skills(repo).items():
+        pin = pinned(lock, "skill", name)
+        if not pin:
+            yield f"outside skill {name} is not pinned: pins add {name} --checked-by <who>"
+        elif pin.get("hash") != folder_hash(folder):
+            yield f"outside skill {name} changed since it was pinned"
+    for name, server in mcp_servers(repo).items():
+        problem = server_problem(name, server)
+        if problem:
+            yield problem
+            continue
+        pin = pinned(lock, "mcp", name)
+        if not pin:
+            yield f"MCP server {name} is not pinned: pins add {name} --checked-by <who>"
+            continue
+        if pin.get("hash") != server_hash(server):
+            yield f"MCP server {name}: its command changed since it was pinned"
+            continue
+        if with_tools:
+            try:
+                now = tools_hash(server)
+            except Exception as error:
+                yield f"MCP server {name}: couldn't list its tools ({error})"
+                continue
+            if pin.get("tools_hash") != now:
+                yield f"MCP server {name}: its tools changed since they were checked (names, descriptions or inputs)"
+
+
+def add(repo: Path, name: str, checked_by: str) -> str:
+    lock = load_lock(repo)
+    skills = outside_skills(repo)
+    servers = mcp_servers(repo)
+    if name in skills:
+        entry = {"kind": "skill", "name": name, "hash": folder_hash(skills[name])}
+    elif name in servers:
+        problem = server_problem(name, servers[name])
+        if problem:
+            raise ValueError(problem)
+        entry = {"kind": "mcp", "name": name, "hash": server_hash(servers[name]), "tools_hash": tools_hash(servers[name])}
+    else:
+        raise ValueError(f"no outside skill or MCP server named {name}")
+    entry["checked_by"] = checked_by
+    entry["when"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    lock["pins"] = [p for p in lock["pins"] if not (p.get("kind") == entry["kind"] and p.get("name") == name)] + [entry]
+    lock["pins"].sort(key=lambda p: (p.get("kind", ""), p.get("name", "")))
+    (repo / LOCK_NAME).write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8")
+    return f"pinned {entry['kind']} {name}"
+
+
+def mcp_config(repo: Path) -> dict:
+    lock = load_lock(repo)
+    servers = {}
+    for name, server in mcp_servers(repo).items():
+        pin = pinned(lock, "mcp", name)
+        if pin and not server_problem(name, server) and pin.get("hash") == server_hash(server):
+            servers[name] = server
+    return {"mcpServers": servers}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="pins", description="Pin outside skills and MCP servers to what a human checked.")
+    parser.add_argument("--repo", default=str(Path(__file__).resolve().parents[3]))
+    sub = parser.add_subparsers(dest="command", required=True)
+    check = sub.add_parser("check")
+    check.add_argument("--tools", action="store_true")
+    adding = sub.add_parser("add")
+    adding.add_argument("name")
+    adding.add_argument("--checked-by", required=True)
+    sub.add_parser("mcp-config")
+    args = parser.parse_args()
+    repo = Path(args.repo).resolve()
+    try:
+        if args.command == "check":
+            found = list(problems(repo, args.tools))
+            for problem in found:
+                print(problem)
+            if found:
+                return 1
+            print("pins ok")
+        elif args.command == "add":
+            print(add(repo, args.name, args.checked_by))
+        else:
+            print(json.dumps(mcp_config(repo)))
+    except (ValueError, OSError, RuntimeError, TimeoutError) as error:
+        print(f"pins: {error}")
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

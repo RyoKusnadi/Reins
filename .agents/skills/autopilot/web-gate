@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""web-gate: a local proxy that lets a sandboxed job reach only the sites on its list, and logs every request.
+
+Usage: web-gate --sites <file> [--sites <file>...] --log <file> --port-file <file> [--job <name>] [--allow-loopback]
+"""
+import argparse
+import ipaddress
+import json
+import os
+import select
+import socket
+import socketserver
+import sys
+import threading
+import time
+from datetime import datetime
+from urllib.parse import urlsplit
+
+ALLOWED_PORTS = {"CONNECT": {443}, "HTTP": {80}}
+IDLE_SECONDS = 300
+MAX_HEADER_LINES = 100
+
+
+def read_sites(paths):
+    sites = set()
+    for path in paths:
+        with open(path, encoding="utf-8") as handle:
+            for line in handle:
+                entry = line.split("#", 1)[0].strip().lower().rstrip(".")
+                if entry.startswith("- "):
+                    entry = entry[2:].strip()
+                if entry:
+                    sites.add(entry)
+    return sites
+
+
+def on_list(host, sites):
+    host = host.lower().rstrip(".")
+    for site in sites:
+        if site.startswith("*.") and host.endswith(site[1:]):
+            return True
+        if host == site:
+            return True
+    return False
+
+
+def public_address(host, port, allow_loopback):
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (socket.gaierror, UnicodeError):
+        return None, "can't be resolved"
+    for family, _, _, _, address in infos:
+        ip = ipaddress.ip_address(address[0].split("%", 1)[0])
+        if ip.is_global or (allow_loopback and ip.is_loopback):
+            return (family, address), None
+    return None, "resolves to a private address"
+
+
+def relay(one, other):
+    sockets = [one, other]
+    while True:
+        ready, _, _ = select.select(sockets, [], [], IDLE_SECONDS)
+        if not ready:
+            return
+        for sock in ready:
+            data = sock.recv(65536)
+            if not data:
+                return
+            (other if sock is one else one).sendall(data)
+
+
+class Gate(socketserver.StreamRequestHandler):
+    rbufsize = 0
+
+    def handle(self):
+        request_line = self.rfile.readline(8192).decode("latin-1").strip()
+        headers = []
+        while len(headers) <= MAX_HEADER_LINES:
+            line = self.rfile.readline(8192)
+            if line in (b"\r\n", b"\n", b""):
+                break
+            headers.append(line)
+        parts = request_line.split()
+        if len(parts) != 3:
+            return self.refuse(400, "?", 0, "?", "bad request")
+        method, target, version = parts
+        if method == "CONNECT":
+            host, _, port_text = target.rpartition(":")
+            kind, path = "CONNECT", None
+        else:
+            url = urlsplit(target)
+            if url.scheme != "http" or not url.hostname:
+                return self.refuse(400, target[:80], 0, method, "only http:// URLs or CONNECT")
+            host, port_text, kind = url.hostname, str(url.port or 80), "HTTP"
+            path = (url.path or "/") + (f"?{url.query}" if url.query else "")
+        try:
+            port = int(port_text)
+        except ValueError:
+            return self.refuse(400, host, 0, method, "bad port")
+        if not on_list(host, self.server.sites):
+            return self.refuse(403, host, port, method, "not on this job's site list. Add it under ## Sites in the plan")
+        address, problem = public_address(host, port, self.server.allow_loopback)
+        if address is None:
+            return self.refuse(403, host, port, method, problem)
+        loopback_test = self.server.allow_loopback and ipaddress.ip_address(address[1][0]).is_loopback
+        if port not in ALLOWED_PORTS[kind] and not loopback_test:
+            return self.refuse(403, host, port, method, f"port {port} is not allowed")
+        try:
+            upstream = socket.socket(address[0], socket.SOCK_STREAM)
+            upstream.settimeout(20)
+            upstream.connect(address[1])
+            upstream.settimeout(None)
+        except OSError as err:
+            return self.refuse(502, host, port, method, f"can't connect: {err.strerror or err}")
+        self.server.log(method, host, port, "allowed", "")
+        with upstream:
+            if kind == "CONNECT":
+                self.connection.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+            else:
+                kept = [h for h in headers if not h.lower().startswith((b"proxy-", b"connection:"))]
+                upstream.sendall(f"{method} {path} {version}\r\n".encode("latin-1") + b"".join(kept) + b"Connection: close\r\n\r\n")
+            relay(self.connection, upstream)
+
+    def refuse(self, status, host, port, method, reason):
+        self.server.log(method, host, port, "blocked", reason)
+        words = {400: "Bad Request", 403: "Forbidden", 502: "Bad Gateway"}[status]
+        body = f"web-gate: {host} {reason}.\n".encode("utf-8")
+        try:
+            self.connection.sendall(
+                f"HTTP/1.1 {status} {words}\r\nContent-Type: text/plain\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode("latin-1") + body
+            )
+        except OSError:
+            pass
+
+
+class GateServer(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+
+    def __init__(self, sites, log_path, job, allow_loopback):
+        super().__init__(("127.0.0.1", 0), Gate)
+        self.sites = sites
+        self.log_path = log_path
+        self.job = job
+        self.allow_loopback = allow_loopback
+        self.log_lock = threading.Lock()
+
+    def log(self, method, host, port, decision, reason):
+        entry = {
+            "time": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "job": self.job,
+            "kind": "web",
+            "method": method,
+            "host": host,
+            "port": port,
+            "decision": decision,
+        }
+        if reason:
+            entry["reason"] = reason
+        with self.log_lock, open(self.log_path, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(entry) + "\n")
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="web-gate")
+    parser.add_argument("--sites", action="append", required=True)
+    parser.add_argument("--log", required=True)
+    parser.add_argument("--port-file", required=True)
+    parser.add_argument("--job", default="")
+    parser.add_argument("--allow-loopback", action="store_true")
+    args = parser.parse_args()
+    try:
+        sites = read_sites(args.sites)
+        os.makedirs(os.path.dirname(os.path.abspath(args.log)), exist_ok=True)
+        open(args.log, "a", encoding="utf-8").close()
+    except OSError as err:
+        print(f"web-gate: {err}", file=sys.stderr)
+        return 2
+    server = GateServer(sites, args.log, args.job, args.allow_loopback)
+    temp = f"{args.port_file}.{os.getpid()}"
+    with open(temp, "w", encoding="utf-8") as handle:
+        handle.write(f"{server.server_address[1]}\n")
+    os.replace(temp, args.port_file)
+    try:
+        server.serve_forever(poll_interval=0.2)
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    time.tzset()
+    sys.exit(main())

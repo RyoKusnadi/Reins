@@ -423,6 +423,32 @@ def render_prompt(here: Path, job: str, plan_path: Path, progress_path: Path, jo
     )
 
 
+def blocked_visits(web_log: Path) -> list[str]:
+    hosts: dict[str, int] = {}
+    try:
+        lines = web_log.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict) and entry.get("decision") == "blocked":
+            host = str(entry.get("host", "?"))
+            hosts[host] = hosts.get(host, 0) + 1
+    return [f"{host} ({count}x)" for host, count in sorted(hosts.items())]
+
+
+def write_job_sites(main_dir: Path, job: str, runtime_dir: Path) -> Path:
+    lock_file = main_dir / ".reins" / "locks" / f"{job}.json"
+    sites = json.loads(lock_file.read_text(encoding="utf-8")).get("sites", [])
+    sites_file = runtime_dir / "sites.txt"
+    sites_file.parent.mkdir(parents=True, exist_ok=True)
+    sites_file.write_text("".join(f"{site}\n" for site in sites if isinstance(site, str)), encoding="utf-8")
+    return sites_file
+
+
 def build_report(main_dir: Path, job_dir: Path, job: str, plan_path: Path, base_hash: str, head_hash: str, main_hash: str, state: dict, branch: str, check_summary: str, report_out: Path | None = None, review_out: Path | None = None) -> Path:
     diff_res = run_safe_git(job_dir, "diff", base_hash, head_hash)
     if not scan_secret_text(main_dir, diff_res.stdout):
@@ -435,6 +461,9 @@ def build_report(main_dir: Path, job_dir: Path, job: str, plan_path: Path, base_
     risk_line = (rsize.stdout.strip().splitlines() or ["Unknown"])[0]
     review_file = review_out or (main_dir / "reviews" / f"{job}.md")
     report_path = report_out or (main_dir / "plans" / job / "report.md")
+    web_log = (report_out.parent if report_out else (main_dir / ".reins" / "runtime" / job)) / "web.log"
+    blocked = blocked_visits(web_log)
+    blocked_text = "\n".join(f"- {visit}" for visit in blocked) if blocked else "None."
     content = (
         f"# Report: {job}\n\n"
         f"- **Status:** verified (Speed 1, waiting for human merge)\n"
@@ -444,6 +473,8 @@ def build_report(main_dir: Path, job_dir: Path, job: str, plan_path: Path, base_
         f"## Proof\n\n"
         f"- `checks/run` + locked Done checks: {check_summary}\n"
         f"- Fresh-eyes review: `{review_file}`\n\n"
+        f"## Web visits blocked\n\n"
+        f"{blocked_text}\n\n"
         f"## Merge or Undo\n\n"
         f"Merge reviewed commit into `main` when ready:\n"
         f"```bash\n"
@@ -659,6 +690,17 @@ def main() -> None:
         print((verify.stdout + "\n" + verify.stderr).strip() or f"run-job: plan lock invalid for '{job}'", file=sys.stderr)
         sys.exit(1)
 
+    pins_tool = main_dir / ".agents" / "skills" / "pins" / "pins"
+    pins_res = subprocess.run([sys.executable, "-I", str(pins_tool), "--repo", str(check_root), "check", "--tools"], env=env, capture_output=True, text=True, timeout=300)
+    if pins_res.returncode != 0:
+        print("run-job: pins check failed, refusing to start:\n" + (pins_res.stdout + pins_res.stderr).strip(), file=sys.stderr)
+        sys.exit(1)
+    mcp_res = subprocess.run([sys.executable, "-I", str(pins_tool), "--repo", str(check_root), "mcp-config"], env=env, capture_output=True, text=True, timeout=60)
+    if mcp_res.returncode != 0:
+        print("run-job: pins mcp-config failed:\n" + (mcp_res.stdout + mcp_res.stderr).strip(), file=sys.stderr)
+        sys.exit(1)
+    mcp_config = mcp_res.stdout.strip()
+
     main_hash = git_rev(main_dir, "main")
     if not job_dir.is_dir():
         print(f"run-job: missing job worktree at {job_dir}", file=sys.stderr)
@@ -760,12 +802,14 @@ def main() -> None:
             add_flags.extend(["--add-dir", str(d)])
 
         if tool == "claude":
-            ai_cmd = [str(sandbox), job, str(job_dir), str(main_dir), branch, "claude", "-p", "--permission-mode", "acceptEdits", "--allowedTools=Bash,Edit,Write,Read,Glob,Grep", "--no-chrome", *budget_flags, "--output-format", "json", *add_flags, "--", prompt]
+            ai_cmd = [str(sandbox), job, str(job_dir), str(main_dir), branch, "claude", "-p", "--permission-mode", "acceptEdits", "--allowedTools=Bash,Edit,Write,Read,Glob,Grep", "--no-chrome", "--strict-mcp-config", "--mcp-config", mcp_config, *budget_flags, "--output-format", "json", *add_flags, "--", prompt]
         else:
             ai_cmd = [str(sandbox), job, str(job_dir), str(main_dir), branch, "agy", *budget_flags, "--mode", "accept-edits", "--output-format", "json", *add_flags, "--print-timeout", "600s", "-p", prompt]
 
         build_env = env.copy()
         build_env["REINS_BUILD_SECONDS"] = str(build_seconds)
+        build_env["REINS_WEB_SITES"] = str(write_job_sites(main_dir, job, runtime_dir))
+        build_env["REINS_WEB_LOG"] = str(runtime_dir / "web.log")
         stop_ticker = start_heartbeat_ticker(runtime_dir, job, "building", round_num, total_tokens)
         try:
             ai_res = subprocess.run(ai_cmd, cwd=str(job_dir), env=build_env, capture_output=True, text=True, timeout=build_seconds + 60)

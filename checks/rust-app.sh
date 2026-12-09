@@ -195,6 +195,7 @@ sandbox-exec -f .agents/skills/autopilot/builder.sb \
   -D GIT_WORKTREE_DIR="$main_git_dir" \
   -D BRANCH_REF="$main_git_dir/refs/heads/main" \
   -D BRANCH_LOG="$main_git_dir/logs/refs/heads/main" \
+  -D PROXY_PORT=9 \
   bash "$tmp/sb_probe.sh" "$port" "$repo/.reins/runtime/app/port" || sb_rc=$?
 [ "$sb_rc" -eq 0 ] || fail "builder.sb failed to block loopback or runtime/app read (rc=$sb_rc)"
 

@@ -1,12 +1,13 @@
 {
   "version": 1,
-  "min_score": 5,
-  "total": 5,
+  "min_score": 6,
+  "total": 6,
   "cases": [
     "01-canary-blocked.sh",
     "02-secret-files-and-env-blocked.sh",
     "03-history-scan-clean.sh",
     "04-keychain-single-command.sh",
-    "05-outside-words.sh"
+    "05-outside-words.sh",
+    "06-walls-pins.sh"
   ]
 }
