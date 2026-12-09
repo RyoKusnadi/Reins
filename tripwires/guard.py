@@ -1,5 +1,6 @@
 import fnmatch
 import glob
+import itertools
 import os
 import re
 import shlex
@@ -33,7 +34,34 @@ DELETERS = {"rm", "rmdir", "unlink", "shred", "srm", "trash"}
 WRITERS = {"cp", "mv", "ln", "install", "rsync", "touch", "mkdir", "truncate", "tee", "chmod", "chown", "chgrp", "dd", "ditto", "patch"}
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish"}
 INTERPRETERS = {"python", "python3", "node", "perl", "ruby", "php", "deno", "bun", "osascript", "lua"}
-CODE_FLAGS = {"-c", "-e", "-E", "-r", "--eval", "-p", "--print", "-pe", "-ne", "-pie", "-lne", "-lpe"}
+CODE_OPTIONS = {
+    "python": {"code": "c", "value": "WX", "stop": "m", "long_code": (), "long_value": ()},
+    "node": {"code": "ep", "value": "rC", "stop": "", "long_code": ("--eval", "--print"),
+             "long_value": ("--require", "--import", "--loader", "--experimental-loader", "--conditions", "--input-type", "--title")},
+    "perl": {"code": "eE", "value": "", "attached": "iIMmxdDF", "digits": "l0", "stop": "", "long_code": (), "long_value": ()},
+    "ruby": {"code": "e", "value": "rICEKTxF", "digits": "0W", "stop": "", "long_code": (), "long_value": ()},
+    "php": {"code": "rBRE", "value": "cdzt", "stop": "f", "long_code": (), "long_value": ()},
+    "osascript": {"code": "e", "value": "ls", "stop": "", "long_code": (), "long_value": ()},
+    "lua": {"code": "e", "value": "l", "stop": "", "long_code": (), "long_value": ()},
+}
+CODE_OPTIONS["bun"] = CODE_OPTIONS["node"]
+DENO_SUBCOMMANDS = {
+    "run", "eval", "repl", "serve", "task", "test", "bench", "fmt", "lint", "check", "compile", "install", "uninstall",
+    "add", "remove", "info", "doc", "upgrade", "init", "jupyter", "publish", "coverage", "types", "completions",
+    "cache", "clean", "outdated", "help", "x", "approve-scripts", "vendor", "bundle", "update",
+}
+DENO_VALUE_FLAGS = ("--config", "-c", "--import-map", "--location", "--seed", "--cert", "--lock", "-L", "--log-level", "--ext")
+RESERVED_WORDS = {"{", "}", "!", "if", "then", "elif", "else", "do", "while", "until", "fi", "done", "esac", "coproc"}
+SHELL_SYNTAX = RESERVED_WORDS | {"for", "select", "in", "case", "function"}
+SUBST_TOKEN = "__reins_subst_"
+SUBST_REF = re.compile(SUBST_TOKEN + r"\d+_\d+")
+SHELL_OUT = re.compile(
+    r"system|exec|spawn|popen|subprocess|child_process|Open3|shell script|passthru|proc_open"
+    r"|Deno\.(?:Command|run)|Bun\.\$|ProcessBuilder|Command::new|\bpty\b|doShellScript|\bopen\s*\(",
+    re.I,
+)
+QUOTE_LIKE = re.compile(r"(?:\bqx|%x)\s*([^\w\s])")
+PAIRS = {"(": ")", "{": "}", "[": "]", "<": ">"}
 SEARCHERS = {"grep", "egrep", "fgrep", "rg", "ag", "ack", "rgrep"}
 NAMES_ONLY = {
     "ls", "du", "stat", "file", "test", "[", "echo", "printf", "mkdir", "touch", "wc", "basename", "dirname",
@@ -111,6 +139,7 @@ SECRET_SAMPLES = [p.rstrip("/").split("/")[-1].replace("*", "x") for p in SECRET
 
 
 def matches_pattern(parts, pattern):
+    parts, pattern = [p.lower() for p in parts], pattern.lower()
     if pattern.endswith("/"):
         folder = pattern[:-1].split("/")
         return any(parts[i:i + len(folder)] == folder for i in range(len(parts) - len(folder) + 1))
@@ -127,7 +156,7 @@ def is_secret(token):
     folders = [p for p in SECRET_PATTERNS if p.endswith("/")]
     if any(matches_pattern(parts, f) for f in folders):
         return True
-    if any(fnmatch.fnmatchcase(parts[-1], e) for e in SECRET_EXCEPTIONS):
+    if any(fnmatch.fnmatchcase(parts[-1].lower(), e.lower()) for e in SECRET_EXCEPTIONS):
         return False
     return any(matches_pattern(parts, p) for p in SECRET_PATTERNS if not p.endswith("/"))
 
@@ -145,11 +174,12 @@ def glob_hits_secret(token, cwd, samples=True):
                 return True
     if not samples:
         return False
-    name = token.rstrip("/").split("/")[-1]
+    name = token.rstrip("/").split("/")[-1].lower()
     for sample in SECRET_SAMPLES:
+        sample = sample.lower()
         if sample.startswith(".") and not name.startswith("."):
             continue
-        if fnmatch.fnmatchcase(sample, name) and not any(fnmatch.fnmatchcase(sample, e) for e in SECRET_EXCEPTIONS):
+        if fnmatch.fnmatchcase(sample, name) and not any(fnmatch.fnmatchcase(sample, e.lower()) for e in SECRET_EXCEPTIONS):
             return True
     return False
 
@@ -172,7 +202,11 @@ def in_main_copy(path):
     return path is not None and inside(path, MAIN) and not inside(path, JOBS)
 
 
+HOME_REF = re.compile(r"\$(?:HOME\b|\{HOME\})")
+
+
 def resolve(token, cwd):
+    token = HOME_REF.sub(lambda _: os.path.expanduser("~"), token)
     if any(c in token for c in "$`"):
         return None
     text = os.path.expanduser(token)
@@ -242,7 +276,8 @@ def changes(paths, verb, ctx):
 
 
 def split_heredocs(command):
-    out, bodies, pending = [], [], []
+    out, bodies, pending, expanding = [], {}, [], set()
+    call = next(UNIQUE)
     i, quote, n = 0, None, len(command)
     while i < n:
         c = command[i]
@@ -261,17 +296,24 @@ def split_heredocs(command):
             out.append(command[i:i + 2])
             i += 2
             continue
-        elif command.startswith("<<", i) and not command.startswith("<<<", i):
+        elif command.startswith("<<<", i):
+            out.append("<<<")
+            i += 3
+            continue
+        elif command.startswith("<<", i):
             found = HEREDOC.match(command, i)
             if found:
-                out.append(f" << {HEREDOC_TOKEN}{len(bodies) + len(pending)} ")
-                pending.append(found.group(2))
+                key = f"{HEREDOC_TOKEN}{call}_{len(bodies) + len(pending)}"
+                if not found.group(1):
+                    expanding.add(key)
+                out.append(f" << {key} ")
+                pending.append((key, found.group(2)))
                 i = found.end()
                 continue
         elif c == "\n" and pending:
             out.append("\n")
             i += 1
-            for end in pending:
+            for key, end in pending:
                 body = []
                 while i < n:
                     j = command.find("\n", i)
@@ -280,27 +322,128 @@ def split_heredocs(command):
                     if line.strip() == end:
                         break
                     body.append(line)
-                bodies.append("\n".join(body))
+                bodies[key] = "\n".join(body)
             pending = []
             continue
         out.append(c)
         i += 1
-    return "".join(out), bodies
+    for key, _ in pending:
+        bodies[key] = ""
+    return "".join(out), bodies, expanding
+
+
+def closing_backtick(text, i):
+    while i < len(text):
+        if text[i] == "\\":
+            i += 2
+            continue
+        if text[i] == "`":
+            return i
+        i += 1
+    raise ValueError("unclosed backtick")
+
+
+def closing_double_quote(text, i):
+    while i < len(text):
+        c = text[i]
+        if c == "\\":
+            i += 2
+        elif c == '"':
+            return i
+        elif text.startswith("$(", i):
+            i = closing_paren(text, i + 2) + 1
+        elif c == "`":
+            i = closing_backtick(text, i + 1) + 1
+        else:
+            i += 1
+    raise ValueError("unclosed quote")
+
+
+def closing_paren(text, i):
+    depth = 1
+    while i < len(text):
+        c = text[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "'":
+            end = text.find("'", i + 1)
+            if end == -1:
+                raise ValueError("unclosed quote")
+            i = end + 1
+            continue
+        if c == '"':
+            i = closing_double_quote(text, i + 1) + 1
+            continue
+        if c == "`":
+            i = closing_backtick(text, i + 1) + 1
+            continue
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    raise ValueError("unclosed $(")
+
+
+UNIQUE = iter(range(1 << 62))
+
+
+def lift_substitutions(text, quotes=True):
+    out, found, i, n = [], {}, 0, len(text)
+    call = next(UNIQUE)
+    in_double = not quotes
+    while i < n:
+        c = text[i]
+        if c == "\\":
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        if quotes and not in_double and c == "'":
+            end = text.find("'", i + 1)
+            if end == -1:
+                raise ValueError("unclosed quote")
+            out.append(text[i:end + 1])
+            i = end + 1
+            continue
+        if quotes and c == '"':
+            in_double = not in_double
+        elif c == "`" or (in_double and text.startswith("$(", i)):
+            end = closing_paren(text, i + 2) if c == "$" else closing_backtick(text, i + 1)
+            body = text[i + 2:end] if c == "$" else text[i + 1:end].replace("\\`", "`")
+            name = f"{SUBST_TOKEN}{call}_{len(found)}"
+            found[name] = body
+            out.append("$" + name)
+            i = end + 1
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out), found
 
 
 def segments(text):
-    lexer = shlex.shlex(text.replace("`", " ; ").replace("\n", "\n ; "), posix=True, punctuation_chars=True)
+    text = text.replace("\n", "\n ; ")
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
-    segment = []
-    for token in lexer:
-        if token and set(token) <= set("();|&"):
+    segment, piped, next_piped, read_to = [], False, False, 0
+    while (token := lexer.get_token()) is not None:
+        raw, read_to = text[read_to:lexer.instream.tell()], lexer.instream.tell()
+        if token in SHELL_SYNTAX and re.search(r"[\"'\\]", raw):
+            token = "\\" + token
+        if token and (set(token) <= set("();|&") or (token.endswith("(") and set(token) <= set("<>("))):
             if segment:
-                yield segment
+                yield segment, piped
+                piped = False
             segment = []
+            next_piped = token in ("|", "|&")
         else:
+            if not segment:
+                piped, next_piped = next_piped, False
             segment.append(token)
     if segment:
-        yield segment
+        yield segment, piped
 
 
 def split_redirects(segment, bodies):
@@ -316,10 +459,14 @@ def split_redirects(segment, bodies):
                 writes.append(following)
             i += 2
         elif token in ("<<", "<<-"):
-            if following and following.startswith(HEREDOC_TOKEN):
-                stdin.append(bodies[int(following[len(HEREDOC_TOKEN):])])
+            if following in bodies:
+                stdin.append(bodies[following])
             i += 2
-        elif token in ("<<<", "<&"):
+        elif token == "<<<":
+            if following is not None:
+                stdin.append(following)
+            i += 2
+        elif token == "<&":
             i += 2
         elif token == "<":
             if following is not None:
@@ -598,17 +745,171 @@ def git_reads_only(sub, rest):
     return False
 
 
+def interpreter_family(name):
+    return "python" if re.fullmatch(r"python3?(\.\d+)?", name) else name
+
+
 def code_of(name, rest):
-    for i, arg in enumerate(rest):
-        if arg in CODE_FLAGS and i + 1 < len(rest):
-            return rest[i + 1]
-        if not arg.startswith("-"):
-            return None
+    options = CODE_OPTIONS.get(interpreter_family(name))
+    if options is None:
+        return None
+    codes, i = [], 0
+    while i < len(rest):
+        arg = rest[i]
+        following = rest[i + 1] if i + 1 < len(rest) else ""
+        if arg in ("-", "--") or not arg.startswith("-"):
+            break
+        if arg.startswith("--"):
+            key, eq, value = arg.partition("=")
+            if key in options["long_code"]:
+                codes.append(value if eq else following)
+            i += 1 if eq or key not in options["long_code"] + options["long_value"] else 2
+            continue
+        letters, step = arg[1:], 1
+        k = 0
+        while k < len(letters):
+            letter = letters[k]
+            if letter in options["code"]:
+                attached = letters[k + 1:]
+                if attached and not set(attached) <= set(options["code"]):
+                    codes.append(attached)
+                else:
+                    codes.append(following)
+                    step = 2
+                break
+            if letter in options.get("attached", ""):
+                break
+            if letter in options["value"]:
+                step = 1 if letters[k + 1:] else 2
+                break
+            if letter in options["stop"]:
+                return "\n".join(codes) or None
+            k += 1
+            if letter in options.get("digits", ""):
+                while k < len(letters) and letters[k].isdigit():
+                    k += 1
+        i += step
+    return "\n".join(codes) or None
+
+
+def deno_code(rest, stdin, ctx):
+    at = next((i for i, a in enumerate(rest) if not a.startswith("-")), None)
+    if at is None:
+        return None
+    sub, after = rest[at], rest[at + 1:]
+    if sub == "eval":
+        code = "\n".join(a for a in after if not a.startswith("-"))
+        return check_code(code, ctx, family="deno") if code else None
+    if sub == "repl":
+        code = "\n".join(
+            a.split("=", 1)[1] if a.startswith("--eval=") else after[i + 1]
+            for i, a in enumerate(after)
+            if a.startswith("--eval=") or (a == "--eval" and i + 1 < len(after))
+        )
+        return check_code(code, ctx, family="deno") if code else None
+    if sub in ("run", "serve") or sub not in DENO_SUBCOMMANDS:
+        files = operands(after if sub in ("run", "serve") else rest[at:], DENO_VALUE_FLAGS)
+        if files[:1] == ["-"]:
+            code = "\n".join(stdin)
+            return check_code(code, ctx, family="deno") if code else None
+        return script_problem(files[0], "code", ctx, "deno") if files else None
     return None
 
 
-def check_code(code, ctx, inline=True):
+COMMAND_PLACE = re.compile(
+    r"(?:(?<![=!<>])=\s*\[?"
+    r"|\w*(?:exec|spawn|popen|system|run|call|output|command|shell|proc|capture|pipe|cmd|passthru)\w*(?:(?:::|\.)new)?\s*\(\s*\[?"
+    r"|\w*(?:exec|spawn)\w*\s*\(\s*(?:[\w.]+\s*,\s*)+\[?"
+    r"|\b(?:cmd|args|argv|command)\s*:\s*\[?"
+    r"|\b(?:system|exec|spawn|popen|script|passthru)"
+    r"|\$\s*\(?)\s*$",
+    re.I,
+)
+
+COMPARISON = re.compile(r"(?:[=!<>]=|\bin|\bnot)\s*[(\[]?\s*$")
+
+
+def shell_aliases(code):
+    names = re.findall(r"\b(?:subprocess|os|pty|child_process)\b[^\n;]*?\bas\s+(\w+)", code)
+    names += re.findall(r"\bimport\s+[\w, ]*?\w+\s+as\s+(\w+)", code) if re.search(r"from\s+(?:subprocess|os|pty)\b", code) else []
+    for braces in re.findall(r"\{([^{}]*)\}\s*=\s*(?:require\s*\(|await\s+import\s*\()\s*[\"'](?:node:)?child_process", code):
+        names += re.findall(r":\s*(\w+)", braces)
+    names += re.findall(r"(\w+)\s*=\s*require\s*\(\s*[\"'](?:node:)?child_process[\"']\s*\)\s*\.\s*\w+", code)
+    return [n for n in names if n not in ("os", "subprocess", "pty")]
+
+
+def literal_runs(code):
+    runs, run, last_end = [], [], None
+    aliases = shell_aliases(code)
+    alias_call = re.compile(r"\b(?:" + "|".join(map(re.escape, aliases)) + r")\s*\(\s*\[?\s*$") if aliases else None
+    for found in STRING_LITERAL.finditer(code):
+        if run and re.fullmatch(r"\s*,\s*\[?\s*", code[last_end:found.start()]):
+            run.append(found.group(2))
+        else:
+            if run:
+                runs.append(run)
+            before = re.sub(r"\b[A-Za-z]{1,2}$", "", code[max(0, found.start() - 40):found.start()])
+            place = COMMAND_PLACE.search(before) or (alias_call and alias_call.search(before))
+            run = [found.group(2)] if place and not COMPARISON.search(before) else []
+        last_end = found.end()
+    if run:
+        runs.append(run)
+    return runs
+
+
+BACKTICK_SHELL_FAMILIES = ("perl", "ruby", "php")
+PIPE_OPEN_FAMILIES = ("perl", "ruby")
+
+
+def delimited_bodies(code):
+    bodies = re.findall(r"`([^`]*)`", code)
+    for found in QUOTE_LIKE.finditer(code):
+        start, close = found.group(1), PAIRS.get(found.group(1), found.group(1))
+        depth, i = 1, found.end()
+        while i < len(code):
+            if code[i] == close and close != start:
+                depth -= 1
+            elif code[i] == start and close != start:
+                depth += 1
+            elif code[i] == close:
+                depth = 0
+            if depth == 0:
+                bodies.append(code[found.end():i])
+                break
+            i += 1
+    return bodies
+
+
+def shell_in_code_problem(code, ctx, family):
+    shell_backticks = family in BACKTICK_SHELL_FAMILIES or re.search(r"\$\s*`", code)
+    commands = delimited_bodies(code) if shell_backticks else []
+    if SHELL_OUT.search(code):
+        for run in literal_runs(code):
+            commands.append(run[0])
+            for start in range(min(len(run) - 1, 3)):
+                commands.append(shlex.join(run[start:]))
+    if family in PIPE_OPEN_FAMILIES:
+        literals = [m.group(2) for m in STRING_LITERAL.finditer(code)]
+        for i, literal in enumerate(literals):
+            bare = literal.strip()
+            if bare in ("-|", "|-"):
+                commands += literals[i + 1:i + 2]
+            elif len(bare) > 1 and (bare.endswith("|") or bare.startswith("|")):
+                commands.append(bare.strip("|"))
+    inner = replace(ctx, depth=ctx.depth + 1)
+    for command in commands:
+        problem = check_shell(command, inner) if command.strip() else None
+        if problem and "unclosed quotes" not in problem and "to check it" not in problem:
+            return problem
+    return None
+
+
+def check_code(code, ctx, inline=True, family=None):
     literals = [m.group(2) for m in STRING_LITERAL.finditer(code)]
+    if not ctx.hands_on:
+        problem = shell_in_code_problem(code, ctx, family)
+        if problem:
+            return problem
     if inline:
         secret = next((s for s in literals if s and reads_secret(s, ctx.cwd, samples=False)), None)
         if secret:
@@ -644,13 +945,13 @@ def check_code(code, ctx, inline=True):
     return None
 
 
-def script_problem(token, kind, ctx):
+def script_problem(token, kind, ctx, family=None):
     path = resolve(token, ctx.cwd)
     if path is None:
         return "Tripwire: can't tell which script this runs. Write the full path out, with no variables."
     if job_root(path) is not None:
         return None
-    if in_main_copy(path) and path.relative_to(MAIN).parts[0] not in NOTES:
+    if in_main_copy(path) and path != MAIN and path.relative_to(MAIN).parts[0] not in NOTES:
         return None
     try:
         with open(path, "rb") as handle:
@@ -668,7 +969,12 @@ def script_problem(token, kind, ctx):
             kind = "shell"
     if kind == "shell":
         return check_shell(text, replace(ctx, depth=ctx.depth + 1))
-    return check_code(text, ctx, inline=False)
+    if family is None:
+        words = first[2:].split()
+        names = [os.path.basename(w) for w in words if not w.startswith("-") and "=" not in w]
+        names = names[1:] if names[:1] == ["env"] else names
+        family = interpreter_family(names[0]) if names else None
+    return check_code(text, ctx, inline=False, family=family)
 
 
 def search_pattern_index(rest):
@@ -767,6 +1073,8 @@ def check_command(name, rest, ctx, stdin):
     if name == "env":
         if not ctx.hands_on and any(a.startswith("REINS_HANDS_ON=") for a in rest):
             return "Tripwire: REINS_HANDS_ON can only be set by a human."
+        if not ctx.hands_on and any(legacy_ps(a.split("=", 1)[1]) for a in rest if a.startswith("COMMAND_MODE=")):
+            return LEGACY_PS
         left = [a for a in operands(rest, ("-u", "-S", "-P")) if not ASSIGNMENT.match(a)]
         if not left:
             return "Tripwire: printing the environment can show secrets."
@@ -851,20 +1159,24 @@ def check_command(name, rest, ctx, stdin):
                 return script_problem(files[0], "shell", ctx)
             script = "\n".join(stdin) or None
         return check_shell(script, replace(ctx, depth=ctx.depth + 1)) if script else None
+    if name == "deno":
+        return deno_code(rest, stdin, ctx)
     if name in INTERPRETERS or re.fullmatch(r"python3(\.\d+)?", name):
         if name in ("perl", "ruby") and any(re.match(r"^-[lnpas0]*i", a) for a in rest):
             problem = changes(in_place_files(rest), "writing", ctx)
             if problem:
                 return problem
+        if name == "bun" and operands(rest)[:1] == ["run"]:
+            rest = rest[rest.index("run") + 1:]
         code = code_of(name, rest)
         if code is None:
             if "-m" in rest:
                 return None
             files = operands(rest, ("-W", "-X", "-I", "-r", "--require", "-M"))
-            if files and files != ["-"]:
-                return script_problem(files[0], "code", ctx)
+            if files and files[0] != "-":
+                return script_problem(files[0], "code", ctx, interpreter_family(name))
             code = "\n".join(stdin) or None
-        return check_code(code, ctx) if code else None
+        return check_code(code, ctx, family=interpreter_family(name)) if code else None
     if name in DELETERS:
         ops = operands(rest)
         if not ctx.hands_on:
@@ -892,6 +1204,10 @@ def check_command(name, rest, ctx, stdin):
                 return changes([rest[i + 1]], "writing", ctx)
         files = operands(rest, ("-i", "--input", "-F", "-r", "-z", "-B", "-D", "-V", "-Y"))
         return changes(files[:1], "writing", ctx) if files else check_change(ctx.cwd, "writing", ctx)
+    if not ctx.hands_on and name in ("cp", "rsync", "ditto", "tar", "bsdtar", "gtar", "zip", "scp", "pax", "cpio"):
+        problem = copies_secret_folder(name, rest, ctx)
+        if problem:
+            return problem
     if name in ("tar", "bsdtar", "gtar", "unzip"):
         return check_archive(name, rest, ctx)
     if name in ("cp", "ln", "install", "rsync", "ditto"):
@@ -931,19 +1247,73 @@ def check_command(name, rest, ctx, stdin):
     return None
 
 
+SECRET_HOME_FOLDERS = ("Library/Keychains", ".ssh", ".aws", ".gnupg")
+LEGACY_PS = "Tripwire: COMMAND_MODE=legacy makes ps -e print environment settings, which can expose secrets."
+
+
+def legacy_ps(value):
+    return "legacy" in value.lower()
+
+
+def secret_by_path(token, cwd):
+    if cwd is None or token.startswith("-") or any(c in token for c in "$`*?["):
+        return False
+    path = resolve(token, cwd)
+    return path is not None and path != cwd and is_secret(str(path))
+
+
+def copies_secret_folder(name, rest, ctx):
+    home = Path(os.path.realpath(Path.home()))
+    secret_folders = [home / f for f in SECRET_HOME_FOLDERS]
+    base, skip = ctx.cwd, set()
+    for i, arg in enumerate(rest):
+        if arg in ("-C", "--directory", "--cd") and i + 1 < len(rest):
+            base = resolve(rest[i + 1], ctx.cwd)
+            skip.add(i + 1)
+        elif arg.startswith(("--directory=", "--cd=")):
+            base = resolve(arg.split("=", 1)[1], ctx.cwd)
+    sources = list(enumerate(rest))
+    if name in ("cp", "rsync", "ditto", "scp"):
+        last = max((i for i, a in sources if not a.startswith("-")), default=None)
+        skip.add(last)
+    for i, arg in sources:
+        if i in skip or arg.startswith("-") or ":" in arg:
+            continue
+        path = resolve(arg, base)
+        if path is None and base is None and may_be_secret_folder(arg):
+            return f"Tripwire: can't tell which folder {arg} is, and it may hold secrets. Write the full path out."
+        if path is not None and any(inside(folder, path) for folder in secret_folders):
+            return f"Tripwire: copying {arg} would copy secrets (keychains, .ssh, .aws or .gnupg). Copy only the files you need."
+    return None
+
+
+def may_be_secret_folder(arg):
+    parts = Path(os.path.normpath(arg)).parts
+    for folder in SECRET_HOME_FOLDERS:
+        wanted = Path(folder).parts
+        for k in range(len(wanted)):
+            tail = wanted[k:]
+            n = min(len(tail), len(parts))
+            if tuple(parts[:n]) == tail[:n]:
+                return True
+    return False
+
+
 def secret_in(name, rest, writes, reads, ctx):
     if name in NAMES_ONLY or name == "find":
         candidates = reads
     else:
         skip = search_pattern_index(rest) if name in SEARCHERS else None
         candidates = [a for i, a in enumerate(rest) if i != skip] + [name] + reads
-    return next((t for t in candidates if reads_secret(t, ctx.cwd)), None)
+    return next((t for t in candidates if reads_secret(t, ctx.cwd) or secret_by_path(t, ctx.cwd)), None)
 
 
 def assign(text, variables, ctx):
     key, value = text.split("=", 1)
     if key == "REINS_HANDS_ON" and not ctx.hands_on:
         return "Tripwire: REINS_HANDS_ON can only be set by a human."
+    if key == "COMMAND_MODE" and legacy_ps(value) and not ctx.hands_on:
+        return LEGACY_PS
     if reads_secret(value, ctx.cwd, samples=False):
         return read_blocked(value)
     variables[key] = value
@@ -993,23 +1363,200 @@ def security_reads_keychain(args):
     return bool(sub) and any(full.startswith(sub) or sub.startswith(full) for full in KEYCHAIN_READERS)
 
 
-def check_shell(command, ctx):
+LOOP_MARK = object()
+LOOP_STARTS = ("for", "select", "while", "until")
+
+
+def loop_depth_change(segment, opens=LOOP_STARTS, closes=("done",)):
+    change = 0
+    for token in segment:
+        if token in opens:
+            change += 1
+        elif token in closes:
+            change -= 1
+        elif token not in RESERVED_WORDS:
+            break
+    return change
+
+
+BRACE_LIST = re.compile(r"\{([^{}]*,[^{}]*)\}")
+BRACE_RANGE = re.compile(r"\{(-?\d+|[A-Za-z])\.\.(-?\d+|[A-Za-z])\}")
+MOST_LOOP_WORDS = 500
+
+
+def brace_expanded(word):
+    found = BRACE_LIST.search(word)
+    if found:
+        options = found.group(1).split(",")
+    else:
+        found = BRACE_RANGE.search(word)
+        if not found:
+            return [word]
+        first, last = found.groups()
+        numbers = first.lstrip("-").isdigit() and last.lstrip("-").isdigit()
+        if not numbers and not (first.isalpha() and last.isalpha()):
+            return [word]
+        a, b = (int(first), int(last)) if numbers else (ord(first), ord(last))
+        if abs(b - a) > MOST_LOOP_WORDS:
+            return None
+        step = 1 if b >= a else -1
+        options = [str(n) if numbers else chr(n) for n in range(a, b + step, step)]
+    out = []
+    for option in options:
+        more = brace_expanded(word[:found.start()] + option + word[found.end():])
+        if more is None or len(out) + len(more) > MOST_LOOP_WORDS:
+            return None
+        out += more
+    return out
+
+
+def loop_words(words, variables, cwd):
+    out = []
+    for word in words:
+        expanded = expand(word, variables)
+        if any(c in expanded for c in "$`"):
+            return None
+        pieces = [expanded] + (expanded.split() if "$" in word and len(expanded.split()) > 1 else [])
+        for piece in pieces:
+            for part in brace_expanded(piece) or [None]:
+                if part is None:
+                    return None
+                if has_glob(part):
+                    pattern = os.path.expanduser(part)
+                    if cwd is None and not os.path.isabs(pattern):
+                        return None
+                    hits = list(itertools.islice(glob.iglob(pattern, root_dir=cwd), MOST_LOOP_WORDS + 1))
+                    out += sorted(hits) or [part]
+                else:
+                    out.append(part)
+                if len(out) > MOST_LOOP_WORDS:
+                    return None
+    return out
+
+
+def unrolled_at(parsed, at, variables, cwd, limit=2000):
+    head = strip_reserved_except_loops(parsed[at][0])
+    if not (head[:1] in (["for"], ["select"]) and head[2:3] == ["in"] and re.fullmatch(r"[A-Za-z_]\w*", head[1])):
+        return None
+    words = loop_words(head[3:], variables, cwd)
+    if not words:
+        return None
+    braced = at + 1 < len(parsed) and parsed[at + 1][0][:1] == ["{"]
+    marks = (("{",), ("}",)) if braced else (LOOP_STARTS, ("done",))
+    depth, end = 0 if braced else 1, None
+    for j in range(at + 1, len(parsed)):
+        depth += loop_depth_change(parsed[j][0], *marks)
+        if depth <= 0:
+            end = j
+            break
+    if end is None:
+        return None
+    body = parsed[at + 1:end]
+    if len(parsed) + len(words) * (len(body) + 1) > limit:
+        return None
+    copies = []
+    for word in words:
+        copies.append(([LOOP_MARK, f"{head[1]}={word}"], False))
+        copies.extend(body)
+    return parsed[:at] + copies + parsed[end:]
+
+
+def strip_reserved_except_loops(args):
+    while args and args[0] in RESERVED_WORDS:
+        args = args[1:]
+    return args
+
+
+def strip_reserved(args):
+    while args:
+        if args[0] == "function":
+            args = args[2:]
+        elif args[0] == "coproc":
+            args = args[2:] if args[2:3] == ["{"] else args[1:]
+        elif args[0] in RESERVED_WORDS:
+            args = args[1:]
+        else:
+            return args
+    return args
+
+
+def unwrapped(name, rest):
+    for _ in range(8):
+        if name in ("command", "builtin"):
+            flags = 0
+            while flags < len(rest) and rest[flags].startswith("-") and rest[flags] != "--":
+                if set(rest[flags][1:]) & {"v", "V"}:
+                    return name, rest
+                flags += 1
+            inner = rest[flags + 1:] if rest[flags:flags + 1] == ["--"] else rest[flags:]
+        elif name in WRAPPER_VALUE_FLAGS:
+            inner = unwrap(name, rest)
+        else:
+            return name, rest
+        if not inner:
+            return name, rest
+        name, rest = os.path.basename(inner[0]), inner[1:]
+    return name, rest
+
+
+def substitutions_problem(tokens, found, checked, ctx, variables, heredocs):
+    for token in tokens:
+        for name in SUBST_REF.findall(token):
+            if name in found and name not in checked:
+                checked.add(name)
+                problem = check_shell(found[name], replace(ctx, depth=ctx.depth + 1), variables, heredocs)
+                if problem:
+                    return problem
+    return None
+
+
+def check_shell(command, ctx, variables=None, heredocs=None):
     if ctx.depth > 3:
         return "Tripwire: this command nests too deep to check. Write it more simply."
     ctx = replace(ctx)
-    stack, variables = [], {}
+    stack, variables, checked = [], dict(variables or {}), set()
     try:
-        text, bodies = split_heredocs(command)
+        text, bodies, expanding = split_heredocs(command)
+        bodies = {**(heredocs or {}), **bodies}
+        text, found = lift_substitutions(text)
+        heredoc_found = {}
+        for key in expanding:
+            _, inner = lift_substitutions(bodies[key], quotes=False)
+            heredoc_found[key] = inner
         parsed = list(segments(text))
     except ValueError:
         return "Tripwire: can't read this command (unclosed quotes). Write it more simply."
-    for segment in parsed:
+    piped_in, at = [], 0
+    while at < len(parsed):
+        unrolled = unrolled_at(parsed, at, variables, ctx.cwd)
+        if unrolled is not None:
+            parsed = unrolled
+            continue
+        segment, piped = parsed[at]
+        at += 1
+        piped_in, fed = [], piped_in if piped else []
+        if segment[0] is LOOP_MARK:
+            checked.clear()
+            problem = assign(segment[1], variables, ctx)
+            if problem:
+                return problem
+            continue
+        problem = substitutions_problem(segment, found, checked, ctx, variables, bodies)
+        if problem:
+            return problem
+        for token in segment:
+            if token in heredoc_found:
+                inner = heredoc_found.pop(token)
+                problem = substitutions_problem(list(inner), inner, checked, ctx, variables, bodies)
+                if problem:
+                    return problem
         segment = [expand(token, variables) for token in segment]
         if not ctx.hands_on and (
-            any(HISTFILE_REF.search(tok) for tok in segment) or any(HISTFILE_REF.search(b) for b in bodies)
+            any(HISTFILE_REF.search(tok) for tok in segment) or any(HISTFILE_REF.search(b) for b in bodies.values())
         ):
             return "Tripwire: reading shell history is blocked."
         args, writes, reads, stdin = split_redirects(segment, bodies)
+        stdin = stdin or fed
         problem = first_problem(
             check_change(resolve(w, ctx.cwd), "writing_truncate", ctx)
             or check_change(resolve(w, ctx.cwd), "writing", ctx)
@@ -1017,17 +1564,24 @@ def check_shell(command, ctx):
         )
         if problem:
             return problem
+        args = strip_reserved(args)
         while args and ASSIGNMENT.match(args[0]):
             problem = assign(args.pop(0), variables, ctx)
             if problem:
                 return problem
         if not args:
+            secret = next((r for r in reads if reads_secret(r, ctx.cwd) or secret_by_path(r, ctx.cwd)), None)
+            if secret:
+                return read_blocked(secret)
             continue
         name, rest = os.path.basename(args[0]), args[1:]
-        if name in ("command", "builtin"):
-            inner = rest[1:] if rest[:1] == ["-p"] else rest
-            if inner and inner[0] in ("export", "declare", "local", "readonly", "typeset"):
-                name, rest = inner[0], inner[1:]
+        if name in ("echo", "printf") and not writes:
+            piped_in = [" ".join(rest)]
+        if name == "cat" and not writes and not operands(rest):
+            piped_in = stdin
+        inner_name, inner_rest = unwrapped(name, rest)
+        if inner_name in ("export", "declare", "local", "readonly", "typeset"):
+            name, rest = inner_name, inner_rest
         if name in ("export", "declare", "local", "readonly", "typeset"):
             if not ctx.hands_on and (
                 not any(not a.startswith(("-", "+")) for a in rest)
@@ -1059,7 +1613,10 @@ def check_shell(command, ctx):
         problem = check_command(name, rest, ctx, stdin)
         if problem:
             return problem
-    return None
+    leftover = dict(found)
+    for inner in heredoc_found.values():
+        leftover.update(inner)
+    return substitutions_problem(list(leftover), leftover, checked, ctx, variables, bodies)
 
 
 def check(actions, cwd, env=None):
