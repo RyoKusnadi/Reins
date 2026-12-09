@@ -56,6 +56,7 @@
   .leg{border-left:4px solid var(--line)}.leg.done{border-left-color:var(--ok)}.leg.now{border-left-color:#9cc3ff}.leg.waits{border-left-color:var(--warn)}.leg.parked{border-left-color:var(--accent)}.leg.paused{border-left-color:var(--warn)}.leg.wait{opacity:.65}
   .leg h3{margin:0}.leg pre{margin:10px 0 0;max-height:220px;overflow:auto}
   .no-proves .proves{display:none}
+  .side{display:grid;grid-template-columns:1fr 1fr;gap:12px}.side>div{min-width:0}
   .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px}.grid .card{margin:0}
 </style>
 </head>
@@ -77,6 +78,7 @@
     <div class="group"><small>System</small>
       <button data-tab="health">Health</button>
       <button data-tab="usage">Usage</button>
+      <button data-tab="projects" id="projectsTab" style="display:none">Projects</button>
     </div>
   </nav>
   <button id="talkToggle" class="talk-btn" type="button">Talk</button>
@@ -137,6 +139,7 @@
   <section id="tab-brief" class="view">
     <div class="card"><video id="briefVideo" controls style="display:none;width:100%;max-height:360px"></video><pre id="briefMd">Loading brief...</pre></div>
   </section>
+  <section id="tab-projects" class="view"><div id="projectsBody" class="card">Loading projects...</div></section>
   <section id="tab-usage" class="view"><div id="usageBody" class="card">Loading usage...</div></section>
 </main>
 </div>
@@ -147,6 +150,22 @@ let inFlight = false;
 let lastUsageDone = false;
 let lastVideoFile = '';
 let lastPlansSig = '';
+let words = {};
+const t = s => (typeof words[s] === 'string' && words[s]) ? words[s] : s;
+async function loadWords() {
+  try {
+    const res = await api('/api/lang');
+    words = (res && res.words) || {};
+    if (res && res.lang) document.documentElement.lang = res.lang;
+  } catch (e) { words = {}; }
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    if (n.parentElement && n.parentElement.closest('script,style')) continue;
+    const text = n.nodeValue.trim();
+    if (text && typeof words[text] === 'string') n.nodeValue = n.nodeValue.replace(text, words[text]);
+  }
+  lastPlansSig = '';
+}
 function getNonce() {
   if (typeof window.__REINS_NONCE__ === 'string' && window.__REINS_NONCE__) {
     return window.__REINS_NONCE__;
@@ -344,6 +363,16 @@ document.getElementById('tab-plans').addEventListener('click', async e => {
   refreshAll();
 });
 
+async function loadProjects() {
+  let res;
+  try { res = await api('/api/projects'); } catch (e) { return; }
+  if (!res || !res.enabled) return;
+  document.getElementById('projectsTab').style.display = '';
+  const statuses = ['ready', 'building', 'checking', 'review', 'verified', 'merge_queue', 'paused', 'parked', 'stopped', 'done'];
+  const rows = (res.projects || []).map(p => `<tr><td><strong>${esc(p.name)}</strong><div class="muted mono">${esc(p.path)}</div></td><td>${esc(p.week_tokens)}</td>${statuses.map(s => `<td>${esc((p.jobs || {})[s] || 0)}</td>`).join('')}</tr>`).join('');
+  document.getElementById('projectsBody').innerHTML = `<table><thead><tr><th>${esc(t('Project'))}</th><th>${esc(t('Tokens this week'))}</th>${statuses.map(s => `<th>${esc(t(s))}</th>`).join('')}</tr></thead><tbody>${rows || `<tr><td colspan="12" class="muted">${esc(t('No projects yet.'))}</td></tr>`}</tbody></table>`;
+}
+
 async function refreshAll(forceAll = true) {
   if (inFlight) return;
   if (!forceAll && document.hidden) return;
@@ -381,7 +410,9 @@ async function refreshAll(forceAll = true) {
       if (plansSig !== lastPlansSig) {
         lastPlansSig = plansSig;
         document.getElementById('asksBody').innerHTML = plansData.asks.map(a => `<div class="card"><strong>${esc(a.text)}</strong><div class="tags"><span class="tag ${esc(a.reading?.risk)}">Risk ${esc(titleCase(a.reading?.risk || ''))} · ${esc(a.reading?.why)}</span><span class="tag mono">${esc(a.id)}</span></div></div>`).join('') || '<div class="card muted">None.</div>';
-        const planCard = p => `<div class="card"><h3>${esc(p.title)} <span class="pill ${p.decision === 'approved' ? 'ok' : ''}">${esc(p.decision)}</span></h3><p>${esc(p.ask)}</p><p class="muted">Risk: ${esc(p.risk)} | Areas: ${esc(p.areas)}</p>${p.has_svg ? `<img src="/api/plans/${encodeURIComponent(p.id)}/svg" alt="TLA+ picture">` : ''}<div class="row" style="margin-top:10px"><button class="btn primary" data-plan-id="${esc(p.id)}" data-plan-mode="approve">Yes</button><button class="btn" data-plan-id="${esc(p.id)}" data-plan-mode="request-change">Change</button></div></div>`;
+        const planText = (title, ask, risk, areas) => `<h3>${esc(title)}</h3><p>${esc(ask)}</p><p class="muted">${esc(t('Risk'))}: ${esc(risk)} | ${esc(t('Areas'))}: ${esc(areas)}</p>`;
+        const planBody = p => p.translation ? `<div class="side"><div lang="en">${planText(p.title, p.ask, p.risk, p.areas)}</div><div lang="${esc(p.translation.lang)}">${planText(p.translation.title || p.title, p.translation.ask, p.translation.risk, p.translation.areas)}</div></div>` : `<p>${esc(p.ask)}</p><p class="muted">${esc(t('Risk'))}: ${esc(p.risk)} | ${esc(t('Areas'))}: ${esc(p.areas)}</p>`;
+        const planCard = p => `<div class="card"><h3>${p.translation ? '' : esc(p.title)} <span class="pill ${p.decision === 'approved' ? 'ok' : ''}">${esc(t(p.decision))}</span></h3>${planBody(p)}${p.has_svg ? `<img src="/api/plans/${encodeURIComponent(p.id)}/svg" alt="TLA+ picture">` : ''}<div class="row" style="margin-top:10px"><button class="btn primary" data-plan-id="${esc(p.id)}" data-plan-mode="approve">${esc(t('Yes'))}</button><button class="btn" data-plan-id="${esc(p.id)}" data-plan-mode="request-change">${esc(t('Change'))}</button></div></div>`;
         const plans = plansData.plans || [];
         document.getElementById('plansWaiting').innerHTML = plans.filter(p => p.decision === 'pending').map(planCard).join('') || '<div class="card muted">None.</div>';
         document.getElementById('plansBody').innerHTML = plans.map(planCard).join('') || '<div class="card muted">No plans yet.</div>';
@@ -410,7 +441,8 @@ async function refreshAll(forceAll = true) {
     inFlight = false;
   }
 }
-refreshAll(true);
+loadWords().then(() => { loadProjects(); refreshAll(true); });
+setInterval(() => { if (activeTab === 'projects') loadProjects(); }, 15000);
 setInterval(() => refreshAll(false), 5000);
 </script>
 </body>

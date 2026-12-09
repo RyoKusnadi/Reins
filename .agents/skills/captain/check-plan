@@ -98,6 +98,38 @@ def problems(text, folder=None):
     yield from flagged_steps(found.get("Steps", ""), folder)
 
 
+TRANSLATION = re.compile(r"^plan\.([a-z]{2,3}(?:-[A-Za-z0-9]{2,4})?)\.md$")
+
+
+def spans(text):
+    return re.findall(r"`([^`\n]+)`", text)
+
+
+def sections_by_position(text):
+    return [line for line in text.splitlines() if line.startswith("## ")]
+
+
+def table_rows(text):
+    return [line for line in text.splitlines() if line.startswith("|") and not set(line) <= set("|-: ")]
+
+
+def translation_problems(english, translated, name):
+    if len(sections_by_position(translated)) != len(sections_by_position(english)):
+        yield f"{name}: it has {len(sections_by_position(translated))} sections; plan.md has {len(sections_by_position(english))}"
+    if len(table_rows(translated)) != len(table_rows(english)):
+        yield f"{name}: its tables have {len(table_rows(translated))} rows; plan.md has {len(table_rows(english))}"
+    for span in dict.fromkeys(spans(english)):
+        if f"`{span}`" not in translated:
+            yield f"{name}: missing the span `{span}` from plan.md"
+
+
+def translations(plan_path):
+    plan = Path(plan_path)
+    if plan.name != "plan.md":
+        return []
+    return sorted(p for p in plan.parent.glob("plan.*.md") if TRANSLATION.match(p.name) and p.name != "plan.md")
+
+
 def main():
     if len(sys.argv) != 2:
         print("usage: check-plan plans/<job>/plan.md")
@@ -108,7 +140,22 @@ def main():
     except OSError as error:
         print(f"can't read the plan: {error}")
         sys.exit(2)
-    found = list(problems(text, research_folder(sys.argv[1])))
+    given = Path(sys.argv[1])
+    if TRANSLATION.match(given.name):
+        english_path = given.parent / "plan.md"
+        try:
+            english = english_path.read_text(encoding="utf-8")
+        except OSError:
+            print(f"{given.name}: no plan.md next to it")
+            sys.exit(1)
+        found = list(translation_problems(english, text, given.name))
+    else:
+        found = list(problems(text, research_folder(sys.argv[1])))
+        for other in translations(given):
+            if other.is_symlink():
+                found.append(f"{other.name}: a link, not a translation")
+                continue
+            found.extend(translation_problems(text, other.read_text(encoding="utf-8", errors="replace"), other.name))
     for line in found:
         print(line)
     if found:

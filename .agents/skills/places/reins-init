@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(os.path.realpath(__file__)).parent))
+from places_common import (
+    HERE, NOTE_DIRS, SANDBOX, TRIPWIRE_FILES, WORKSHOP, atomic_write, detect, exists_or_link, git_head, inside, read_json, sha256_bytes,
+)
+
+MANIFEST = ".reins/manifest.json"
+GITIGNORE = ".reins/\nchecks/last.log\n.env\n.env.*\n"
+COMMAND_CHECK = """#!/usr/bin/env bash
+# Runs the project's {kind} command, found by reins init.
+cd "$(dirname "$0")/.." || exit 1
+out=$(mktemp) || exit 1
+trap 'rm -f "$out"' EXIT
+{command} > "$out" 2>&1
+status=$?
+tail -n 20 "$out"
+[ $status -eq 0 ] || {{ echo "{kind} failed: {command}"; exit 1; }}
+"""
+
+
+def check_name(kind: str) -> str:
+    return f"checks/{'tests' if kind == 'test' else kind}.sh"
+
+
+def run_once(project: Path, command: str) -> tuple[bool, str]:
+    env = os.environ.copy()
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env.setdefault("REINS_CHECK_SECONDS", "300")
+    try:
+        res = subprocess.run([str(SANDBOX), "--check", str(project), "/bin/sh", "-c", command], env=env, capture_output=True, text=True, timeout=360)
+    except subprocess.TimeoutExpired:
+        return False, "took longer than 6 minutes"
+    lines = [line for line in (res.stdout + "\n" + res.stderr).splitlines() if line.strip()]
+    return res.returncode == 0, (lines[-1] if lines else f"exit {res.returncode}")
+
+
+def agents_text(project: Path, found: dict) -> bytes:
+    text = (HERE / "template" / "AGENTS.md").read_text(encoding="utf-8")
+    fills = {
+        "project": project.name,
+        "languages": ", ".join(found["languages"]) or "not found",
+        "test": f"`{found['test']}`" if found["test"] else "none found yet",
+        "lint": f"`{found['lint']}`" if found["lint"] else "none found yet",
+    }
+    for key, value in fills.items():
+        text = text.replace("{{" + key + "}}", value)
+    return text.encode("utf-8")
+
+
+def plan_changes(project: Path, found: dict) -> tuple[dict[str, bytes], list[str], list[str]]:
+    writes: dict[str, bytes] = {}
+    kept: list[str] = []
+    needs_yes: list[str] = []
+
+    def offer(rel: str, data: bytes) -> None:
+        if exists_or_link(inside(project, rel)):
+            kept.append(rel)
+        else:
+            writes[rel] = data
+
+    offer("AGENTS.md", agents_text(project, found))
+    claude = project / "CLAUDE.md"
+    if claude.is_file() and not claude.is_symlink() and "AGENTS.md" not in claude.read_text(encoding="utf-8", errors="replace"):
+        needs_yes.append("CLAUDE.md exists: add a line `@AGENTS.md` so Claude Code reads the rulebook")
+    offer("CLAUDE.md", b"@AGENTS.md\n")
+    offer("checks/run", (WORKSHOP / "checks" / "run").read_bytes())
+    for kind in ("test", "lint"):
+        if found[kind]:
+            offer(check_name(kind), COMMAND_CHECK.format(kind=kind, command=found[kind]).encode("utf-8"))
+    for folder in NOTE_DIRS:
+        if not exists_or_link(project / folder):
+            writes[f"{folder}/.gitkeep"] = b""
+        else:
+            kept.append(f"{folder}/")
+    gitignore = project / ".gitignore"
+    if exists_or_link(gitignore):
+        kept.append(".gitignore")
+        if ".reins" not in gitignore.read_text(encoding="utf-8", errors="replace"):
+            needs_yes.append(".gitignore exists: add `.reins/` and `checks/last.log` to it")
+    else:
+        writes[".gitignore"] = GITIGNORE.encode("utf-8")
+    for rel in TRIPWIRE_FILES:
+        if not exists_or_link(project / rel.rstrip("/")):
+            needs_yes.append(f"tripwire or hook `{rel}`: copy it from the workshop by hand")
+    return writes, kept, needs_yes
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Set up Reins in a project. Shows its changes first; --apply writes only missing files.")
+    parser.add_argument("--project", required=True)
+    parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+
+    project = Path(args.project).resolve()
+    if not project.is_dir():
+        print(f"reins-init: no such folder: {args.project}", file=sys.stderr)
+        return 2
+    if project == WORKSHOP or WORKSHOP in project.parents:
+        print("reins-init: that folder is the workshop itself", file=sys.stderr)
+        return 2
+
+    found = detect(project)
+    try:
+        writes, kept, needs_yes = plan_changes(project, found)
+    except ValueError as err:
+        print(f"reins-init: refused, a link points outside the project: {err}", file=sys.stderr)
+        return 1
+    commands: dict[str, str] = {}
+    left_out: dict[str, str] = {}
+    for kind in ("test", "lint"):
+        rel = check_name(kind)
+        if rel not in writes:
+            continue
+        if not args.apply:
+            continue
+        ok, last = run_once(project, found[kind])
+        if ok:
+            commands[kind] = found[kind]
+        else:
+            del writes[rel]
+            left_out[kind] = f"{found[kind]}: {last}"
+
+    if args.apply and writes:
+        manifest_path = inside(project, MANIFEST)
+        manifest = read_json(manifest_path, {})
+        manifest = manifest if isinstance(manifest, dict) else {}
+        files = manifest.get("files") if isinstance(manifest.get("files"), dict) else {}
+        for rel, data in writes.items():
+            mode = 0o755 if rel.startswith("checks/") else 0o644
+            atomic_write(inside(project, rel), data, mode)
+            files[rel] = sha256_bytes(data)
+        manifest.update({
+            "template": "reins",
+            "template_commit": git_head(WORKSHOP),
+            "files": dict(sorted(files.items())),
+            "commands": {**(manifest.get("commands") or {}), **commands},
+            "languages": found["languages"],
+        })
+        atomic_write(inside(project, MANIFEST), (json.dumps(manifest, indent=2) + "\n").encode("utf-8"))
+
+    report = {
+        "project": str(project),
+        "applied": args.apply,
+        "languages": found["languages"],
+        "test": found["test"],
+        "lint": found["lint"],
+        "rulebooks": found["rulebooks"],
+        "write": sorted(writes),
+        "kept": sorted(kept),
+        "left_out": left_out,
+        "needs_your_yes": needs_yes,
+    }
+    if args.json:
+        print(json.dumps(report, indent=2))
+        return 0
+    print(f"reins-init: {project.name} ({', '.join(found['languages']) or 'language not found'})")
+    print(f"  rulebooks already there: {', '.join(found['rulebooks']) or 'none'}")
+    for kind in ("test", "lint"):
+        print(f"  {kind}: {found[kind] or 'none found'}")
+    verb = "wrote" if args.apply else "would write"
+    for rel in sorted(writes):
+        print(f"  {verb} {rel}")
+    for kind, why in left_out.items():
+        print(f"  left out the {kind} command, it failed once in the sandbox: {why}")
+    for item in needs_yes:
+        print(f"  needs your yes: {item}")
+    if not writes:
+        print("  nothing to write")
+    elif not args.apply:
+        print("  run again with --apply to write these; the commands run once in the sandbox first")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

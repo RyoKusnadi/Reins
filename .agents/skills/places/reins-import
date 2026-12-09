@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+import argparse
+import hmac
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(os.path.realpath(__file__)).parent))
+from places_common import HERE, sha256_file
+
+SECRET_SCAN = HERE.parent / "secrets" / "secret-scan"
+REDO_STATUSES = {"claimed", "building", "checking", "review"}
+MOVED_NOTE = "moved to a new computer; the job copy is made fresh"
+BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,100}$")
+JOB_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+ALLOWED_FILE_DIRS = ("plans/", "research/", "reviews/", "memory/", ".reins/board/", ".reins/state/", ".reins/locks/")
+PRINTABLE_RE = re.compile(r"[^\x20-\x7e]")
+MAX_MEMBERS = 20000
+MAX_BYTES = 2 << 30
+
+
+class Refused(Exception):
+    pass
+
+
+def git(repo: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=600)
+
+
+def unpack(archive: Path, dest: Path) -> None:
+    total = 0
+    with tarfile.open(archive, mode="r:gz") as tar:
+        members = tar.getmembers()
+        if len(members) > MAX_MEMBERS:
+            raise Refused("the archive has too many files")
+        for member in members:
+            if not member.isfile():
+                raise Refused(f"the archive holds something that isn't a plain file: {member.name}")
+            total += member.size
+        if total > MAX_BYTES:
+            raise Refused("the archive is too big")
+        tar.extractall(dest, filter="data")
+
+
+def check_sums(stage: Path) -> None:
+    sums = stage / "SHA256SUMS"
+    if not sums.is_file():
+        raise Refused("SHA256SUMS is missing")
+    listed = {}
+    for line in sums.read_text(encoding="utf-8").splitlines():
+        digest, _, rel = line.partition("  ")
+        if not re.fullmatch(r"[0-9a-f]{64}", digest) or not rel:
+            raise Refused(f"a bad line in SHA256SUMS: {line[:80]}")
+        listed[rel] = digest
+    present = {p.relative_to(stage).as_posix() for p in stage.rglob("*") if p.is_file()} - {"SHA256SUMS"}
+    for rel in present:
+        top_level = rel in ("reins.json", "history.bundle") or re.fullmatch(r"timers/com\.reins\.[A-Za-z0-9._-]+\.plist", rel)
+        notes = rel.startswith("files/") and rel.removeprefix("files/").startswith(ALLOWED_FILE_DIRS)
+        if not (top_level or notes):
+            raise Refused(f"the archive holds a file it shouldn't: {rel}")
+    if present != set(listed):
+        extra = sorted(present ^ set(listed))[:3]
+        raise Refused(f"the files don't match SHA256SUMS: {', '.join(extra)}")
+    for rel, digest in listed.items():
+        if not hmac.compare_digest(sha256_file(stage / rel), digest):
+            raise Refused(f"a checksum doesn't match: {rel}")
+
+
+def scan(target: Path, *flags: str) -> None:
+    res = subprocess.run([str(SECRET_SCAN), "--repo", str(target), *flags], capture_output=True, text=True, timeout=900)
+    if res.returncode != 0:
+        lines = [line for line in (res.stdout + "\n" + res.stderr).splitlines() if line.strip()]
+        raise Refused(f"the scan found a secret or the canary: {'; '.join(lines[-3:])}")
+
+
+def restore_history(bundle: Path, target: Path, head_branch: str) -> None:
+    init = subprocess.run(["git", "init", "-q", "-b", head_branch, str(target)], capture_output=True, text=True)
+    if init.returncode != 0:
+        raise Refused(f"git init failed: {init.stderr.strip()[-200:]}")
+    fetch = git(target, "fetch", "-q", "--update-head-ok", str(bundle), "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*")
+    if fetch.returncode != 0:
+        raise Refused(f"git fetch from the bundle failed: {fetch.stderr.strip()[-200:]}")
+    reset = git(target, "reset", "-q", "--hard", head_branch)
+    if reset.returncode != 0:
+        raise Refused(f"checking out {head_branch} failed: {reset.stderr.strip()[-200:]}")
+
+
+def same_path_text(path: Path, old: str, new: str) -> None:
+    text = path.read_text(encoding="utf-8", errors="replace")
+    swapped = text.replace(json.dumps(old)[1:-1], json.dumps(new)[1:-1])
+    if swapped != text:
+        path.write_text(swapped, encoding="utf-8")
+
+
+def reset_board(target: Path) -> list[str]:
+    board_file = target / ".reins" / "board" / "board.json"
+    if not board_file.is_file():
+        return []
+    board = json.loads(board_file.read_text(encoding="utf-8"))
+    moved = []
+    for job in board.get("jobs", []) if isinstance(board, dict) else []:
+        if isinstance(job, dict) and job.get("status") in REDO_STATUSES:
+            job["status"] = "ready"
+            job["owner"] = None
+            job["note"] = MOVED_NOTE
+            moved.append(str(job.get("id")))
+    board_file.write_text(json.dumps(board, indent=2) + "\n", encoding="utf-8")
+    return moved
+
+
+def make_job_copies(target: Path) -> list[str]:
+    made = []
+    refs = git(target, "for-each-ref", "--format=%(refname:short)", "refs/heads/job/")
+    done = set()
+    board_file = target / ".reins" / "board" / "board.json"
+    if board_file.is_file():
+        board = json.loads(board_file.read_text(encoding="utf-8"))
+        done = {j.get("id") for j in board.get("jobs", []) if isinstance(j, dict) and j.get("status") == "done"}
+    for branch in refs.stdout.split():
+        job = branch.removeprefix("job/")
+        if not JOB_RE.fullmatch(job) or job in done or not (target / ".reins" / "locks" / f"{job}.json").is_file():
+            continue
+        res = git(target, "worktree", "add", "-q", str(target / ".reins" / "jobs" / job), branch)
+        if res.returncode == 0:
+            made.append(job)
+    return made
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Check a Reins archive and, with --apply, make a new main copy from it in an empty folder.")
+    parser.add_argument("--archive", required=True)
+    parser.add_argument("--into", required=True)
+    parser.add_argument("--apply", action="store_true")
+    args = parser.parse_args()
+
+    archive = Path(args.archive).resolve()
+    target = Path(args.into).absolute()
+    if target.is_symlink() or target.exists() and (not target.is_dir() or any(target.iterdir())):
+        print(f"reins-import: {target} must be a new or empty folder", file=sys.stderr)
+        return 2
+    try:
+        with tempfile.TemporaryDirectory(prefix="reins-import-") as tmp:
+            stage = Path(tmp) / "stage"
+            stage.mkdir()
+            unpack(archive, stage)
+            check_sums(stage)
+            info = json.loads((stage / "reins.json").read_text(encoding="utf-8"))
+            if not isinstance(info, dict):
+                raise Refused("reins.json is not an object")
+            head_branch = info.get("head_branch")
+            if not isinstance(head_branch, str) or not BRANCH_RE.fullmatch(head_branch) or ".." in head_branch:
+                raise Refused("reins.json names a bad branch")
+            scan(stage)
+            history = Path(tmp) / "history"
+            restore_history(stage / "history.bundle", history, head_branch)
+            scan(history, "--history")
+            timers = [t for t in info.get("timers", []) if isinstance(t, str) and re.fullmatch(r"com\.reins\.[A-Za-z0-9._-]+\.plist", t)]
+            print(f"reins-import: {archive.name} checks out: sums, history and secret scans pass")
+            if not args.apply:
+                print(f"  would make a new main copy in {target} on branch {head_branch}")
+                print("  run again with --apply to make it")
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if target.is_dir():
+                    target.rmdir()
+                shutil.move(str(history), str(target))
+                files = stage / "files"
+                if files.is_dir():
+                    shutil.copytree(files, target, dirs_exist_ok=True, symlinks=False)
+                old = info.get("source_repo") if isinstance(info.get("source_repo"), str) else ""
+                new = str(target.resolve())
+                for folder in (".reins/board", ".reins/state", ".reins/locks"):
+                    for path in sorted((target / folder).glob("*.json")) if (target / folder).is_dir() else []:
+                        if old:
+                            same_path_text(path, old, new)
+                moved = reset_board(target)
+                made = make_job_copies(target)
+                for name in timers:
+                    dest = target / ".reins" / "import" / "timers" / name
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(stage / "timers" / name, dest)
+                    if old:
+                        same_path_text(dest, old, new)
+                print(f"  made {target} on branch {head_branch}")
+                if moved:
+                    print(f"  back to ready, their job copies are new: {', '.join(moved)}")
+                if made:
+                    print(f"  fresh job copies: {', '.join(made)}")
+            for name in timers:
+                print(f"  needs your yes: install timer {name} from .reins/import/timers/ (not installed)")
+            print("  needs your yes: switch on the tripwires for your AI tools (see tripwires/)")
+            for item in list(info.get("keys_to_reenter") or []) + list(info.get("logins") or []):
+                if isinstance(item, str):
+                    print(f"  enter again by hand: {PRINTABLE_RE.sub('', item)[:160]}")
+    except Refused as err:
+        print(f"reins-import: refused: {err}", file=sys.stderr)
+        return 1
+    except (tarfile.TarError, OSError, ValueError) as err:
+        print(f"reins-import: refused, the archive can't be read: {err}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

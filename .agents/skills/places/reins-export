@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(os.path.realpath(__file__)).parent))
+from places_common import HERE, NOTE_DIRS, sha256_file
+
+SECRET_SCAN = HERE.parent / "secrets" / "secret-scan"
+STATE_DIRS = [".reins/board", ".reins/state", ".reins/locks"]
+LOGINS = ["claude (run `claude` and log in)", "agy (run `agy` and log in)", "git push access to your remote"]
+TIMER_PREFIX = "com.reins."
+
+
+def git(repo: Path, *args: str, **kw) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=600, **kw)
+
+
+def copy_tree(src: Path, dst: Path, skipped: list[str], base: Path) -> None:
+    if src.is_symlink() or not src.is_dir():
+        return
+    for path in sorted(src.rglob("*")):
+        rel = path.relative_to(base).as_posix()
+        if path.is_symlink():
+            skipped.append(f"{rel} (a link)")
+            continue
+        if path.is_file():
+            target = dst / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, target)
+
+
+def keys_to_reenter(repo: Path) -> list[str]:
+    keys = ["a new canary: run `.agents/skills/secrets/init-canary`"]
+    if (repo / ".reins" / "phone.json").is_file():
+        keys += ["keychain service `reins`, account `phone-chat-token`", "keychain service `reins`, account `phone-alert-token`, if you use one"]
+    return keys
+
+
+def scan(target: Path, repo: Path, *flags: str) -> tuple[bool, str]:
+    env = os.environ.copy()
+    env["REINS_MAIN"] = str(repo)
+    res = subprocess.run([str(SECRET_SCAN), "--repo", str(target), *flags], env=env, capture_output=True, text=True, timeout=900)
+    lines = [line for line in (res.stdout + "\n" + res.stderr).splitlines() if line.strip()]
+    return res.returncode == 0, "; ".join(lines[-3:])
+
+
+def write_sums(stage: Path) -> None:
+    lines = []
+    for path in sorted(stage.rglob("*")):
+        if path.is_file():
+            lines.append(f"{sha256_file(path)}  {path.relative_to(stage).as_posix()}")
+    (stage / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Pack the project history, notes, board and timers into one archive, with no secrets.")
+    parser.add_argument("--repo", required=True)
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--timers-dir", default=str(Path.home() / "Library" / "LaunchAgents"))
+    args = parser.parse_args()
+
+    repo = Path(args.repo).resolve()
+    out = Path(args.out).absolute()
+    if not (repo / ".git").exists():
+        print(f"reins-export: not a git repo: {repo}", file=sys.stderr)
+        return 2
+    if out.exists() or out.is_symlink():
+        print(f"reins-export: {out} already exists; pick a new name", file=sys.stderr)
+        return 2
+    if out.resolve() == repo or repo in out.resolve().parents:
+        print("reins-export: write the archive outside the project", file=sys.stderr)
+        return 2
+
+    head_branch = git(repo, "symbolic-ref", "--short", "HEAD").stdout.strip()
+    if not head_branch:
+        print("reins-export: the project has no branch checked out", file=sys.stderr)
+        return 2
+    ok, why = scan(repo, repo, "--history")
+    if not ok:
+        print(f"reins-export: stopped, the history scan found a secret: {why}", file=sys.stderr)
+        return 1
+
+    with tempfile.TemporaryDirectory(prefix="reins-export-") as tmp:
+        stage = Path(tmp) / "reins-export"
+        stage.mkdir()
+        bundle = git(repo, "bundle", "create", str(stage / "history.bundle"), "--all")
+        if bundle.returncode != 0:
+            print(f"reins-export: git bundle failed: {bundle.stderr.strip()[-200:]}", file=sys.stderr)
+            return 1
+        skipped: list[str] = []
+        for folder in NOTE_DIRS + STATE_DIRS:
+            copy_tree(repo / folder, stage / "files", skipped, repo)
+        timers = []
+        timers_dir = Path(args.timers_dir)
+        if timers_dir.is_dir():
+            for plist in sorted(timers_dir.glob(f"{TIMER_PREFIX}*.plist")):
+                if plist.is_file() and not plist.is_symlink() and str(repo) in plist.read_text(encoding="utf-8", errors="replace"):
+                    (stage / "timers").mkdir(exist_ok=True)
+                    shutil.copyfile(plist, stage / "timers" / plist.name)
+                    timers.append(plist.name)
+        info = {
+            "format": 1,
+            "exported_at": int(time.time()),
+            "source_repo": str(repo),
+            "head_branch": head_branch,
+            "head": git(repo, "rev-parse", "HEAD").stdout.strip(),
+            "timers": timers,
+            "keys_to_reenter": keys_to_reenter(repo),
+            "logins": LOGINS,
+            "skipped": skipped,
+        }
+        (stage / "reins.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
+        ok, why = scan(stage, repo)
+        if not ok:
+            print(f"reins-export: stopped, the scan found a secret or the canary: {why}", file=sys.stderr)
+            return 1
+        write_sums(stage)
+        fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as fh, tarfile.open(fileobj=fh, mode="w:gz") as tar:
+            for path in sorted(stage.rglob("*")):
+                if path.is_file():
+                    tar.add(path, arcname=path.relative_to(stage).as_posix(), recursive=False)
+    print(f"reins-export: wrote {out}")
+    print("  no keys, passwords or AI logins are inside. On the new computer, after `reins-import`:")
+    for item in info["keys_to_reenter"] + info["logins"]:
+        print(f"  - {item}")
+    for item in skipped:
+        print(f"  left out {item}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

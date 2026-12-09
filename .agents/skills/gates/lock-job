@@ -105,6 +105,8 @@ def resolve_plan(arg: str, main_dir: Path, job_override: str | None) -> tuple[Pa
         plan = Path(os.path.realpath(main_dir / "plans" / arg / "plan.md"))
     if not plan.is_file():
         raise FileNotFoundError(f"plan not found: {arg}")
+    if plan.name != "plan.md":
+        raise ValueError(f"only plan.md is locked; {plan.name} is a translation for reading")
     job = job_override or plan.parent.name
     if not JOB_NAME_RE.match(job):
         raise ValueError(f"invalid job name: {job}")

@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+import argparse
+import os
+import re
+import subprocess
+import sys
+from collections import Counter
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(os.path.realpath(__file__)).parent))
+from places_common import atomic_write, detect, git_head, inside, read_json
+
+MAX_LINES = 60
+SKIP_DIRS = {".git", "node_modules", "target", ".reins", "__pycache__", "dist", "build", ".venv", "venv", ".next"}
+COMMAND_FILES = ["Cargo.toml", "package.json", "pyproject.toml", "setup.py", "requirements.txt", "go.mod", "Makefile", "Gemfile"]
+ENTRY_PATTERNS = [
+    re.compile(p) for p in (
+        r"^(src/)?main\.(rs|go|py|ts|js|swift|c|cpp)$",
+        r"^src/bin/[^/]+\.rs$",
+        r"^cmd/[^/]+/main\.go$",
+        r"(^|/)__main__\.py$",
+        r"^(manage|app|server|cli)\.(py|js|ts)$",
+        r"^(src/)?index\.(js|ts|jsx|tsx)$",
+        r"^src/(app|server|cli)\.(py|js|ts)$",
+    )
+]
+HOW_IT_FITS = "## How it fits"
+FITS_PLACEHOLDER = "The Researcher writes 3 to 10 lines here: how the parts connect, and where to start reading."
+SLUG_RE = re.compile(r"[^a-z0-9]+")
+
+
+def tracked_files(project: Path) -> list[str]:
+    if (project / ".git").exists():
+        res = subprocess.run(["git", "-C", str(project), "ls-files", "-z"], capture_output=True, timeout=60)
+        if res.returncode == 0:
+            return sorted(p for p in res.stdout.decode("utf-8", "replace").split("\0") if p)
+    found = []
+    for base, dirs, files in os.walk(project, followlinks=False):
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+        for name in files:
+            found.append((Path(base) / name).relative_to(project).as_posix())
+    return sorted(found)
+
+
+def package_entries(project: Path) -> list[str]:
+    package = read_json(project / "package.json", None)
+    if not isinstance(package, dict):
+        return []
+    entries = []
+    if isinstance(package.get("main"), str):
+        entries.append(package["main"])
+    bins = package.get("bin")
+    if isinstance(bins, str):
+        entries.append(bins)
+    elif isinstance(bins, dict):
+        entries.extend(v for v in bins.values() if isinstance(v, str))
+    return [e.removeprefix("./") for e in entries]
+
+
+def make_targets(project: Path) -> list[str]:
+    makefile = project / "Makefile"
+    if not makefile.is_file():
+        return []
+    return sorted(set(re.findall(r"^([A-Za-z][A-Za-z0-9_-]*)\s*:(?!=)", makefile.read_text(encoding="utf-8", errors="replace"), re.M)))
+
+
+def npm_scripts(project: Path) -> list[str]:
+    package = read_json(project / "package.json", None)
+    scripts = package.get("scripts") if isinstance(package, dict) else None
+    return sorted(k for k in scripts if re.fullmatch(r"[A-Za-z0-9:_-]{1,40}", k)) if isinstance(scripts, dict) else []
+
+
+def safe(text: str) -> str:
+    return re.sub(r"[`\r\n]", "", text)[:120]
+
+
+def existing_fits(path: Path) -> list[str]:
+    if path.is_symlink() or not path.is_file():
+        return []
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    if HOW_IT_FITS not in lines:
+        return []
+    start = lines.index(HOW_IT_FITS) + 1
+    body = []
+    for line in lines[start:]:
+        if line.startswith("## "):
+            break
+        body.append(line)
+    while body and not body[-1].strip():
+        body.pop()
+    while body and not body[0].strip():
+        body.pop(0)
+    return body if body and body != [FITS_PLACEHOLDER] else []
+
+
+def render(project: Path, files: list[str], fits: list[str]) -> list[str]:
+    commit = git_head(project)
+    found = detect(project)
+    entries = [f for f in files if any(p.search(f) for p in ENTRY_PATTERNS)]
+    entries += [e for e in package_entries(project) if e in files and e not in entries]
+    watched = sorted(set(entries[:12] + [f for f in COMMAND_FILES if f in files]))
+    folders = Counter(f.split("/", 1)[0] + "/" if "/" in f else "(top)" for f in files)
+    kinds = Counter(Path(f).suffix or "(none)" for f in files)
+    out = [
+        f"# Map: {safe(project.name)}",
+        "",
+        f"Written at commit `{commit or 'none, not a git repo'}` by `codebase-map`. A research note, not a rule: only a human moves lines into AGENTS.md.",
+        "",
+        "## Commands",
+        "",
+        f"- Tests: `{found['test']}`" if found["test"] else "- Tests: none found",
+        f"- Lint: `{found['lint']}`" if found["lint"] else "- Lint: none found",
+    ]
+    if make_targets(project):
+        out.append("- Make targets: " + ", ".join(f"`{t}`" for t in make_targets(project)[:10]))
+    if npm_scripts(project):
+        out.append("- npm scripts: " + ", ".join(f"`{s}`" for s in npm_scripts(project)[:10]))
+    out += ["", "## Entry points", ""]
+    out += [f"- `{safe(e)}`" for e in entries[:8]] or ["- none found"]
+    out += ["", f"## Folders ({len(files)} files, {', '.join(found['languages']) or 'language not found'})", ""]
+    out += [f"- `{safe(name)}`: {count}" for name, count in folders.most_common(10)]
+    out += ["", "## Kinds of file", ""]
+    out.append("- " + ", ".join(f"{safe(k)} {c}" for k, c in kinds.most_common(8)))
+    out += ["", "## Watched files", "", "The Gardener flags this map when one of these changes after the commit above.", ""]
+    out += [f"- `{safe(w)}`" for w in watched] or ["- none"]
+    out += ["", HOW_IT_FITS, ""]
+    room = MAX_LINES - len(out)
+    out += (fits or [FITS_PLACEHOLDER])[:max(1, room)]
+    return out[:MAX_LINES]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Write a draft codebase map, 60 lines or fewer, with the commit it was written at.")
+    parser.add_argument("--project", required=True)
+    parser.add_argument("--out", help="Map file (default: <project>/research/<name>-map.md)")
+    parser.add_argument("--print", action="store_true")
+    args = parser.parse_args()
+
+    project = Path(args.project).resolve()
+    if not project.is_dir():
+        print(f"codebase-map: no such folder: {args.project}", file=sys.stderr)
+        return 2
+    slug = SLUG_RE.sub("-", project.name.lower()).strip("-") or "project"
+    try:
+        out_path = Path(args.out).resolve() if args.out else inside(project, f"research/{slug}-map.md")
+    except ValueError as err:
+        print(f"codebase-map: refused: {err}", file=sys.stderr)
+        return 1
+    if out_path.is_symlink():
+        print("codebase-map: refused, the map is a link", file=sys.stderr)
+        return 1
+    lines = render(project, tracked_files(project), existing_fits(out_path))
+    text = "\n".join(lines) + "\n"
+    if args.print:
+        sys.stdout.write(text)
+        return 0
+    atomic_write(out_path, text.encode("utf-8"))
+    print(f"codebase-map: wrote {out_path} ({len(lines)} lines)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

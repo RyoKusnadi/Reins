@@ -103,10 +103,11 @@ def record_park_or_stop(main_dir: Path, job: str, status: str, reason: str, tag:
         )
 
 
-def new_state(job: str, caps: dict) -> dict:
+def new_state(job: str, caps: dict, project: str) -> dict:
     now = time.time()
     return {
         "job": job,
+        "project": project,
         "status": "active",
         "rounds": 0,
         "restarts": 0,
@@ -181,7 +182,7 @@ def _run_action(args, main_dir: Path, sp: Path, hands_on: bool) -> None:
             caps["max_seconds"] = args.max_seconds
         if args.max_tokens is not None:
             caps["max_tokens"] = args.max_tokens
-        data = new_state(args.job, caps)
+        data = new_state(args.job, caps, os.path.realpath(main_dir))
         save_state(sp, data)
         print(json.dumps(data))
     elif args.action == "reset":
@@ -195,7 +196,7 @@ def _run_action(args, main_dir: Path, sp: Path, hands_on: bool) -> None:
             caps["max_seconds"] = args.max_seconds
         if args.max_tokens is not None:
             caps["max_tokens"] = args.max_tokens
-        data = new_state(args.job, caps)
+        data = new_state(args.job, caps, os.path.realpath(main_dir))
         save_state(sp, data)
         print(json.dumps(data))
     elif args.action == "round":

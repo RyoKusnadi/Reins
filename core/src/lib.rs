@@ -4,6 +4,8 @@ pub mod board;
 pub mod health;
 pub mod job_page;
 pub mod json;
+pub mod lang;
 pub mod merge_queue;
+pub mod projects;
 pub mod runner;
 pub mod workshop;

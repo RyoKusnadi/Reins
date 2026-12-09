@@ -818,6 +818,10 @@ def main() -> None:
                 sys.exit(1)
         else:
             cur_state = json.loads(state_file.read_text(encoding="utf-8"))
+            owner_project = cur_state.get("project")
+            if owner_project is not None and owner_project != os.path.realpath(main_dir):
+                print(f"run-job: job '{job}' belongs to the project at {owner_project}, not this one; refusing", file=sys.stderr)
+                sys.exit(1)
             if cur_state.get("status") != "active":
                 print(f"run-job: job '{job}' status is '{cur_state.get('status')}', not active", file=sys.stderr)
                 sys.exit(1)

@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 from datetime import date, datetime
 from pathlib import Path
@@ -14,6 +15,33 @@ LESSON_DATE_RE = re.compile(r"^\s*[-*]\s*(\d{4}-\d{2}-\d{2})\b")
 TAG_RE = re.compile(r"\[tag:([a-zA-Z0-9._-]+)\]", re.I)
 BACKTICK_DIR_RE = re.compile(r"`([^`\s]+/)`")
 REVIEW_ROUND_RE = re.compile(r"^##\s+Round\s+\d+:\s+(pass|fail)\b", re.I | re.M)
+MAP_COMMIT_RE = re.compile(r"^Written at commit `([0-9a-f]{40,64})`", re.M)
+WATCHED_RE = re.compile(r"^## Watched files\n(.*?)(?=^## |\Z)", re.M | re.S)
+
+
+def stale_maps(repo: Path) -> list[dict]:
+    stale: list[dict] = []
+    research = repo / "research"
+    if not research.is_dir() or research.is_symlink():
+        return stale
+    for note in sorted(research.glob("*-map.md")):
+        if note.is_symlink() or not note.is_file():
+            continue
+        text = note.read_text(encoding="utf-8", errors="replace")
+        commit = MAP_COMMIT_RE.search(text)
+        section = WATCHED_RE.search(text)
+        watched = re.findall(r"^- `([^`]+)`$", section.group(1), re.M) if section else []
+        if not commit or not watched:
+            continue
+        res = subprocess.run(
+            ["git", "-C", str(repo), "-c", "core.quotepath=off", "diff", "--name-only", f"{commit.group(1)}..HEAD", "--", *watched],
+            capture_output=True, text=True, timeout=60,
+        )
+        if res.returncode != 0:
+            stale.append({"map": note.name, "changed": [], "why": "its commit is not in this repo"})
+        elif res.stdout.strip():
+            stale.append({"map": note.name, "changed": res.stdout.split()[:5], "why": "watched files changed"})
+    return stale
 
 
 def audit_lessons(repo: Path, stale_days: int, today_date: date) -> tuple[list[dict], list[str]]:
@@ -159,6 +187,12 @@ def render_markdown(report: dict) -> str:
         for item in report["stale_lessons"]:
             lines.append(f"- `{item['date']}` ({item['age_days']}d, tag `{item['tag']}`): {item['text']}")
         lines.append("")
+    if report.get("stale_maps"):
+        lines.extend(["## Codebase maps the code has moved past", ""])
+        for item in report["stale_maps"]:
+            changed = ", ".join(f"`{c}`" for c in item["changed"]) or "-"
+            lines.append(f"- `research/{item['map']}`: {item['why']} ({changed}). Run `codebase-map` again.")
+        lines.append("")
     if report["agents_problems"]:
         lines.extend(["## AGENTS.md issues", ""])
         for p in report["agents_problems"]:
@@ -205,6 +239,7 @@ def main() -> None:
         "agents_ok": agents_ok,
         "agents_lines": agents_lines,
         "agents_problems": agents_problems,
+        "stale_maps": stale_maps(repo),
     }
     atomic_write_bytes(repo / "memory" / "gardener.md", render_markdown(report).encode("utf-8"), ".gardener.")
 
@@ -213,7 +248,7 @@ def main() -> None:
     else:
         print(
             f"gardener: agents={'ok' if agents_ok else 'fail'} ({agents_lines} lines), "
-            f"stale={len(stale)}, escalations={len(escalations)}, areas={len(grades)}"
+            f"stale={len(stale)}, escalations={len(escalations)}, areas={len(grades)}, stale_maps={len(report['stale_maps'])}"
         )
 
     if args.check_agents and not agents_ok:

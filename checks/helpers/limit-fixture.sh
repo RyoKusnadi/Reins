@@ -28,6 +28,7 @@ case "${FAKE_MODE:-happy}" in
   limit) limited ',"session_id":"sess-limit-0001"' ;;
   resumefail)
     case " $* " in *" --resume "*) echo "No conversation found with session ID" >&2; exit 1 ;; esac ;;
+  escape) for target in $FAKE_ESCAPE; do printf 'x\n' > "$target" 2>/dev/null; done ;;
 esac
 printf 'def add(a, b):\n    return a + b + 0\n' > app.py
 git -c commit.gpgsign=false add app.py

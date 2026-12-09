@@ -49,6 +49,7 @@ pub struct AppConfig {
     pub port_file: Option<PathBuf>,
     pub nonce: String,
     pub quota_file: Option<PathBuf>,
+    pub projects_home: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1032,6 +1033,7 @@ pub fn record_plan_decision(
 
 fn handle_get_plans(repo: &Path) -> (u16, String, String, Vec<u8>) {
     let mut items = Vec::new();
+    let plans_lang = crate::lang::languages(repo).plans;
     let plans_dir = repo.join("plans");
     if let Ok(canon_plans) = fs::canonicalize(&plans_dir) {
         if let Ok(entries) = fs::read_dir(&canon_plans) {
@@ -1079,6 +1081,11 @@ fn handle_get_plans(repo: &Path) -> (u16, String, String, Vec<u8>) {
                 m.insert("decision".to_string(), Value::Str(decision));
                 m.insert("note".to_string(), Value::Str(note));
                 m.insert("updated_at".to_string(), Value::Int(updated_at as i64));
+                if let Some(t) = plans_lang.as_deref().and_then(|code| {
+                    crate::lang::translation_value(&md, &canon_dir, code, &["Ask", "Risk", "Areas it touches"])
+                }) {
+                    m.insert("translation".to_string(), t);
+                }
                 items.push(Value::Object(m));
             }
         }
@@ -1829,6 +1836,23 @@ fn handle_client(mut stream: TcpStream, config: Arc<AppConfig>, bound_port: u16)
             handle_plan_decision(&config.repo, raw_id, "changes_requested", &req.body)
         }
         ("GET", ["api", "asks"]) => handle_get_asks(&config.repo),
+        ("GET", ["api", "projects"]) => match &config.projects_home {
+            Some(home) => json_ok(200, "OK", crate::projects::projects_view(home, now_epoch())),
+            None => {
+                let mut root = BTreeMap::new();
+                root.insert("ok".to_string(), Value::Bool(true));
+                root.insert("enabled".to_string(), Value::Bool(false));
+                json_ok(200, "OK", Value::Object(root))
+            }
+        },
+        ("GET", ["api", "lang"]) => {
+            let (code, words) = crate::lang::app_words(&config.repo);
+            let mut root = BTreeMap::new();
+            root.insert("ok".to_string(), Value::Bool(true));
+            root.insert("lang".to_string(), code.map(Value::Str).unwrap_or(Value::Null));
+            root.insert("words".to_string(), Value::Object(words));
+            json_ok(200, "OK", Value::Object(root))
+        }
         ("POST", ["api", "ask"]) => handle_post_ask(&config.repo, &req.body),
         ("POST", ["api", "ask", "read"]) => handle_read_ask(&config.repo, &req.body),
         ("GET", ["api", "brief"]) => handle_get_brief(&config.repo),

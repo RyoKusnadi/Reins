@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+import argparse
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(os.path.realpath(__file__)).parent))
+from places_common import HERE, atomic_write
+
+NIGHT_RUN = HERE.parent / "night-run" / "night-run"
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
+CARRY_ON = {"done", "max_waves", "none"}
+
+
+def reins_home(given: str | None) -> Path:
+    return Path(given or os.environ.get("REINS_HOME") or Path.home() / ".reins")
+
+
+def load_projects(home: Path) -> list[dict]:
+    path = home / "projects.json"
+    if not path.is_file():
+        return []
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return [p for p in data.get("projects", []) if isinstance(p, dict) and NAME_RE.fullmatch(str(p.get("name", "")))]
+
+
+def save_projects(home: Path, projects: list[dict]) -> None:
+    home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    atomic_write(home / "projects.json", (json.dumps({"projects": projects}, indent=2) + "\n").encode(), 0o600)
+
+
+def append_ledger(home: Path, record: dict) -> None:
+    home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(home / "ledger.jsonl", flags, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        fh.write(json.dumps(record, separators=(",", ":")) + "\n")
+
+
+def week_start(now: float) -> float:
+    day = datetime.fromtimestamp(now, timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    return (day - timedelta(days=day.weekday())).timestamp()
+
+
+def week_tokens(home: Path, now: float) -> dict[str, int]:
+    totals: dict[str, int] = {}
+    ledger = home / "ledger.jsonl"
+    if not ledger.is_file():
+        return totals
+    since = week_start(now)
+    for line in ledger.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(rec, dict) or not isinstance(rec.get("at"), (int, float)) or rec["at"] < since or rec["at"] > now:
+            continue
+        tokens = rec.get("tokens")
+        if isinstance(tokens, int) and tokens >= 0:
+            totals[str(rec.get("project"))] = totals.get(str(rec.get("project")), 0) + tokens
+    return totals
+
+
+def board_jobs(path: Path) -> list[dict]:
+    board = path / ".reins" / "board" / "board.json"
+    try:
+        data = json.loads(board.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    return [j for j in data.get("jobs", []) if isinstance(j, dict)] if isinstance(data, dict) else []
+
+
+def counts(path: Path) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for job in board_jobs(path):
+        status = str(job.get("status"))
+        out[status] = out.get(status, 0) + 1
+    return out
+
+
+def tokens_since(path: Path, since: float) -> int:
+    total = 0
+    runtime = path / ".reins" / "runtime"
+    if not runtime.is_dir():
+        return 0
+    for usage in runtime.rglob("usage.jsonl"):
+        if usage.is_symlink():
+            continue
+        for line in usage.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                rec = json.loads(line)
+                at = datetime.fromisoformat(rec["recorded_at"]).timestamp()
+            except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+                continue
+            if at >= since and isinstance(rec.get("total_tokens"), int):
+                total += rec["total_tokens"]
+    return total
+
+
+def pick(projects: list[dict], used: dict[str, int], wakes: bool) -> dict | None:
+    wanted = {"ready", "paused"} if wakes else {"ready"}
+    ready = [p for p in projects if any(j.get("status") in wanted for j in board_jobs(Path(p["path"])))]
+    if not ready:
+        return None
+    return min(ready, key=lambda p: (used.get(p["name"], 0), p["name"]))
+
+
+def cmd_add(home: Path, args) -> int:
+    if not NAME_RE.fullmatch(args.name):
+        print("projects: a name is lowercase letters, digits and dashes", file=sys.stderr)
+        return 2
+    path = Path(args.path).resolve()
+    if not (path / ".git").exists():
+        print(f"projects: {path} is not a git repo", file=sys.stderr)
+        return 2
+    projects = load_projects(home)
+    if any(p["name"] == args.name or Path(p["path"]) == path for p in projects):
+        print(f"projects: {args.name} or {path} is already listed", file=sys.stderr)
+        return 2
+    projects.append({"name": args.name, "path": str(path)})
+    save_projects(home, projects)
+    print(f"projects: added {args.name} at {path}")
+    return 0
+
+
+def cmd_list(home: Path, args) -> int:
+    now = args.now or time.time()
+    used = week_tokens(home, now)
+    rows = [{"name": p["name"], "path": p["path"], "jobs": counts(Path(p["path"])), "week_tokens": used.get(p["name"], 0)} for p in load_projects(home)]
+    if args.json:
+        print(json.dumps({"projects": rows}, indent=2))
+    else:
+        for row in rows:
+            jobs = ", ".join(f"{k} {v}" for k, v in sorted(row["jobs"].items())) or "no jobs"
+            print(f"{row['name']}: {row['week_tokens']} tokens this week; {jobs}")
+    return 0
+
+
+def cmd_night_run(home: Path, args, passthrough: list[str]) -> int:
+    projects = load_projects(home)
+    order = []
+    for _ in range(max(0, args.max_waves)):
+        used = week_tokens(home, time.time())
+        chosen = pick(projects, used, "--resume-paused" in passthrough)
+        if chosen is None:
+            break
+        start = time.time()
+        cmd = [str(NIGHT_RUN), "--repo", chosen["path"], "--max-waves", "1", "--json", *passthrough]
+        child_env = dict(os.environ)
+        child_env["REINS_MAIN"] = chosen["path"]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=6 * 3600, env=child_env)
+        spent = tokens_since(Path(chosen["path"]), start)
+        append_ledger(home, {"project": chosen["name"], "tokens": spent, "at": int(time.time()), "kind": "wave"})
+        order.append(chosen["name"])
+        try:
+            stop = json.loads(res.stdout).get("stop_reason", "none")
+        except (json.JSONDecodeError, AttributeError):
+            stop = f"night-run failed: {res.stderr.strip()[-200:]}"
+        if res.returncode != 0 or stop not in CARRY_ON:
+            print(f"projects: stopped after {chosen['name']}: {stop}", file=sys.stderr)
+            break
+    print(json.dumps({"waves": order}) if args.json else f"projects: waves went to {', '.join(order) or 'nobody'}")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="List your projects, share one token ledger, and run the night across them.")
+    parser.add_argument("--home")
+    sub = parser.add_subparsers(dest="action", required=True)
+    p_add = sub.add_parser("add")
+    p_add.add_argument("name")
+    p_add.add_argument("path")
+    p_list = sub.add_parser("list")
+    p_list.add_argument("--json", action="store_true")
+    p_list.add_argument("--now", type=float)
+    p_night = sub.add_parser("night-run")
+    p_night.add_argument("--max-waves", type=int, default=3)
+    p_night.add_argument("--json", action="store_true")
+    args, passthrough = parser.parse_known_args()
+    passthrough = [a for a in passthrough if a != "--"]
+    if passthrough and args.action != "night-run":
+        parser.error(f"unrecognized arguments: {' '.join(passthrough)}")
+    for flag in passthrough:
+        if flag.split("=")[0] in ("--repo", "--max-waves", "--json", "--render-plist", "--dry-run", "--evening"):
+            parser.error(f"projects night-run sets {flag.split('=')[0]} itself")
+    home = reins_home(args.home)
+    if args.action == "add":
+        return cmd_add(home, args)
+    if args.action == "list":
+        return cmd_list(home, args)
+    return cmd_night_run(home, args, passthrough)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
