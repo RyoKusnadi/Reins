@@ -50,4 +50,14 @@ for bad in locallink:"local link" fileline:"has no line" weblink:"answered 404" 
   run "$name" && fail "the $name document passed"
   grep -q "$want" "$tmp/out" || fail "the $name document failed for the wrong reason: $(tail -1 "$tmp/out")"
 done
+python3 - "$check" "$(dirname "$check")/../research-report/verify" <<'PY' || fail "a non-public address was not refused"
+import importlib.machinery, importlib.util, sys
+for path in sys.argv[1:]:
+    loader = importlib.machinery.SourceFileLoader("tool", path)
+    spec = importlib.util.spec_from_loader("tool", loader)
+    tool = importlib.util.module_from_spec(spec)
+    loader.exec_module(tool)
+    for url in ["http://100.64.0.1/", "http://0.0.0.0/", "http://[::1]/", "http://[fe80::1]/", "http://[fc00::1]/", "http://169.254.169.254/", "http://2130706433/"]:
+        assert tool.private_host(url), f"{path} let {url} through"
+PY
 echo "writing ok"

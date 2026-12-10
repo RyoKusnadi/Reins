@@ -1382,7 +1382,9 @@ fn handle_post_approve(repo: &Path, raw_hash: &str) -> (u16, String, String, Vec
     if !dir.join(format!("{raw_hash}.preview")).is_file() {
         return json_error(404, "Not Found", "no preview with that hash");
     }
-    let _ = fs::remove_file(dir.join(format!("{raw_hash}.sent")));
+    if dir.join(format!("{raw_hash}.sent")).exists() {
+        return json_error(409, "Conflict", "already sent; run posting/preview again to post it again");
+    }
     if let Err(e) = fs::write(dir.join(format!("{raw_hash}.approved")), format!("{raw_hash}\n")) {
         return json_error(500, "Internal Server Error", &format!("could not record the yes: {e}"));
     }
@@ -2234,8 +2236,10 @@ mod tests {
         assert!(body.contains(&hash) && body.contains("Hello") && body.contains("\"approved\": false"), "{body}");
         assert_eq!(handle_post_approve(&base, &hash).0, 200);
         assert_eq!(fs::read_to_string(dir.join(format!("{hash}.approved"))).unwrap().trim(), hash);
+        fs::remove_file(dir.join(format!("{hash}.approved"))).unwrap();
         fs::write(dir.join(format!("{hash}.sent")), "").unwrap();
-        assert_eq!(handle_post_approve(&base, &hash).0, 200);
+        assert_eq!(handle_post_approve(&base, &hash).0, 409, "a stale click re-approved a sent post");
+        assert!(!dir.join(format!("{hash}.approved")).exists());
         let _ = fs::remove_dir_all(&base);
     }
 

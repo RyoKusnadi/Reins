@@ -42,7 +42,7 @@ def private_host(url):
         return None
     for info in found:
         addr = ipaddress.ip_address(info[4][0].split("%")[0])
-        if addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_reserved or addr.is_multicast or addr.is_unspecified:
+        if not addr.is_global or addr.is_multicast:
             return host
     return None
 

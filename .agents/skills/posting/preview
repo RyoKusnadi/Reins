@@ -37,7 +37,6 @@ def main():
     folder.mkdir(parents=True, exist_ok=True)
     (folder / f"{digest}.preview").write_bytes(data)
     (folder / f"{digest}.sent").unlink(missing_ok=True)
-    (folder / f"{digest}.sent").unlink(missing_ok=True)
     print(f"Preview: .reins/state/posts/{digest}.preview")
     print(f"Approve this hash in the app, then run posting/send {digest}")
     print(digest)
