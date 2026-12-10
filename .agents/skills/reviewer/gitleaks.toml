@@ -5,3 +5,8 @@ useDefault = true
 id = "reins-canary"
 description = "Reins decoy canary key"
 regex = '''REINS_CANARY_KEY_[A-F0-9]{24}'''
+
+[[rules]]
+id = "claude-login-token"
+description = "Claude login token from claude setup-token"
+regex = '''sk-ant-oat01-[A-Za-z0-9_-]{20,}'''

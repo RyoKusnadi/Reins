@@ -140,6 +140,65 @@ def as_text(raw: bytes | str | None) -> str:
     return raw or ""
 
 
+LOGIN_TOKEN_NAME = "claude-oauth-token"
+LOGIN_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
+LOGIN_MISSING = "builder login missing: run claude setup-token and save it as claude-oauth-token"
+
+
+def token_login_on(main_dir: Path) -> bool:
+    try:
+        data = json.loads((main_dir / ".reins" / "settings.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    section = data.get("autopilot") if isinstance(data, dict) else None
+    return isinstance(section, dict) and section.get("claude_login") == "token"
+
+
+FORWARDED_FLAG: dict[str, str] = {}
+
+
+def secrets_call(here: Path, env: dict[str, str], *rest: str) -> tuple[list[str], dict[str, str]]:
+    # run-job never sets the human flag. It forwards one a human set, to the secrets calls only.
+    keychain = env.get("REINS_TOKEN_KEYCHAIN")
+    call_env = env.copy()
+    secrets_bin = (env.get("REINS_SECRETS_BIN") if keychain else None) or str(here.parent / "secrets" / "secrets")
+    cmd = [secrets_bin, *rest]
+    if keychain:
+        cmd += ["--keychain", keychain]
+    else:
+        call_env.update(FORWARDED_FLAG)
+    return cmd, call_env
+
+
+def login_wrap(here: Path, main_dir: Path, tool: str, cmd: list[str], env: dict[str, str]) -> tuple[list[str], dict[str, str]]:
+    if tool != "claude" or not token_login_on(main_dir):
+        plain_env = env.copy()
+        plain_env.pop("REINS_HANDS_ON", None)
+        return cmd, plain_env
+    secrets_cmd, call_env = secrets_call(here, env, "run", "--name", LOGIN_TOKEN_NAME, "--env", LOGIN_TOKEN_ENV)
+    return [*secrets_cmd, "--", *cmd], call_env
+
+
+def login_missing(here: Path, main_dir: Path, tool: str, env: dict[str, str]) -> bool:
+    if tool != "claude" or not token_login_on(main_dir):
+        return False
+    secrets_cmd, call_env = secrets_call(here, env, "has", LOGIN_TOKEN_NAME)
+    return subprocess.run(secrets_cmd, env=call_env, capture_output=True, text=True).returncode != 0
+
+
+LOGIN_HINT = f"run-job: {LOGIN_MISSING} (a human start, or a timer with REINS_HANDS_ON=1, is needed to read the Keychain)"
+
+
+def login_vanished(main_dir: Path, tool: str, rc: int, stderr: str) -> bool:
+    return tool == "claude" and rc == 1 and token_login_on(main_dir) and f"key '{LOGIN_TOKEN_NAME}' not found" in stderr
+
+
+def pause_for_login(runtime_dir: Path, job: str, round_num: int, tokens: int) -> None:
+    write_heartbeat(runtime_dir, job, "paused", round_num, tokens)
+    print(LOGIN_HINT, file=sys.stderr)
+    sys.exit(usage_limit.EXIT_PAUSED)
+
+
 def pause_file_of(main_dir: Path, job: str) -> Path:
     return main_dir / ".reins" / "state" / f"{job}.pause.json"
 
@@ -198,7 +257,8 @@ def probe_limit(sandbox: Path, job: str, job_dir: Path, main_dir: Path, branch: 
     probe_env = env.copy()
     probe_env["REINS_BUILD_SECONDS"] = "120"
     try:
-        res = subprocess.run([str(sandbox), job, str(job_dir), str(main_dir), branch, *ask], cwd=str(job_dir), env=probe_env, capture_output=True, text=True, timeout=180)
+        probe_cmd, probe_env = login_wrap(Path(__file__).resolve().parent, main_dir, tool, [str(sandbox), job, str(job_dir), str(main_dir), branch, *ask], probe_env)
+        res = subprocess.run(probe_cmd, cwd=str(job_dir), env=probe_env, capture_output=True, text=True, timeout=180)
     except subprocess.TimeoutExpired:
         return "unknown", None
     limit = usage_limit.read_limit(usage_limit.limit_text(res.stdout, res.stderr), res.returncode != 0)
@@ -784,6 +844,8 @@ def run_sandboxed_checks(sandbox: Path, main_dir: Path, job_dir: Path, runtime_d
 
 
 def main() -> None:
+    if os.environ.pop("REINS_HANDS_ON", None) == "1":
+        FORWARDED_FLAG["REINS_HANDS_ON"] = "1"
     parser = argparse.ArgumentParser(description="Run one locked Reins job unattended at Speed 1.")
     parser.add_argument("job", help="Job name or path to plans/<job>/plan.md")
     parser.add_argument("--repo", help="Main repository directory (defaults to REINS_MAIN or git common dir)")
@@ -883,6 +945,8 @@ def main() -> None:
     try_round = 0
     resume_session: str | None = None
 
+    if login_missing(here, main_dir, tool, env):
+        pause_for_login(runtime_dir, job, failures, 0)
     pause = None if try_mode else read_pause(main_dir, job)
     if pause is not None:
         paused_tokens = int(json.loads(state_file.read_text(encoding="utf-8")).get("tokens", 0))
@@ -930,6 +994,8 @@ def main() -> None:
                 print((sc.stdout + "\n" + sc.stderr).strip(), file=sys.stderr)
                 sys.exit(1)
 
+        if login_missing(here, main_dir, tool, env):
+            pause_for_login(runtime_dir, job, round_num - 1, total_tokens)
         write_heartbeat(runtime_dir, job, "building", round_num, total_tokens)
         b_res = subprocess.run(
             [str(budget_tool), "--dial", args.dial, "--role", "builder", "--failures", str(failures), "--tool", tool, "--format", "flags"],
@@ -969,15 +1035,18 @@ def main() -> None:
         build_env["REINS_WEB_LOG"] = str(runtime_dir / "web.log")
         stop_ticker = start_heartbeat_ticker(runtime_dir, job, "building", round_num, total_tokens)
         try:
-            ai_rc, ai_stdout, ai_stderr = run_builder(ai_cmd, job_dir, build_env, build_seconds + 60)
+            ai_cmd, ai_run_env = login_wrap(here, main_dir, tool, ai_cmd, build_env)
+            ai_rc, ai_stdout, ai_stderr = run_builder(ai_cmd, job_dir, ai_run_env, build_seconds + 60)
             if resume_flags and ai_rc not in (0, 2) and not usage_limit.read_limit(usage_limit.limit_text(ai_stdout, ai_stderr), True):
                 print("run-job: the paused chat didn't resume; starting a fresh chat from progress.md", file=sys.stderr)
                 at = ai_cmd.index("--resume")
                 fresh_cmd = ai_cmd[:at] + ai_cmd[at + 2:]
                 resume_session = None
-                ai_rc, ai_stdout, ai_stderr = run_builder(fresh_cmd, job_dir, build_env, build_seconds + 60)
+                ai_rc, ai_stdout, ai_stderr = run_builder(fresh_cmd, job_dir, ai_run_env, build_seconds + 60)
         finally:
             stop_ticker()
+        if login_vanished(main_dir, tool, ai_rc, ai_stderr):
+            pause_for_login(runtime_dir, job, round_num - 1, total_tokens)
         resumed_session, resume_session = resume_session, None
         used_tool = tool
         takeover_max_tokens = 0
@@ -1004,6 +1073,9 @@ def main() -> None:
                     print(f"run-job: no takeover: {why_not}", file=sys.stderr)
                     pause_for_limit(main_dir, env, job, plan_path, runtime_dir, round_num, total_tokens, tool, limit, first_session)
                 other = takeover["tool"]
+                if login_missing(here, main_dir, other, env):
+                    print(LOGIN_HINT, file=sys.stderr)
+                    pause_for_limit(main_dir, env, job, plan_path, runtime_dir, round_num, total_tokens, tool, limit, first_session)
                 try:
                     write_takeover_handoff(main_dir, job, progress_path, job_dir, base_hash, tool, takeover, round_num)
                 except SecretLeakError as leak_err:
@@ -1026,10 +1098,14 @@ def main() -> None:
                     tk_cmd = [str(sandbox), job, str(job_dir), str(main_dir), branch, "agy", *tk_flags, "--mode", "accept-edits", "--output-format", "json", *add_flags, "--print-timeout", "600s", "-p", tk_prompt]
                 write_heartbeat(runtime_dir, job, "building", round_num, total_tokens)
                 stop_ticker = start_heartbeat_ticker(runtime_dir, job, "building", round_num, total_tokens)
+                tk_cmd, tk_run_env = login_wrap(here, main_dir, other, tk_cmd, build_env)
                 try:
-                    ai_rc, ai_stdout, ai_stderr = run_builder(tk_cmd, job_dir, build_env, build_seconds + 60)
+                    ai_rc, ai_stdout, ai_stderr = run_builder(tk_cmd, job_dir, tk_run_env, build_seconds + 60)
                 finally:
                     stop_ticker()
+                if login_vanished(main_dir, other, ai_rc, ai_stderr):
+                    print(LOGIN_HINT, file=sys.stderr)
+                    pause_for_limit(main_dir, env, job, plan_path, runtime_dir, round_num, total_tokens, tool, limit, first_session)
                 assert_main_unmoved(main_dir, main_hash, env, job, runtime_dir, round_num, total_tokens, allow_advance=allow_main, try_mode=try_mode)
                 verify_worktree_gitfile(main_dir, job_dir)
                 assert_branch_not_symref(main_dir, job_dir, branch, env, job, runtime_dir, round_num, total_tokens, try_mode=try_mode)

@@ -5,6 +5,7 @@ here=$(cd "$(dirname "$0")" && pwd -P)
 kind=$1
 dir=$(cd "$2" 2>/dev/null && pwd -P) || { echo "sandbox: no such folder: $2"; exit 2; }
 shift 2
+unset REINS_HANDS_ON
 home=$(cd "$HOME" && pwd -P)
 
 run_with_limit() {
