@@ -91,6 +91,14 @@ run purge --now "$future"
 [ -d "$trash/items/.reins/jobs/merged" ] || fail "purge touched a job copy"
 g rev-parse --verify -q job/merged > /dev/null || fail "purge lost a job branch"
 
+mkdir -p "$main/plans/keep" "$main/.reins/trash/2000-01-01" && echo plan > "$main/plans/keep/plan.md"
+printf '{"date":"2000-01-01","items":[{"kind":"log","from":".reins/logs/x.log","to":"plans/keep/plan.md"}]}' > "$main/.reins/trash/2000-01-01/manifest.json"
+run purge --now "$future"
+[ -f "$main/plans/keep/plan.md" ] && grep -q "outside" "$tmp/out" || fail "a tampered manifest let purge delete a note: $(cat "$tmp/out")"
+run restore 2000-01-01
+[ -f "$main/plans/keep/plan.md" ] && grep -q "outside" "$tmp/out" || fail "a tampered manifest let restore move a note: $(cat "$tmp/out")"
+rm -rf "$main/.reins/trash/2000-01-01"
+
 mkdir -p "$tmp/bin"
 printf '#!/bin/sh\necho "[Excluded]    $2"\n' > "$tmp/bin/tmutil"; chmod +x "$tmp/bin/tmutil"
 export PATH="$tmp/bin:$PATH"

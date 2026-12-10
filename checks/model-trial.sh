@@ -33,6 +33,10 @@ t() { "$trial" --repo "$repo" "$@" > "$tmp/out" 2>&1; echo $? > "$tmp/code"; }
 
 t --tool claude --model opus --current claude-good-2 --runs 1 --spend-ok
 [ "$(cat "$tmp/code")" = 2 ] && grep -q "isn't an exact model ID" "$tmp/out" || fail "an alias was accepted: $(cat "$tmp/out")"
+t --tool claude --model claude-opus-4-latest --current claude-good-2 --runs 1 --spend-ok
+[ "$(cat "$tmp/code")" = 2 ] && grep -q "isn't an exact model ID" "$tmp/out" || fail "a moving -latest name was accepted: $(cat "$tmp/out")"
+t retire-check --today not-a-date
+[ "$(cat "$tmp/code")" = 2 ] && grep -q "YYYY-MM-DD" "$tmp/out" || fail "a bad --today wasn't refused: $(cat "$tmp/out")"
 t --tool claude --model claude-bad-1 --current claude-good-2 --runs 1
 [ "$(cat "$tmp/code")" = 2 ] && grep -q "pass --spend-ok" "$tmp/out" || fail "it started without --spend-ok: $(cat "$tmp/out")"
 [ ! -s "$FAKE_LOG" ] || fail "the AI ran without --spend-ok"

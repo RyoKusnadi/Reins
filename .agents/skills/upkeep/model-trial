@@ -25,7 +25,8 @@ RETIRE_WARN_DAYS = 60
 
 
 def check_exact(model: str) -> str:
-    if model in ALIASES or not EXACT_ID.fullmatch(model) or not re.search(r"\d", model):
+    moving = re.search(r"(?:^|[-.])(?:latest|preview|beta|exp|experimental|default)$", model)
+    if model in ALIASES or moving or not EXACT_ID.fullmatch(model) or not re.search(r"\d", model):
         raise Refused(f"{model!r} isn't an exact model ID (an alias like opus can change under you); use the full ID")
     return model
 
@@ -109,7 +110,10 @@ def retire_check(args) -> int:
         dated = {e["model"]: (date.fromisoformat(e["retires"]), str(e.get("note", ""))[:100]) for e in entries}
     except (OSError, ValueError, KeyError, TypeError) as err:
         raise Refused(f"the retirement list can't be read: {err}")
-    today = datetime.strptime(args.today, "%Y-%m-%d").date() if args.today else date.today()
+    try:
+        today = datetime.strptime(args.today, "%Y-%m-%d").date() if args.today else date.today()
+    except ValueError:
+        raise Refused(f"--today must be YYYY-MM-DD, not {args.today[:20]!r}")
     warned = 0
     for model in models_in_use(repo, args.in_use):
         if model in dated:

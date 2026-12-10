@@ -73,7 +73,7 @@ def released(eco: str, name: str, version: str | None) -> tuple[str, float]:
         data = fetch(f"{base}/{quoted}")
         version = version or (data.get("dist-tags") or {}).get("latest")
         times = data.get("time") or {}
-        if version not in times:
+        if version in ("created", "modified") or version not in times:
             raise Missing()
         return version, when(times[version])
     if eco == "pypi":

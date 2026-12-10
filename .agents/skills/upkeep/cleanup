@@ -101,11 +101,21 @@ def load_manifest(folder: Path) -> list[dict]:
     return [i for i in items if isinstance(i, dict) and {"kind", "from", "to"} <= set(i)]
 
 
-def inside(repo: Path, rel: str) -> Path:
+KIND_HOMES = {"log": (".reins", "logs"), "video": ("memory", "briefs"), "job": (".reins", "jobs")}
+
+
+def inside(base: Path, rel: str, repo: Path) -> Path:
     path = (repo / rel).resolve()
-    if repo.resolve() not in path.parents:
-        raise Refused(f"a manifest path leaves the workshop: {rel}")
+    if base.resolve() not in path.parents:
+        raise Refused(f"a manifest path is outside {base.relative_to(repo).as_posix()}: {rel}")
     return path
+
+
+def item_paths(repo: Path, folder: Path, item: dict) -> tuple[Path, Path]:
+    home = KIND_HOMES.get(item["kind"])
+    if home is None:
+        raise Refused(f"the manifest has an unknown kind: {str(item['kind'])[:20]}")
+    return inside(folder / "items", item["to"], repo), inside(repo.joinpath(*home), item["from"], repo)
 
 
 def move_one(repo: Path, kind: str, src: Path, dest: Path) -> None:
@@ -140,7 +150,7 @@ def restore(repo: Path, day: str) -> int:
         raise Refused(f"nothing in the trash for {day}")
     left = []
     for item in reversed(items):
-        src, dest = inside(repo, item["to"]), inside(repo, item["from"])
+        src, dest = item_paths(repo, folder, item)
         if not src.exists():
             print(f"cleanup: {item['from']} is gone from the trash (purged?)")
             continue
@@ -174,7 +184,7 @@ def purge(repo: Path, at: float) -> int:
             continue
         kept = []
         for item in load_manifest(folder):
-            path = inside(repo, item["to"])
+            path, _ = item_paths(repo, folder, item)
             if item["kind"] in DELETABLE_KINDS and path.is_file() and not path.is_symlink():
                 path.unlink()
                 removed += 1
