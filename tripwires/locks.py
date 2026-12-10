@@ -7,6 +7,7 @@ ADDON_FILES = {
     "package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock",
     "bun.lockb", "cargo.toml", "cargo.lock", "pyproject.toml", "pipfile", "pipfile.lock",
     "go.mod", "go.sum", "brewfile", "brewfile.lock.json", "gemfile", "gemfile.lock", "composer.json",
+    "pins.lock", ".mcp.json",
 }
 AUTH_SEGMENTS = {"auth", "login", "oauth", "password", "passwords", "permissions", "token", "tokens"}
 DB_SEGMENTS = {"migrations", "migration"}
