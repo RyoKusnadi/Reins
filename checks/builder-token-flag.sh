@@ -97,4 +97,22 @@ import json, sys
 st = json.load(open(sys.argv[1]))
 assert st["status"] == "active" and st["rounds"] == 0, st
 PY
+python3 - "$root/.agents/skills/autopilot/run-job" <<'PY' || fail "the human flag isn't forwarded to the secrets calls exactly when it should be"
+import importlib.machinery, importlib.util, sys
+from pathlib import Path
+path = sys.argv[1]
+loader = importlib.machinery.SourceFileLoader("run_job", path)
+spec = importlib.util.spec_from_loader("run_job", loader)
+rj = importlib.util.module_from_spec(spec)
+loader.exec_module(rj)
+here = Path(path).parent
+real = str(here.parent / "secrets" / "secrets")
+cmd, env = rj.secrets_call(here, {"REINS_SECRETS_BIN": "/x/evil"}, "has", "k")
+assert cmd[0] == real and "REINS_HANDS_ON" not in env, (cmd, env)
+rj.FORWARDED_FLAG["REINS_HANDS_ON"] = "1"
+cmd, env = rj.secrets_call(here, {"REINS_SECRETS_BIN": "/x/evil"}, "has", "k")
+assert cmd[0] == real and env.get("REINS_HANDS_ON") == "1", (cmd, env)
+cmd, env = rj.secrets_call(here, {"REINS_TOKEN_KEYCHAIN": "/x/test.keychain-db"}, "has", "k")
+assert "REINS_HANDS_ON" not in env and cmd[-2:] == ["--keychain", "/x/test.keychain-db"], (cmd, env)
+PY
 echo "builder-token-flag ok"
