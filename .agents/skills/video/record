@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""video/record JOB: record the running app with Playwright, then make videos/JOB.mp4 with ffmpeg."""
+import argparse
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+os.environ["PATH"] = "/opt/homebrew/bin:" + os.environ.get("PATH", "")
+NODE_MODULES = Path(os.environ.get("REINS_NODE_MODULES", "/Users/ryokusnadi/.nvm/versions/node/v22.16.0/lib/node_modules"))
+JOB_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$")
+DRIVER = """
+const { chromium } = require(process.argv[2] + '/playwright');
+const [,, , url, outDir, secondsEach, ...lines] = process.argv;
+(async () => {
+  const browser = await chromium.launch();
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, recordVideo: { dir: outDir, size: { width: 1280, height: 720 } } });
+  const page = await ctx.newPage();
+  await page.goto(url);
+  const tabs = ['plans', 'jobs', 'brief', 'usage'];
+  for (let i = 0; i < lines.length; i++) {
+    const tab = page.locator('[data-tab="' + tabs[i % tabs.length] + '"]').first();
+    if (await tab.count()) await tab.click().catch(() => {});
+    await page.waitForTimeout(Number(secondsEach) * 1000);
+  }
+  await ctx.close();
+  await browser.close();
+})().catch(e => { console.error(e.message); process.exit(1); });
+"""
+
+
+def fail(message):
+    print(message)
+    sys.exit(1)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Record a demo clip of the running app.")
+    parser.add_argument("job")
+    parser.add_argument("--url", default="http://127.0.0.1:7777/", help="the running app, on this Mac")
+    parser.add_argument("--script", help="caption script, one line per step (default: videos/JOB.txt)")
+    args = parser.parse_args()
+    if not JOB_RE.match(args.job):
+        fail(f"video: bad job name: {args.job}")
+    if not re.match(r"^http://(127\.0\.0\.1|localhost)(:\d+)?/", args.url):
+        fail("video: records only the app on this Mac")
+    out = Path("videos")
+    out.mkdir(exist_ok=True)
+    script = Path(args.script) if args.script else out / f"{args.job}.txt"
+    if not script.is_file():
+        fail(f"video: write the caption script first: {script}")
+    lines = [l.strip() for l in script.read_text(encoding="utf-8").splitlines() if l.strip()]
+    if not lines:
+        fail("video: the caption script is empty")
+    if not (NODE_MODULES / "playwright").is_dir():
+        fail(f"video: Playwright is not installed under {NODE_MODULES}. It is never installed for you.")
+    each = max(5.0, 16.0 / len(lines))
+    with tempfile.TemporaryDirectory() as tmp:
+        res = subprocess.run(["node", "-e", DRIVER, "--", str(NODE_MODULES), args.url, tmp, str(each), *lines], capture_output=True, text=True, timeout=180)
+        raw = sorted(Path(tmp).glob("*.webm"))
+        if res.returncode != 0 or not raw:
+            fail(f"video: recording failed: {(res.stderr or res.stdout).strip()[-200:]}")
+        mp4 = out / f"{args.job}.mp4"
+        enc = subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(raw[-1]), "-vf", "scale=1280:720,fps=25", "-pix_fmt", "yuv420p", "-c:v", "libx264", str(mp4)], capture_output=True, text=True, timeout=120)
+        if enc.returncode != 0:
+            fail(f"video: ffmpeg failed: {enc.stderr.strip()[-200:]}")
+    cues = []
+    for i, line in enumerate(lines):
+        start, end = i * each, (i + 1) * each
+        stamp = lambda s: f"{int(s // 3600):02d}:{int(s % 3600 // 60):02d}:{int(s % 60):02d},{int(s % 1 * 1000):03d}"
+        cues.append(f"{i + 1}\n{stamp(start)} --> {stamp(end)}\n{line}\n")
+    (out / f"{args.job}.srt").write_text("\n".join(cues), encoding="utf-8")
+    if script.resolve() != (out / f"{args.job}.txt").resolve():
+        (out / f"{args.job}.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"video: wrote {mp4}. Check it with video/check {mp4}")
+
+
+main()

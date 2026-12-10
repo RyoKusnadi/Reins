@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""posting/send: run the target's set command on an approved preview hash. Never at night."""
+import argparse
+import hashlib
+import os
+import subprocess
+import sys
+from datetime import datetime, timezone
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from posting_common import HASH_RE, fail, main_dir, posts_dir, scan_clean, target_command
+
+
+def log(main, target, digest, result):
+    memory = main / "memory"
+    memory.mkdir(exist_ok=True)
+    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    with (memory / "posts.md").open("a", encoding="utf-8") as fh:
+        fh.write(f"- {day} | {target} | {digest} | {result}\n")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Send an approved post.")
+    parser.add_argument("hash")
+    args = parser.parse_args()
+    if os.environ.get("REINS_NIGHT") or os.environ.get("REINS_SB_TAG"):
+        fail("posting: refuses in a night run. Posts need you at the app.")
+    digest = args.hash
+    if not HASH_RE.match(digest):
+        fail("posting: not a sha256 hash")
+    main = main_dir()
+    folder = posts_dir(main)
+    preview, approval = folder / f"{digest}.preview", folder / f"{digest}.approved"
+    if not preview.is_file():
+        fail("posting: no preview with that hash")
+    data = preview.read_bytes()
+    if hashlib.sha256(data).hexdigest() != digest:
+        fail("posting: the preview changed after it was hashed. Make a new preview.")
+    if not approval.is_file() or approval.read_text(encoding="utf-8").strip() != digest:
+        fail("posting: no approval for this exact hash. Approve it in the app first.")
+    text = data.decode("utf-8")
+    lines = text.split("\n", 3)
+    if len(lines) < 4 or not lines[0].startswith("To: ") or lines[2] != "---":
+        fail("posting: the preview is malformed")
+    target, item = lines[0][4:], lines[1][6:]
+    if item.lower().endswith((".mp4", ".mov", ".m4v", ".webm", ".mkv")):
+        fail("posting: refuses videos")
+    if not scan_clean(text):
+        fail("posting: the preview holds a key or password")
+    command = target_command(main, target)
+    approval.rename(folder / f"{digest}.sent")
+    try:
+        res = subprocess.run(command, input=data, capture_output=True, timeout=120, shell=False)
+        result = "sent" if res.returncode == 0 else f"failed (exit {res.returncode})"
+    except (OSError, subprocess.TimeoutExpired) as err:
+        result = f"failed ({type(err).__name__})"
+    log(main, target, digest, result)
+    print(f"posting: {target} {result}")
+    sys.exit(0 if result == "sent" else 1)
+
+
+main()

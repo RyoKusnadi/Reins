@@ -28,3 +28,5 @@ research/*
 memory/*
 !memory/.gitkeep
 harness-map/
+
+videos/

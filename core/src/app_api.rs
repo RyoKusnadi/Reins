@@ -1332,6 +1332,68 @@ fn handle_github_approve(repo: &Path, raw_id: &str) -> (u16, String, String, Vec
     }
 }
 
+fn valid_post_hash(raw: &str) -> bool {
+    raw.len() == 64 && raw.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn posts_dir(repo: &Path) -> PathBuf {
+    repo.join(".reins").join("state").join("posts")
+}
+
+fn handle_get_posts(repo: &Path) -> (u16, String, String, Vec<u8>) {
+    let mut items = Vec::new();
+    let mut names: Vec<String> = fs::read_dir(posts_dir(repo))
+        .map(|rd| rd.flatten().filter_map(|e| e.file_name().into_string().ok()).collect())
+        .unwrap_or_default();
+    names.sort();
+    for name in names {
+        let Some(hash) = name.strip_suffix(".preview") else { continue };
+        if !valid_post_hash(hash) {
+            continue;
+        }
+        let dir = posts_dir(repo);
+        let Ok(text) = fs::read_to_string(dir.join(&name)) else { continue };
+        if dir.join(format!("{hash}.sent")).exists() {
+            continue;
+        }
+        let mut lines = text.splitn(4, '\n');
+        let to = lines.next().unwrap_or("").trim_start_matches("To: ").to_string();
+        let item = lines.next().unwrap_or("").trim_start_matches("Item: ").to_string();
+        let body: String = text.splitn(4, '\n').nth(3).unwrap_or("").chars().take(2000).collect();
+        let mut m = BTreeMap::new();
+        m.insert("hash".to_string(), Value::Str(hash.to_string()));
+        m.insert("to".to_string(), Value::Str(to));
+        m.insert("item".to_string(), Value::Str(item));
+        m.insert("text".to_string(), Value::Str(body));
+        m.insert("approved".to_string(), Value::Bool(dir.join(format!("{hash}.approved")).exists()));
+        items.push(Value::Object(m));
+    }
+    let mut root = BTreeMap::new();
+    root.insert("ok".to_string(), Value::Bool(true));
+    root.insert("posts".to_string(), Value::Array(items));
+    json_ok(200, "OK", Value::Object(root))
+}
+
+fn handle_post_approve(repo: &Path, raw_hash: &str) -> (u16, String, String, Vec<u8>) {
+    if !valid_post_hash(raw_hash) {
+        return json_error(400, "Bad Request", "not a sha256 hash");
+    }
+    let dir = posts_dir(repo);
+    if !dir.join(format!("{raw_hash}.preview")).is_file() {
+        return json_error(404, "Not Found", "no preview with that hash");
+    }
+    if dir.join(format!("{raw_hash}.sent")).exists() {
+        return json_error(409, "Conflict", "that post was already sent");
+    }
+    if let Err(e) = fs::write(dir.join(format!("{raw_hash}.approved")), format!("{raw_hash}\n")) {
+        return json_error(500, "Internal Server Error", &format!("could not record the yes: {e}"));
+    }
+    let mut root = BTreeMap::new();
+    root.insert("ok".to_string(), Value::Bool(true));
+    root.insert("hash".to_string(), Value::Str(raw_hash.to_string()));
+    json_ok(200, "OK", Value::Object(root))
+}
+
 fn handle_plan_decision(
     repo: &Path,
     raw_id: &str,
@@ -1871,6 +1933,8 @@ fn handle_client(mut stream: TcpStream, config: Arc<AppConfig>, bound_port: u16)
             res
         }
         ("POST", ["api", "jobs", raw_id, "github-approve"]) => handle_github_approve(&config.repo, raw_id),
+        ("GET", ["api", "posts"]) => handle_get_posts(&config.repo),
+        ("POST", ["api", "posts", raw_hash, "approve"]) => handle_post_approve(&config.repo, raw_hash),
         ("POST", ["api", "plans", raw_id, "approve"]) => {
             handle_plan_decision(&config.repo, raw_id, "approved", &req.body)
         }
@@ -2153,6 +2217,27 @@ mod tests {
         assert_eq!(handle_github_approve(&base, "demo").0, 409);
         fs::write(base.join(".reins").join("settings.json"), r#"{"hands": {"github": {"on": true}}}"#).unwrap();
         assert_eq!(handle_github_approve(&base, "demo").0, 409);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn post_approve_route_records_a_yes_only_for_a_real_preview() {
+        let base = std::env::temp_dir().join(format!("reins_api_postapprove_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let dir = base.join(".reins/state/posts");
+        fs::create_dir_all(&dir).unwrap();
+        let hash = "a".repeat(64);
+        assert_eq!(handle_post_approve(&base, "../etc").0, 400);
+        assert_eq!(handle_post_approve(&base, &"A".repeat(64)).0, 400);
+        assert_eq!(handle_post_approve(&base, &hash).0, 404);
+        fs::write(dir.join(format!("{hash}.preview")), "To: demo\nItem: n.txt\n---\nHello\n").unwrap();
+        let listed = handle_get_posts(&base);
+        let body = String::from_utf8(listed.3).unwrap();
+        assert!(body.contains(&hash) && body.contains("Hello") && body.contains("\"approved\": false"), "{body}");
+        assert_eq!(handle_post_approve(&base, &hash).0, 200);
+        assert_eq!(fs::read_to_string(dir.join(format!("{hash}.approved"))).unwrap().trim(), hash);
+        fs::write(dir.join(format!("{hash}.sent")), "").unwrap();
+        assert_eq!(handle_post_approve(&base, &hash).0, 409);
         let _ = fs::remove_dir_all(&base);
     }
 }

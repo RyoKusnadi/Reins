@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""posting/preview: write the exact post, where it goes and its sha256. Scans for keys. Never a video."""
+import argparse
+import hashlib
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from posting_common import TARGET_RE, fail, is_video, main_dir, posts_dir, scan_clean, target_command
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Preview a post.")
+    parser.add_argument("item")
+    parser.add_argument("--to", required=True)
+    args = parser.parse_args()
+    item = Path(args.item)
+    if not TARGET_RE.match(args.to):
+        fail(f"posting: bad target name: {args.to}")
+    if not item.is_file():
+        fail(f"posting: no such item: {args.item}")
+    if is_video(item):
+        fail("posting: refuses anything in videos/ (clips are private)")
+    main = main_dir()
+    target_command(main, args.to)
+    try:
+        body = item.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        fail("posting: the item is not text")
+    text = f"To: {args.to}\nItem: {item.name}\n---\n{body}"
+    if not scan_clean(text):
+        fail("posting: the preview holds a key or password. Remove it and try again.")
+    data = text.encode("utf-8")
+    digest = hashlib.sha256(data).hexdigest()
+    folder = posts_dir(main)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{digest}.preview").write_bytes(data)
+    print(f"Preview: .reins/state/posts/{digest}.preview")
+    print(f"Approve this hash in the app, then run posting/send {digest}")
+    print(digest)
+
+
+main()

@@ -250,6 +250,10 @@
       <div class="card-head"><h2>Asks Waiting For A Plan</h2></div>
       <div id="asksBody" class="needs"></div>
     </div>
+    <div id="postsCard" class="card flush" hidden>
+      <div class="card-head"><h2>Posts Waiting For Your Yes</h2></div>
+      <div id="postsBody" class="needs"></div>
+    </div>
     <h2 class="section-title">Needs Your Yes</h2>
     <div id="plansWaiting" class="plans"></div>
     <div class="card flush">
@@ -509,6 +513,15 @@ document.getElementById('tab-plans').addEventListener('click', async e => {
   refreshAll();
 });
 
+document.getElementById('postsBody').addEventListener('click', async e => {
+  const btn = e.target.closest('button[data-post-hash]');
+  if (!btn) return;
+  btn.disabled = true;
+  const res = await api('/api/posts/' + encodeURIComponent(btn.dataset.postHash) + '/approve', { method: 'POST', body: '{}' });
+  if (!res || !res.ok) alert((res && res.error) || 'Could Not Approve Post');
+  refreshAll();
+});
+
 document.getElementById('tab-job').addEventListener('click', async e => {
   const btn = e.target.closest('button[data-github-approve]');
   if (!btn) return;
@@ -537,6 +550,9 @@ function renderPlans(plansData) {
   const asks = plansData.asks || [];
   document.getElementById('asksCard').hidden = !asks.length;
   document.getElementById('asksBody').innerHTML = asks.map(a => `<div class="need"><span class="need-icon"><svg class="i"><use href="#i-plans"/></svg></span><div class="need-text"><b>${esc(a.text)}</b><div class="row">${a.reading?.risk ? riskTag(a.reading.risk) : ''}<span class="muted">${esc(a.reading?.why || '')}</span><span class="mono muted">${esc(a.id)}</span></div></div></div>`).join('');
+  const posts = (plansData.posts || []).filter(q => !q.approved);
+  document.getElementById('postsCard').hidden = !posts.length;
+  document.getElementById('postsBody').innerHTML = posts.map(q => `<div class="need"><div class="need-text"><b>${esc(t('Post To'))} ${esc(q.to)}</b><pre>${esc(q.text)}</pre><span class="mono muted">${esc(q.hash)}</span></div><button class="btn small primary" data-post-hash="${esc(q.hash)}">${esc(t('Approve Post'))}</button></div>`).join('');
   const planText = (ask, risk, areas) => `<p>${md(ask)}</p><p class="why">${md(riskWhy(risk))}</p><p class="mono muted">${esc(String(areas || '').replace(/`/g, ''))}</p>`;
   const planBody = p => p.translation ? `<div class="side"><div lang="en"><h3>${esc(planName(p))}</h3>${planText(p.ask, p.risk, p.areas)}</div><div lang="${esc(p.translation.lang)}"><h3>${esc(p.translation.title || planName(p))}</h3>${planText(p.translation.ask, p.translation.risk, p.translation.areas)}</div></div>` : planText(p.ask, p.risk, p.areas);
   const planCard = p => `<div class="card plan">${p.translation ? '' : `<div class="card-head"><h3>${esc(planName(p))}</h3></div>`}<div class="meta">${riskTag(p.risk)}<span class="mono">plans/${esc(p.id)}/plan.md</span></div>${planBody(p)}${p.has_svg ? `<div class="diagram"><img src="/api/plans/${encodeURIComponent(p.id)}/svg" alt="TLA+ picture"></div>` : ''}<div class="actions"><button class="btn primary" data-plan-id="${esc(p.id)}" data-plan-mode="approve">${esc(t('Approve'))}</button><button class="btn" data-plan-id="${esc(p.id)}" data-plan-mode="request-change">${esc(t('Request Change'))}</button></div></div>`;
@@ -589,7 +605,7 @@ async function refreshAll(forceAll = true) {
     const [jobsData, healthData, plansData, briefData, usageData, jobPageData, workshopData] = await Promise.all([
       needJobs ? api('/api/jobs') : Promise.resolve(null),
       needHealth ? api('/api/health') : Promise.resolve(null),
-      needPlans ? Promise.all([api('/api/plans'), api('/api/asks')]).then(([p, a]) => Object.assign(p, { asks: a.asks || [] })) : Promise.resolve(null),
+      needPlans ? Promise.all([api('/api/plans'), api('/api/asks'), api('/api/posts')]).then(([p, a, q]) => Object.assign(p, { asks: a.asks || [], posts: (q && q.posts) || [] })) : Promise.resolve(null),
       needBrief ? api('/api/brief') : Promise.resolve(null),
       needUsage ? api('/api/usage') : Promise.resolve(null),
       needJobPage ? api('/api/jobs/' + encodeURIComponent(openJobId) + '/page') : Promise.resolve(null),
@@ -606,7 +622,7 @@ async function refreshAll(forceAll = true) {
     }
     if (healthData) renderHealth(healthData);
     if (plansData) {
-      const plansSig = JSON.stringify([plansData.plans || [], plansData.asks]);
+      const plansSig = JSON.stringify([plansData.plans || [], plansData.asks, plansData.posts]);
       if (plansSig !== lastPlansSig) {
         lastPlansSig = plansSig;
         renderPlans(plansData);
