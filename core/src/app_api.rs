@@ -1359,7 +1359,7 @@ fn handle_get_posts(repo: &Path) -> (u16, String, String, Vec<u8>) {
         let mut lines = text.splitn(4, '\n');
         let to = lines.next().unwrap_or("").trim_start_matches("To: ").to_string();
         let item = lines.next().unwrap_or("").trim_start_matches("Item: ").to_string();
-        let body: String = text.splitn(4, '\n').nth(3).unwrap_or("").chars().take(2000).collect();
+        let body = text.splitn(4, '\n').nth(3).unwrap_or("").to_string();
         let mut m = BTreeMap::new();
         m.insert("hash".to_string(), Value::Str(hash.to_string()));
         m.insert("to".to_string(), Value::Str(to));
@@ -1382,9 +1382,7 @@ fn handle_post_approve(repo: &Path, raw_hash: &str) -> (u16, String, String, Vec
     if !dir.join(format!("{raw_hash}.preview")).is_file() {
         return json_error(404, "Not Found", "no preview with that hash");
     }
-    if dir.join(format!("{raw_hash}.sent")).exists() {
-        return json_error(409, "Conflict", "that post was already sent");
-    }
+    let _ = fs::remove_file(dir.join(format!("{raw_hash}.sent")));
     if let Err(e) = fs::write(dir.join(format!("{raw_hash}.approved")), format!("{raw_hash}\n")) {
         return json_error(500, "Internal Server Error", &format!("could not record the yes: {e}"));
     }
@@ -2237,7 +2235,22 @@ mod tests {
         assert_eq!(handle_post_approve(&base, &hash).0, 200);
         assert_eq!(fs::read_to_string(dir.join(format!("{hash}.approved"))).unwrap().trim(), hash);
         fs::write(dir.join(format!("{hash}.sent")), "").unwrap();
-        assert_eq!(handle_post_approve(&base, &hash).0, 409);
+        assert_eq!(handle_post_approve(&base, &hash).0, 200);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn post_list_shows_the_whole_text_that_was_hashed() {
+        let base = std::env::temp_dir().join(format!("reins_api_postfull_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let dir = base.join(".reins/state/posts");
+        fs::create_dir_all(&dir).unwrap();
+        let hash = "b".repeat(64);
+        let text = format!("To: demo\nItem: long.txt\n---\n{}BAD-TAIL-END", "x".repeat(5000));
+        fs::write(dir.join(format!("{hash}.preview")), &text).unwrap();
+        let body = String::from_utf8(handle_get_posts(&base).3).unwrap();
+        assert!(body.contains("BAD-TAIL-END"), "the tail past 2000 chars was cut");
+        assert!(body.contains("long.txt"));
         let _ = fs::remove_dir_all(&base);
     }
 }

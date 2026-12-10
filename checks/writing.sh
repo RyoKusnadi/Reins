@@ -19,7 +19,7 @@ base=http://127.0.0.1:$port
 printf 'one\ntwo\n' > "$tmp/proj/code.txt"
 
 doc() { printf '%s\n' "$2" > "$tmp/proj/$1.md"; }
-run() { "$check" "$tmp/proj/$1.md" --root "$tmp/proj" > "$tmp/out" 2>&1; }
+run() { "$check" "$tmp/proj/$1.md" --root "$tmp/proj" --allow-local > "$tmp/out" 2>&1; }
 
 doc good "# Good
 
@@ -35,6 +35,9 @@ exit 9
 run good || fail "the good document failed: $(tail -1 "$tmp/out")"
 grep -q "not run" "$tmp/out" || fail "the skipped block was not listed"
 [ ! -e "$tmp/proj/made.txt" ] || fail "a shell block changed the real project"
+
+"$check" "$tmp/proj/good.md" --root "$tmp/proj" > "$tmp/out" 2>&1 && fail "a loopback link passed without --allow-local"
+grep -q "private" "$tmp/out" || fail "loopback link refused for the wrong reason: $(tail -1 "$tmp/out")"
 
 doc locallink "See [gone](missing.md)."
 doc fileline "See \`code.txt:9\`."

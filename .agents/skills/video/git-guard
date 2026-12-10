@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # video/git-guard [REPO]: fails when git status or the index shows any video file.
 repo=${1:-.}
-hits=$(git -C "$repo" status --porcelain --untracked-files=all 2> /dev/null | rg -i '\.(mp4|mov|m4v|webm|mkv|avi)$|(^|[ /])videos/')
+hits=$(git -C "$repo" status --porcelain --untracked-files=all 2> /dev/null | rg -i '\.(mp4|mov|m4v|webm|mkv|avi)$|(^.. |-> )"?videos/')
 [ -z "$hits" ] || { echo "$hits"; echo "video: git shows a video file. Videos never enter git."; exit 1; }
 tracked=$(git -C "$repo" ls-files 2> /dev/null | rg -i '\.(mp4|mov|m4v|webm|mkv|avi)$|^videos/')
 [ -z "$tracked" ] || { echo "$tracked"; echo "video: the index holds a video file. Videos never enter git."; exit 1; }

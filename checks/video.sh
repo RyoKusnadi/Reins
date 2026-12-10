@@ -48,6 +48,17 @@ git -C "$repo" rm -q --cached videos/demo.mp4
 cp "$tmp/good.mp4" "$repo/stray.mp4"
 "$guard" "$repo" > "$tmp/out" 2>&1 && fail "guard passed with an untracked video"
 rm "$repo/stray.mp4"
+mkdir -p "$repo/docs/videos"
+printf 'notes\n' > "$repo/docs/videos/notes.md"
+"$guard" "$repo" > "$tmp/out" 2>&1 || fail "guard false alarm on docs/videos/notes.md: $(tail -1 "$tmp/out")"
+git -C "$repo" add -f docs/videos/notes.md
+"$guard" "$repo" > "$tmp/out" 2>&1 || fail "guard false alarm on a tracked docs/videos/ note: $(tail -1 "$tmp/out")"
+git -C "$repo" rm -q --cached docs/videos/notes.md
+printf '' > "$repo/.gitignore"
+printf 'x\n' > "$repo/videos/notes.txt"
+"$guard" "$repo" > "$tmp/out" 2>&1 && fail "guard passed with a file in top-level videos/"
+rm "$repo/videos/notes.txt" "$repo/videos/demo.mp4"
+printf 'videos/\n' > "$repo/.gitignore"
 rg -qx 'videos/' .gitignore || fail "videos/ is not in .gitignore"
 "$guard" . > "$tmp/out" 2>&1 || fail "this repo shows a video file: $(tail -1 "$tmp/out")"
 echo "video ok"

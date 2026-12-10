@@ -127,7 +127,7 @@ def done_lock(action: str, job: str, plan: Path, main_dir: Path, *extra: str) ->
     if not tool.is_file():
         tool = main_dir / ".agents" / "skills" / "captain" / "done-lock"
     if not tool.is_file():
-        return subprocess.CompletedProcess([], 0, "", "")
+        return subprocess.CompletedProcess([], 1, "done-lock tool is missing", "")
     env = dict(os.environ, REINS_MAIN=str(main_dir))
     return subprocess.run([str(tool), action, job, "--plan", str(plan), *extra], capture_output=True, text=True, env=env)
 
@@ -158,6 +158,8 @@ def verify_lock(plan: Path, job: str, main_dir: Path, check_root: Path) -> int:
         elif sha256_bytes(target.read_bytes()) != expected_hash:
             drifts.append(f"locked done check modified: {rel}")
     done = done_lock("verify", job, plan, main_dir, "--if-approved")
+    if done.stderr:
+        print(done.stderr.strip(), file=sys.stderr)
     if done.returncode != 0:
         drifts.append(done.stdout.strip().splitlines()[-1] if done.stdout.strip() else "done-lock failed")
     if drifts:

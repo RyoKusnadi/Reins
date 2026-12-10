@@ -42,8 +42,23 @@ def target_command(main, target):
     return command
 
 
+VIDEO_SUFFIXES = {".mp4", ".mov", ".m4v", ".webm", ".mkv"}
+
+
+def has_video_magic(head):
+    return head[:4] == b"\x1a\x45\xdf\xa3" or head[4:8] in (b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip")
+
+
 def is_video(path):
-    return "videos" in Path(os.path.realpath(path)).parts or path.suffix.lower() in {".mp4", ".mov", ".m4v", ".webm", ".mkv"}
+    path = Path(path)
+    resolved = Path(os.path.realpath(path))
+    if "videos" in resolved.parts or resolved.suffix.lower() in VIDEO_SUFFIXES or path.suffix.lower() in VIDEO_SUFFIXES:
+        return True
+    try:
+        with resolved.open("rb") as fh:
+            return has_video_magic(fh.read(16))
+    except OSError:
+        return False
 
 
 def scan_clean(text):

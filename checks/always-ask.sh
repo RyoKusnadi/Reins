@@ -13,6 +13,8 @@ mkdir -p "$main/checks" "$main/plans/demo" "$main/tripwires"
 cp -R tripwires/. "$main/tripwires/"
 cp .agents/skills/gates/lock-job "$main/lock-job"
 chmod +x "$main/lock-job"
+mkdir -p "$main/.agents/skills/captain"
+cp .agents/skills/captain/done-lock "$main/.agents/skills/captain/done-lock"
 
 cat > "$main/checks/demo-done.sh" <<'EOF'
 #!/usr/bin/env bash

@@ -4,6 +4,7 @@ cd "$(dirname "$0")/.." || exit 1
 fail() { echo "$1"; exit 1; }
 preview=.agents/skills/posting/preview
 send=.agents/skills/posting/send
+sendabs=$PWD/$send
 [ -x "$preview" ] && [ -x "$send" ] || fail "missing posting/preview or posting/send"
 tmp=$(mktemp -d) && tmp=$(cd "$tmp" && pwd -P) || exit 1
 trap 'rm -rf "$tmp"' EXIT
@@ -52,4 +53,44 @@ rg -q "Hello from the workshop" "$tmp/sent.txt" || fail "target did not get the 
 rg -q "demo.*$hash.*sent" "$tmp/memory/posts.md" || fail "no log line in memory/posts.md"
 "$send" "$hash" > "$tmp/out" 2>&1 && fail "one approval sent twice"
 [ "$(sends)" = 1 ] || fail "second send ran the target again"
+
+ln -s videos/clip.mp4 "$tmp/note-link.txt"
+"$preview" "$tmp/note-link.txt" --to demo > "$tmp/out" 2>&1 && fail "preview accepted a symlink to a video"
+printf '\000\000\000\030ftypmp42 just text\n' > "$tmp/magic.txt"
+"$preview" "$tmp/magic.txt" --to demo > "$tmp/out" 2>&1 && fail "preview accepted a file with an MP4 magic number"
+printf '\032\105\337\243webm' > "$tmp/magic2.txt"
+"$preview" "$tmp/magic2.txt" --to demo > "$tmp/out" 2>&1 && fail "preview accepted a file with a WebM magic number"
+printf 'To: demo\nItem: note-link.txt\n---\nplain\n' > "$tmp/crafted"
+crafted=$(shasum -a 256 < "$tmp/crafted" | cut -d' ' -f1)
+cp "$tmp/crafted" "$tmp/.reins/state/posts/$crafted.preview"
+approve "$crafted"
+(cd "$tmp" && "$sendabs" "$crafted" > "$tmp/out" 2>&1) && fail "send ran an item that resolves into videos/"
+[ "$(sends)" = 1 ] || fail "target ran for a video item"
+
+printf 'To: demo\nItem: ok.txt\n---\ntoken AKIA%s\n' ABCDEFGHIJKLMNOP > "$tmp/crafted2"
+leak=$(shasum -a 256 < "$tmp/crafted2" | cut -d' ' -f1)
+cp "$tmp/crafted2" "$tmp/.reins/state/posts/$leak.preview"
+approve "$leak"
+"$send" "$leak" > "$tmp/out" 2>&1 && fail "send ran a preview with a key"
+printf 'garbage\n' > "$tmp/crafted3"
+bad=$(shasum -a 256 < "$tmp/crafted3" | cut -d' ' -f1)
+cp "$tmp/crafted3" "$tmp/.reins/state/posts/$bad.preview"
+approve "$bad"
+"$send" "$bad" > "$tmp/out" 2>&1 && fail "send ran a malformed preview"
+"$send" "$other" > "$tmp/out" 2>&1 && fail "send ran with no preview"
+for h in "$leak" "$bad" "$crafted" "$other"; do
+  rg -q "$h \| refused" "$tmp/memory/posts.md" || fail "refused attempt $h not logged"
+done
+rg -q "demo \| $hash \| sent" "$tmp/memory/posts.md" || fail "sent line has the wrong shape"
+rg -q "AKIA|Hello from" "$tmp/memory/posts.md" && fail "the log holds post content"
+rg -c "no approval" "$tmp/memory/posts.md" > /dev/null || fail "missing-approval refusal not logged"
+rg -q "night" "$tmp/memory/posts.md" || fail "night refusal not logged"
+rm -f "$tmp/.reins/state/posts/$hash.approved"
+
+"$preview" "$tmp/note.txt" --to demo > /dev/null || fail "second preview of the same text failed"
+approve "$hash"
+"$send" "$hash" > "$tmp/out" 2>&1 || fail "a new approval for an already sent hash did not send: $(tail -1 "$tmp/out")"
+[ "$(sends)" = 2 ] || fail "re-approval did not send exactly once more"
+"$send" "$hash" > "$tmp/out" 2>&1 && fail "re-approval sent twice"
+[ "$(sends)" = 2 ] || fail "second send after re-approval ran the target"
 echo "posting ok"

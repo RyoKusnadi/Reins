@@ -18,12 +18,15 @@ for _ in $(seq 50); do port=$(sed -n 's/.*port \([0-9]*\).*/\1/p' "$tmp/server.l
 export no_proxy=127.0.0.1 NO_PROXY=127.0.0.1
 base=http://127.0.0.1:$port
 claim() { printf '### %s\n- URL: %s\n- Quote: "%s"\n- Accessed: 2026-12-10\n- As of: 2026-11-01\n- Source: %s\n' "$1" "$2" "$3" "$4"; }
-run() { "$verify" "$@" > "$tmp/out" 2>&1; }
+run() { "$verify" "$@" --allow-local > "$tmp/out" 2>&1; }
 
 claim "Sky" "$base/a.html" 'The sky is blue, said the "expert".' primary > "$tmp/good.md"
 claim "Sky again" "$base/a.html" 'sky is blue' secondary >> "$tmp/good.md"
 run "$tmp/good.md" || fail "the true report failed: $(tail -1 "$tmp/out")"
 grep -q "primary sources: 1 of 2 (50%)" "$tmp/out" || fail "the primary share is wrong: $(grep primary "$tmp/out")"
+
+"$verify" "$tmp/good.md" > "$tmp/out" 2>&1 && fail "a loopback page passed without --allow-local"
+grep -q "private" "$tmp/out" || fail "loopback page refused for the wrong reason: $(tail -1 "$tmp/out")"
 
 claim "Wrong" "$base/a.html" 'the grass is green' primary > "$tmp/quote.md"
 claim "Dead" "$base/none.html" 'x' primary > "$tmp/dead.md"

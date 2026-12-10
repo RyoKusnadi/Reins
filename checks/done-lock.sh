@@ -73,9 +73,22 @@ sed -i '' 's|checks/demo-done.sh|checks/worktree-done.sh|' "$main/plans/demo-ste
 
 REINS_MAIN="$main" "$main/lock-job" --job demo "$main/plans/demo-step/plan.md" >/dev/null 2>&1 && fail "lock-job succeeded without REINS_HANDS_ON=1"
 
+REINS_HANDS_ON=1 REINS_MAIN="$main" "$main/lock-job" --job demo "$main/plans/demo-step/plan.md" >/dev/null 2>&1 && fail "lock-job passed with the done-lock tool missing"
+mkdir -p "$main/.agents/skills/captain"
+cp .agents/skills/captain/done-lock "$main/.agents/skills/captain/done-lock"
+chmod +x "$main/.agents/skills/captain/done-lock"
 REINS_HANDS_ON=1 REINS_MAIN="$main" "$main/lock-job" --job demo "$main/plans/demo-step/plan.md" >/dev/null 2>&1 || fail "lock-job failed with --job demo and REINS_HANDS_ON=1"
+[ -s "$main/.reins/state/demo.done-lock" ] || fail "lock-job stored no done-lock hash"
 [ -f "$main/.reins/locks/demo.json" ] || fail "lock-job did not create .reins/locks/demo.json"
 REINS_MAIN="$main" "$main/lock-job" --job demo --verify "$main/plans/demo-step/plan.md" >/dev/null 2>&1 || fail "lock-job --verify failed against worktree check"
+
+mv "$main/.agents/skills/captain/done-lock" "$tmp/done-lock.tool"
+REINS_MAIN="$main" "$main/lock-job" --job demo --verify "$main/plans/demo-step/plan.md" >/dev/null 2>&1 && fail "lock-job --verify passed with the done-lock tool missing"
+mv "$tmp/done-lock.tool" "$main/.agents/skills/captain/done-lock"
+mv "$main/.reins/state/demo.done-lock" "$tmp/stored-hash"
+REINS_MAIN="$main" "$main/lock-job" --job demo --verify "$main/plans/demo-step/plan.md" > "$tmp/out" 2> "$tmp/err" || fail "an old lock with no stored done hash broke"
+rg -q "^done-lock: no approved hash for demo; approve the plan again to lock its done checks$" "$tmp/err" || fail "no stderr warning for an old lock: $(cat "$tmp/err")"
+mv "$tmp/stored-hash" "$main/.reins/state/demo.done-lock"
 
 cp "$main/plans/demo-step/plan.md" "$tmp/plan.bak"
 sed -i '' 's/Low. Demo only./Low. Touches production auth too./' "$main/plans/demo-step/plan.md"

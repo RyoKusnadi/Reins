@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """writing/check DOC: fail on dead links, placeholders, long sentences and failing shell blocks."""
 import argparse
+import ipaddress
+import socket
 import concurrent.futures
 import os
 import re
@@ -10,6 +12,7 @@ import sys
 import tempfile
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 from pathlib import Path
 
 SANDBOX = Path(__file__).resolve().parents[1] / "autopilot" / "sandbox"
@@ -23,6 +26,38 @@ LINK = re.compile(r"(?<!!)\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)|!\[[^\]]*\]\
 BARE_URL = re.compile(r"https?://[^\s)>\]\"'`]+")
 FILE_LINE = re.compile(r"`?((?:[\w.-]+/)*[\w.-]+\.\w+):(\d+)(?:-\d+)?`?")
 SKIP_COPY = {".git", ".reins", "node_modules", "target", "__pycache__"}
+
+
+ALLOW_LOCAL = False
+
+
+def private_host(url):
+    """Return the host name when it resolves to a private, loopback or link-local address."""
+    host = urlsplit(url).hostname
+    if not host:
+        return None
+    try:
+        found = socket.getaddrinfo(host, None)
+    except (OSError, UnicodeError):
+        return None
+    for info in found:
+        addr = ipaddress.ip_address(info[4][0].split("%")[0])
+        if addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_reserved or addr.is_multicast or addr.is_unspecified:
+            return host
+    return None
+
+
+class GuardedRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not ALLOW_LOCAL and private_host(newurl):
+            raise urllib.error.URLError("redirect to a private, loopback or link-local host")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def open_url(request, timeout):
+    if not ALLOW_LOCAL and private_host(request.full_url):
+        raise urllib.error.URLError("private, loopback or link-local host")
+    return urllib.request.build_opener(GuardedRedirects).open(request, timeout=timeout)
 
 
 def split_doc(text):
@@ -56,7 +91,7 @@ def check_web(url):
     for method in ("HEAD", "GET"):
         request = urllib.request.Request(url, method=method, headers={"User-Agent": "reins-writing-check"})
         try:
-            with urllib.request.urlopen(request, timeout=WEB_TIMEOUT) as reply:
+            with open_url(request, WEB_TIMEOUT) as reply:
                 if reply.status < 400:
                     return None
         except urllib.error.HTTPError as err:
@@ -116,7 +151,10 @@ def main():
     parser = argparse.ArgumentParser(description="Check a document.")
     parser.add_argument("doc")
     parser.add_argument("--root", help="project folder for file:line links and shell blocks (default: the git root of the document)")
+    parser.add_argument("--allow-local", action="store_true", help="tests only: allow private, loopback and link-local hosts")
     args = parser.parse_args()
+    global ALLOW_LOCAL
+    ALLOW_LOCAL = args.allow_local
     doc = Path(args.doc).resolve()
     if not doc.is_file():
         print(f"writing/check cannot run: document not found: {args.doc}")

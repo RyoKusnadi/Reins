@@ -25,7 +25,7 @@ def main():
     main = main_dir()
     target_command(main, args.to)
     try:
-        body = item.read_text(encoding="utf-8")
+        body = item.read_bytes().decode("utf-8")
     except UnicodeDecodeError:
         fail("posting: the item is not text")
     text = f"To: {args.to}\nItem: {item.name}\n---\n{body}"
@@ -36,6 +36,8 @@ def main():
     folder = posts_dir(main)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / f"{digest}.preview").write_bytes(data)
+    (folder / f"{digest}.sent").unlink(missing_ok=True)
+    (folder / f"{digest}.sent").unlink(missing_ok=True)
     print(f"Preview: .reins/state/posts/{digest}.preview")
     print(f"Approve this hash in the app, then run posting/send {digest}")
     print(digest)

@@ -61,7 +61,7 @@ def main():
         return
     if not lock.is_file():
         if args.if_approved:
-            print(f"done-lock: no approval stored for {args.job}, skipped")
+            print(f"done-lock: no approved hash for {args.job}; approve the plan again to lock its done checks", file=sys.stderr)
             return
         fail(f"done-lock: the Done checks of {args.job} were never approved. Approve the plan first.")
     if lock.read_text(encoding="utf-8").strip() != digest:
