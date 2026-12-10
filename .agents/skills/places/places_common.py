@@ -15,8 +15,10 @@ TRIPWIRE_FILES = [
     ".claude/settings.json",
     ".agents/hooks.json",
     ".cursor/hooks.json",
+    ".cursor/rules/",
     ".codex/hooks.json",
-    ".opencode/plugins/reins-tripwires.ts",
+    ".github/hooks/reins.json",
+    ".opencode/plugins/reins.js",
 ]
 NOTE_DIRS = ["plans", "research", "reviews", "memory"]
 NPM_PLACEHOLDER = re.compile(r"no test specified", re.I)

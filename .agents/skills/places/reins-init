@@ -55,7 +55,29 @@ def agents_text(project: Path, found: dict) -> bytes:
     return text.encode("utf-8")
 
 
-def plan_changes(project: Path, found: dict) -> tuple[dict[str, bytes], list[str], list[str]]:
+def workshop_files(rel: str) -> dict[str, bytes]:
+    source = WORKSHOP / rel.rstrip("/")
+    if source.is_symlink() or not source.exists():
+        return {}
+    if source.is_file():
+        return {rel: source.read_bytes()}
+    found: dict[str, bytes] = {}
+    for base, dirs, names in os.walk(source):
+        dirs[:] = [d for d in dirs if d != "__pycache__" and not Path(base, d).is_symlink()]
+        for name in names:
+            path = Path(base, name)
+            if path.is_symlink() or name.endswith(".pyc"):
+                continue
+            found[str(path.relative_to(WORKSHOP))] = path.read_bytes()
+    return found
+
+
+def plan_hash(writes: dict[str, bytes], kept: list[str], needs_yes: list[str]) -> str:
+    plan = {"writes": {rel: sha256_bytes(data) for rel, data in sorted(writes.items())}, "kept": sorted(kept), "needs_yes": sorted(needs_yes)}
+    return sha256_bytes(json.dumps(plan, sort_keys=True).encode("utf-8"))
+
+
+def plan_changes(project: Path, found: dict, with_workshop: bool = False) -> tuple[dict[str, bytes], list[str], list[str]]:
     writes: dict[str, bytes] = {}
     kept: list[str] = []
     needs_yes: list[str] = []
@@ -88,6 +110,13 @@ def plan_changes(project: Path, found: dict) -> tuple[dict[str, bytes], list[str
     else:
         writes[".gitignore"] = GITIGNORE.encode("utf-8")
     for rel in TRIPWIRE_FILES:
+        if with_workshop and not exists_or_link(project / rel.rstrip("/")):
+            copies = workshop_files(rel)
+            for name, data in copies.items():
+                inside(project, name)
+                writes[name] = data
+            if copies:
+                continue
         if not exists_or_link(project / rel.rstrip("/")):
             needs_yes.append(f"tripwire or hook `{rel}`: copy it from the workshop by hand")
     return writes, kept, needs_yes
@@ -98,6 +127,8 @@ def main() -> int:
     parser.add_argument("--project", required=True)
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--with-workshop", action="store_true", help="also copy the tripwires and hook files from the workshop")
+    parser.add_argument("--expect-hash", help="with --apply: refuse unless the plan still has this hash")
     args = parser.parse_args()
 
     project = Path(args.project).resolve()
@@ -110,10 +141,14 @@ def main() -> int:
 
     found = detect(project)
     try:
-        writes, kept, needs_yes = plan_changes(project, found)
+        writes, kept, needs_yes = plan_changes(project, found, args.with_workshop)
     except ValueError as err:
         print(f"reins-init: refused, a link points outside the project: {err}", file=sys.stderr)
         return 1
+    digest = plan_hash(writes, kept, needs_yes)
+    if args.apply and args.expect_hash and args.expect_hash != digest:
+        print("reins-init: the project changed since the preview, look again", file=sys.stderr)
+        return 3
     commands: dict[str, str] = {}
     left_out: dict[str, str] = {}
     for kind in ("test", "lint"):
@@ -135,7 +170,7 @@ def main() -> int:
         manifest = manifest if isinstance(manifest, dict) else {}
         files = manifest.get("files") if isinstance(manifest.get("files"), dict) else {}
         for rel, data in writes.items():
-            mode = 0o755 if rel.startswith("checks/") else 0o644
+            mode = 0o755 if rel.startswith(("checks/", "tripwires/")) else 0o644
             atomic_write(inside(project, rel), data, mode)
             files[rel] = sha256_bytes(data)
         manifest.update({
@@ -150,6 +185,7 @@ def main() -> int:
     report = {
         "project": str(project),
         "applied": args.apply,
+        "hash": digest,
         "languages": found["languages"],
         "test": found["test"],
         "lint": found["lint"],
