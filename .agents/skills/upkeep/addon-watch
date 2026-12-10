@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Turn security advisories for your add-ons into asks in the inbox. Reads OSV scanner JSON; installs nothing."""
+import argparse
+import fcntl
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from upkeep_common import Refused, command, find_board, now, read_json, render_weekly_plist, resolve_repo, upkeep_section, write_json  # noqa: E402
+
+MAX_INPUT = 20 * 1024 * 1024
+MAX_SEEN = 5000
+NAME_RE = re.compile(r"^@?[A-Za-z0-9][A-Za-z0-9._+/-]{0,127}$")
+VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$")
+ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+ECOSYSTEMS = {"npm": "npm", "pypi": "PyPI", "crates.io": "crates.io", "cargo": "crates.io", "go": "Go", "rubygems": "RubyGems"}
+RUNNER_ECOSYSTEM = {"npx": "npm", "bunx": "npm", "pnpx": "npm", "uvx": "PyPI"}
+
+
+def clean_ecosystem(raw) -> str | None:
+    return ECOSYSTEMS.get(raw.split(":")[0].strip().lower()) if isinstance(raw, str) else None
+
+
+def affected(data) -> list[dict]:
+    found = []
+    results = data.get("results") if isinstance(data, dict) else None
+    for result in results if isinstance(results, list) else []:
+        for pkg in result.get("packages", []) if isinstance(result, dict) else []:
+            info = pkg.get("package") if isinstance(pkg, dict) else None
+            if not isinstance(info, dict):
+                continue
+            name, version, eco = info.get("name"), info.get("version"), clean_ecosystem(info.get("ecosystem"))
+            if not (isinstance(name, str) and NAME_RE.fullmatch(name) and isinstance(version, str) and VERSION_RE.fullmatch(version) and eco):
+                continue
+            for vuln in pkg.get("vulnerabilities", []):
+                vid = vuln.get("id") if isinstance(vuln, dict) else None
+                if isinstance(vid, str) and ID_RE.fullmatch(vid):
+                    found.append({"ecosystem": eco, "name": name, "version": version, "id": vid})
+    return found
+
+
+def pinned_packages(repo: Path) -> list[dict]:
+    lock = read_json(repo / "pins.lock") or {}
+    mcp = read_json(repo / ".mcp.json") or {}
+    servers = mcp.get("mcpServers") if isinstance(mcp.get("mcpServers"), dict) else {}
+    found = []
+    for pin in lock.get("pins", []) if isinstance(lock.get("pins"), list) else []:
+        if not (isinstance(pin, dict) and pin.get("kind") == "mcp"):
+            continue
+        server = servers.get(pin.get("name"))
+        if not isinstance(server, dict):
+            continue
+        eco = RUNNER_ECOSYSTEM.get(Path(str(server.get("command", ""))).name)
+        for arg in server.get("args", []) if isinstance(server.get("args"), list) else []:
+            name, _, version = str(arg).rpartition("@")
+            if eco and name and NAME_RE.fullmatch(name) and VERSION_RE.fullmatch(version):
+                found.append({"ecosystem": eco, "name": name, "version": version})
+                break
+    return found
+
+
+def read_scan(repo: Path, section: dict, file_arg: str | None, pinned_file: Path) -> object:
+    if file_arg:
+        path = Path(file_arg)
+        if path.stat().st_size > MAX_INPUT:
+            raise Refused("the scan is too big")
+        raw = path.read_bytes()
+    else:
+        words = command(section, "command")
+        if not words:
+            raise Refused("set upkeep.addon_watch.command (your OSV-Scanner command) in .reins/settings.json, or pass --file")
+        words = [str(pinned_file) if w == "{pinned}" else w for w in words]
+        try:
+            res = subprocess.run(words, cwd=repo, capture_output=True, timeout=600, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired) as err:
+            raise Refused(f"the scanner didn't run: {err}")
+        if res.returncode not in (0, 1):
+            raise Refused(f"the scanner failed ({res.returncode}): {res.stderr.decode(errors='replace').strip()[-200:]}")
+        raw = res.stdout
+        if len(raw) > MAX_INPUT:
+            raise Refused("the scanner printed too much")
+    try:
+        return json.loads(raw.decode("utf-8", errors="replace") or "{}")
+    except json.JSONDecodeError as err:
+        raise Refused(f"the scan isn't JSON: {err}")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--repo")
+    ap.add_argument("--file", help="OSV scanner JSON instead of running the scanner command")
+    ap.add_argument("--now", type=float)
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--render-plist", action="store_true", help="print a weekly timer file; installing it needs your yes")
+    args = ap.parse_args()
+    try:
+        repo = resolve_repo(args.repo)
+        section = upkeep_section(repo, "addon_watch")
+        if args.render_plist:
+            print(render_weekly_plist("addon-watch", repo, [str(Path(__file__).resolve()), "--repo", str(repo)]), end="")
+            return 0
+        pins = pinned_packages(repo)
+        with tempfile.TemporaryDirectory() as tmp:
+            pinned_file = Path(tmp) / "pinned.json"
+            pinned_file.write_text(json.dumps(pins), encoding="utf-8")
+            hits = affected(read_scan(repo, section, args.file, pinned_file))
+        pinned_keys = {(p["ecosystem"], p["name"], p["version"]) for p in pins}
+        seen_path = repo / ".reins" / "upkeep" / "addon-seen.json"
+        seen_path.parent.mkdir(parents=True, exist_ok=True)
+        lock = open(seen_path.parent / "addon-watch.lock", "a")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("addon-watch: another run is going; this one stops")
+            return 0
+        seen = (read_json(seen_path) or {}).get("seen")
+        seen = seen if isinstance(seen, dict) else {}
+        at = now(args.now)
+        failed = False
+        for hit in hits:
+            key = f"{hit['ecosystem']}:{hit['name']}@{hit['version']}:{hit['id']}"
+            if key in seen:
+                continue
+            pinned = " (a pinned add-on)" if (hit["ecosystem"], hit["name"], hit["version"]) in pinned_keys else ""
+            text = f"Check add-on {hit['name']} {hit['version']} ({hit['ecosystem']}){pinned}: advisory {hit['id']}"
+            if args.dry_run:
+                print(f"addon-watch: would file {key}")
+                continue
+            res = subprocess.run([*find_board(), "--repo", str(repo), "ask", "--text", text, "--source", "upkeep"],
+                                 capture_output=True, text=True, timeout=60)
+            if res.returncode == 0:
+                try:
+                    ask_id = json.loads(res.stdout).get("id", "?")
+                except json.JSONDecodeError:
+                    ask_id = "?"
+                seen[key] = {"at": at, "ask": ask_id}
+                print(f"addon-watch: filed {key} as {ask_id}")
+            elif "tripwire" in res.stderr:
+                seen[key] = {"at": at, "ask": "refused"}
+                print(f"addon-watch: skipped {key} (it asks to change tripwires)")
+            else:
+                failed = True
+                print(f"addon-watch: {key} wasn't filed: {res.stderr.strip()[-200:]}", file=sys.stderr)
+            newest = dict(sorted(seen.items(), key=lambda kv: kv[1].get("at", 0))[-MAX_SEEN:])
+            write_json(seen_path, {"seen": newest})
+        if not hits:
+            print("addon-watch: no affected add-ons")
+        return 2 if failed else 0
+    except Refused as err:
+        print(f"addon-watch: {err}", file=sys.stderr)
+        return 2
+    except (OSError, subprocess.TimeoutExpired) as err:
+        print(f"addon-watch: {err}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

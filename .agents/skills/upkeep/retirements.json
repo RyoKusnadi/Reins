@@ -1,0 +1,4 @@
+{
+  "format": "Add one entry per model you use that has a published retirement date: {\"model\": \"exact-model-id\", \"retires\": \"YYYY-MM-DD\", \"note\": \"where the date came from\"}",
+  "retirements": []
+}

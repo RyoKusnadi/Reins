@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""Try a new AI model on the Reviewer's evals against the current one. Costs money, so it needs --spend-ok. Never switches a model."""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import date, datetime
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from upkeep_common import Refused, resolve_repo, upkeep_section  # noqa: E402
+
+HERE = Path(__file__).resolve().parent
+EVAL = HERE.parent / "reviewer" / "eval"
+RETIREMENTS = HERE / "retirements.json"
+TASKS = ("planted", "clean")
+TOOLS = ("agy", "claude")
+ALIASES = {"opus", "sonnet", "haiku", "fable", "default", "best", "latest", "auto", "pro", "flash", "fast", "small", "large"}
+EXACT_ID = re.compile(r"^[a-z][a-z0-9]*(?:[-.][a-z0-9]+)+$")
+RETIRE_WARN_DAYS = 60
+
+
+def check_exact(model: str) -> str:
+    if model in ALIASES or not EXACT_ID.fullmatch(model) or not re.search(r"\d", model):
+        raise Refused(f"{model!r} isn't an exact model ID (an alias like opus can change under you); use the full ID")
+    return model
+
+
+def run_once(tool: str, model: str, task: str, timeout: int) -> tuple[bool, float]:
+    env = dict(os.environ, REINS_REVIEW_TOOL=tool)
+    for tier in ("TOP", "STANDARD"):
+        env[f"REINS_MODEL_{tier}_{tool.upper()}"] = model
+    with tempfile.TemporaryDirectory() as work:
+        started = time.monotonic()
+        try:
+            res = subprocess.run([str(EVAL), task, str(Path(work) / "result.md")], env=env, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL)
+            passed = res.returncode == 0
+        except subprocess.TimeoutExpired:
+            passed = False
+        return passed, time.monotonic() - started
+
+
+def score(tool: str, model: str, runs: int, timeout: int) -> dict:
+    results = {task: [] for task in TASKS}
+    seconds = []
+    for task in TASKS:
+        for _ in range(runs):
+            passed, took = run_once(tool, model, task, timeout)
+            results[task].append(passed)
+            seconds.append(took)
+    total = sum(len(v) for v in results.values())
+    return {
+        "model": model,
+        "pass_rate": sum(sum(v) for v in results.values()) / total,
+        "pass_k": sum(all(v) for v in results.values()) / len(TASKS),
+        "seconds": sum(seconds) / len(seconds),
+        "by_task": {task: f"{sum(v)}/{len(v)}" for task, v in results.items()},
+    }
+
+
+def table(rows: list[tuple[str, dict]], runs: int) -> str:
+    lines = [f"{'model':<36} {'pass^' + str(runs):>7} {'pass rate':>10} {'sec/run':>8}  by task"]
+    for label, row in rows:
+        by_task = ", ".join(f"{task} {got}" for task, got in row["by_task"].items())
+        lines.append(f"{label:<36} {row['pass_k']:>7.0%} {row['pass_rate']:>10.0%} {row['seconds']:>8.1f}  {by_task}")
+    return "\n".join(lines)
+
+
+def trial(args) -> int:
+    tool = args.tool
+    new, current = check_exact(args.model), check_exact(args.current)
+    if new == current:
+        raise Refused("the new and current model are the same")
+    total = 2 * len(TASKS) * args.runs
+    if not args.spend_ok:
+        raise Refused(f"this runs {total} real reviews ({args.runs} per task on each of 2 models) and costs money; pass --spend-ok to go ahead")
+    if not EVAL.is_file():
+        raise Refused("the reviewer eval is missing")
+    old_row = score(tool, current, args.runs, args.timeout)
+    new_row = score(tool, new, args.runs, args.timeout)
+    print(table([(f"{current} (current)", old_row), (f"{new} (new)", new_row)], args.runs))
+    lower = new_row["pass_rate"] < old_row["pass_rate"] or new_row["pass_k"] < old_row["pass_k"]
+    if lower:
+        print(f"keep {current}: {new} scored lower. Nothing was switched.")
+    else:
+        print(f"{new} scored as well as {current}. Nothing was switched; that is your call.")
+    return 0
+
+
+def models_in_use(repo: Path, given: list[str]) -> list[str]:
+    found = list(given)
+    found += [v for k, v in os.environ.items() if k.startswith("REINS_MODEL_") and v]
+    listed = upkeep_section(repo, "models").get("in_use", [])
+    if isinstance(listed, list):
+        found += [m for m in listed if isinstance(m, str)]
+    return sorted(set(found))
+
+
+def retire_check(args) -> int:
+    repo = resolve_repo(args.repo)
+    path = Path(args.file) if args.file else RETIREMENTS
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        entries = data["retirements"]
+        dated = {e["model"]: (date.fromisoformat(e["retires"]), str(e.get("note", ""))[:100]) for e in entries}
+    except (OSError, ValueError, KeyError, TypeError) as err:
+        raise Refused(f"the retirement list can't be read: {err}")
+    today = datetime.strptime(args.today, "%Y-%m-%d").date() if args.today else date.today()
+    warned = 0
+    for model in models_in_use(repo, args.in_use):
+        if model in dated:
+            when, note = dated[model]
+            left = (when - today).days
+            if left <= RETIRE_WARN_DAYS:
+                state = f"retired {-left} days ago" if left < 0 else f"retires in {left} days ({when})"
+                print(f"retire-check: WARN {model} {state}. {note}".rstrip())
+                warned += 1
+    if not warned:
+        print(f"retire-check: no model in use retires within {RETIRE_WARN_DAYS} days")
+    return 1 if warned else 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--repo")
+    sub = ap.add_subparsers(dest="cmd")
+    retire = sub.add_parser("retire-check", help="warn when a model in use retires within 60 days")
+    retire.add_argument("--in-use", action="append", default=[], metavar="MODEL")
+    retire.add_argument("--file")
+    retire.add_argument("--today")
+    ap.add_argument("--tool", choices=TOOLS)
+    ap.add_argument("--model")
+    ap.add_argument("--current")
+    ap.add_argument("--runs", type=int, default=3)
+    ap.add_argument("--timeout", type=int, default=900)
+    ap.add_argument("--spend-ok", action="store_true")
+    args = ap.parse_args()
+    try:
+        if args.cmd == "retire-check":
+            return retire_check(args)
+        if not (args.tool and args.model and args.current):
+            raise Refused("usage: model-trial --tool agy|claude --model NEW --current OLD [--runs 3] --spend-ok")
+        if not 1 <= args.runs <= 20:
+            raise Refused("--runs must be from 1 to 20")
+        return trial(args)
+    except Refused as err:
+        print(f"model-trial: {err}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

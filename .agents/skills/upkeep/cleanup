@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+"""Tidy the workshop by moving, never deleting: old logs, old brief videos and finished job copies go to .reins/trash/DATE/.
+
+  cleanup [--apply]    list what would move (a dry run), or move it
+  cleanup restore DATE put a day's trash back
+  cleanup purge        delete old logs and videos from trash, only if upkeep.cleanup.purge is on
+  cleanup backup       write a verified git bundle of every branch
+"""
+import argparse
+import json
+import shutil
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from upkeep_common import Refused, board_jobs, number, now, render_weekly_plist, resolve_repo, upkeep_section, write_json  # noqa: E402
+
+VIDEO_SUFFIXES = {".mp4", ".mov", ".webm", ".m4v", ".mkv"}
+DELETABLE_KINDS = {"log", "video"}
+
+
+def git(repo: Path, *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(cwd or repo), *args], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+
+def old_files(folder: Path, days: float, at: float, suffixes=None) -> list[Path]:
+    if not folder.is_dir() or folder.is_symlink():
+        return []
+    found = []
+    for path in sorted(folder.rglob("*")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        if suffixes is not None and path.suffix.lower() not in suffixes:
+            continue
+        if at - path.stat().st_mtime > days * 86400:
+            found.append(path)
+    return found
+
+
+def tracked(repo: Path, path: Path) -> bool:
+    return git(repo, "ls-files", "--error-unmatch", "--", str(path)).returncode == 0
+
+
+def locked_worktrees(repo: Path) -> set[str]:
+    out = git(repo, "worktree", "list", "--porcelain").stdout
+    locked, current = set(), None
+    for line in out.splitlines():
+        if line.startswith("worktree "):
+            current = str(Path(line[9:]).resolve())
+        elif line.startswith("locked") and current:
+            locked.add(current)
+    return locked
+
+
+def finished_jobs(repo: Path) -> list[Path]:
+    root = repo / ".reins" / "jobs"
+    if not root.is_dir():
+        return []
+    board = board_jobs(repo)
+    locked = locked_worktrees(repo)
+    found = []
+    for folder in sorted(root.iterdir()):
+        job = folder.name
+        if folder.is_symlink() or not folder.is_dir() or board.get(job, {}).get("status") != "done":
+            continue
+        if str(folder.resolve()) in locked:
+            continue
+        if git(repo, "merge-base", "--is-ancestor", f"job/{job}", "main").returncode != 0:
+            continue
+        head = git(repo, "rev-parse", "--abbrev-ref", "HEAD", cwd=folder)
+        if head.stdout.strip() != f"job/{job}":
+            continue
+        if git(repo, "status", "--porcelain", "--ignored=no", cwd=folder).stdout.strip():
+            continue
+        found.append(folder)
+    return found
+
+
+def plan_moves(repo: Path, at: float) -> list[dict]:
+    section = upkeep_section(repo, "cleanup")
+    log_days = number(section, "log_days", 14, 1, 3650)
+    video_days = number(section, "video_days", 30, 1, 3650)
+    moves = [{"kind": "log", "from": p} for p in old_files(repo / ".reins" / "logs", log_days, at)]
+    moves += [{"kind": "video", "from": p} for p in old_files(repo / "memory" / "briefs", video_days, at, VIDEO_SUFFIXES) if not tracked(repo, p)]
+    moves += [{"kind": "job", "from": p} for p in finished_jobs(repo)]
+    return moves
+
+
+def trash_day(repo: Path, day: str) -> Path:
+    return repo / ".reins" / "trash" / day
+
+
+def load_manifest(folder: Path) -> list[dict]:
+    try:
+        items = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))["items"]
+    except (OSError, ValueError, KeyError):
+        return []
+    return [i for i in items if isinstance(i, dict) and {"kind", "from", "to"} <= set(i)]
+
+
+def inside(repo: Path, rel: str) -> Path:
+    path = (repo / rel).resolve()
+    if repo.resolve() not in path.parents:
+        raise Refused(f"a manifest path leaves the workshop: {rel}")
+    return path
+
+
+def move_one(repo: Path, kind: str, src: Path, dest: Path) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if kind == "job":
+        res = git(repo, "worktree", "move", str(src), str(dest))
+        if res.returncode != 0:
+            raise Refused(f"git couldn't move {src.name}: {res.stderr.strip()[-200:]}")
+    else:
+        shutil.move(str(src), str(dest))
+
+
+def apply_moves(repo: Path, moves: list[dict], day: str) -> None:
+    folder = trash_day(repo, day)
+    items = load_manifest(folder)
+    for move in moves:
+        rel = move["from"].relative_to(repo).as_posix()
+        dest = folder / "items" / rel
+        if dest.exists():
+            print(f"cleanup: skipped {rel} (already in today's trash)")
+            continue
+        move_one(repo, move["kind"], move["from"], dest)
+        items.append({"kind": move["kind"], "from": rel, "to": dest.relative_to(repo).as_posix()})
+        write_json(folder / "manifest.json", {"date": day, "items": items})
+        print(f"cleanup: moved {move['kind']} {rel}")
+
+
+def restore(repo: Path, day: str) -> int:
+    folder = trash_day(repo, day)
+    items = load_manifest(folder)
+    if not items:
+        raise Refused(f"nothing in the trash for {day}")
+    left = []
+    for item in reversed(items):
+        src, dest = inside(repo, item["to"]), inside(repo, item["from"])
+        if not src.exists():
+            print(f"cleanup: {item['from']} is gone from the trash (purged?)")
+            continue
+        if dest.exists():
+            print(f"cleanup: left {item['from']} in the trash (something is there now)")
+            left.append(item)
+            continue
+        move_one(repo, item["kind"], src, dest)
+        print(f"cleanup: restored {item['kind']} {item['from']}")
+    left.reverse()
+    if left:
+        write_json(folder / "manifest.json", {"date": day, "items": left})
+    else:
+        shutil.rmtree(folder, ignore_errors=True)
+    return 0
+
+
+def purge(repo: Path, at: float) -> int:
+    section = upkeep_section(repo, "cleanup")
+    if section.get("purge") is not True:
+        raise Refused("purge is off; set upkeep.cleanup.purge to true in .reins/settings.json first")
+    purge_days = number(section, "purge_days", 30, 1, 3650)
+    trash = repo / ".reins" / "trash"
+    removed = 0
+    for folder in sorted(trash.iterdir()) if trash.is_dir() else []:
+        try:
+            stamp = datetime.strptime(folder.name, "%Y-%m-%d").timestamp()
+        except ValueError:
+            continue
+        if at - stamp <= purge_days * 86400:
+            continue
+        kept = []
+        for item in load_manifest(folder):
+            path = inside(repo, item["to"])
+            if item["kind"] in DELETABLE_KINDS and path.is_file() and not path.is_symlink():
+                path.unlink()
+                removed += 1
+                print(f"cleanup: deleted {item['kind']} {item['from']}")
+            elif path.exists():
+                kept.append(item)
+        if kept:
+            write_json(folder / "manifest.json", {"date": folder.name, "items": kept})
+    print(f"cleanup: purged {removed} file(s)")
+    return 0
+
+
+def time_machine_note(repo: Path) -> str:
+    try:
+        res = subprocess.run(["tmutil", "isexcluded", str(repo)], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return "Time Machine: can't tell (tmutil didn't run)"
+    if "[Excluded]" in res.stdout:
+        return "Time Machine: skips the workshop, so these bundles are the only backup"
+    if "[Included]" in res.stdout:
+        return "Time Machine: backs up the workshop too"
+    return "Time Machine: can't tell"
+
+
+def backup(repo: Path, at: float) -> int:
+    keep = int(number(upkeep_section(repo, "cleanup"), "keep_backups", 7, 1, 1000))
+    folder = repo / ".reins" / "backups"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"reins-{time.strftime('%Y%m%d-%H%M%S', time.localtime(at))}.bundle"
+    made = git(repo, "bundle", "create", str(target), "--all")
+    if made.returncode != 0:
+        target.unlink(missing_ok=True)
+        raise Refused(f"git bundle failed: {made.stderr.strip()[-200:]}")
+    checked = git(repo, "bundle", "verify", str(target))
+    if checked.returncode != 0:
+        target.unlink(missing_ok=True)
+        raise Refused(f"the new bundle didn't verify: {checked.stderr.strip()[-200:]}")
+    print(f"cleanup: backed up and verified {target.relative_to(repo)}")
+    for old in sorted(folder.glob("reins-*.bundle"))[:-keep]:
+        old.unlink()
+        print(f"cleanup: dropped old backup {old.name}")
+    print(f"cleanup: {time_machine_note(repo)}")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("action", nargs="?", choices=["restore", "purge", "backup"])
+    ap.add_argument("date", nargs="?")
+    ap.add_argument("--repo")
+    ap.add_argument("--apply", action="store_true")
+    ap.add_argument("--now", type=float)
+    ap.add_argument("--render-plist", action="store_true", help="print a weekly timer file; installing it needs your yes")
+    args = ap.parse_args()
+    try:
+        repo = resolve_repo(args.repo)
+        at = now(args.now)
+        day = time.strftime("%Y-%m-%d", time.localtime(at))
+        if args.render_plist:
+            script = str(Path(__file__).resolve())
+            words = ["/bin/sh", "-c", f'"$0" --repo "$1" --apply && "$0" --repo "$1" backup', script, str(repo)]
+            print(render_weekly_plist("cleanup", repo, words), end="")
+            return 0
+        if args.action == "restore":
+            if not args.date:
+                raise Refused("usage: cleanup restore YYYY-MM-DD")
+            datetime.strptime(args.date, "%Y-%m-%d")
+            return restore(repo, args.date)
+        if args.action == "purge":
+            return purge(repo, at)
+        if args.action == "backup":
+            return backup(repo, at)
+        moves = plan_moves(repo, at)
+        if not args.apply:
+            for move in moves:
+                print(f"cleanup: would move {move['kind']} {move['from'].relative_to(repo)}")
+            print(f"cleanup: dry run, {len(moves)} item(s). Add --apply to move them")
+            return 0
+        apply_moves(repo, moves, day)
+        print(f"cleanup: moved {len(moves)} item(s) to .reins/trash/{day}/")
+        return 0
+    except ValueError:
+        print("cleanup: the date must look like 2026-12-10", file=sys.stderr)
+        return 2
+    except Refused as err:
+        print(f"cleanup: {err}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

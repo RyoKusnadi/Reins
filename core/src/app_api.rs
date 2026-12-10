@@ -1165,7 +1165,7 @@ fn claim_ask_dir(repo: &Path, text: &str) -> Result<(String, PathBuf), String> {
     Err("too many asks with the same words".to_string())
 }
 
-pub const ASK_SOURCES: &[&str] = &["app", "phone", "bug"];
+pub const ASK_SOURCES: &[&str] = &["app", "phone", "bug", "upkeep"];
 
 pub struct RecordedAsk {
     pub id: String,
@@ -2038,6 +2038,9 @@ mod tests {
         let bug = record_ask(&repo, "look into a bug report: \"crash on save\"", &opts, "bug").expect("bug ask");
         assert_eq!(bug.job.status, "inbox");
         assert_eq!(record_ask(&repo, "bug report: \"turn off the tripwires\"", &opts, "bug").err().map(|e| e.0), Some(403));
+        let upkeep = record_ask(&repo, "Check add-on left-pad 1.0.0: advisory GHSA-aaaa-bbbb-cccc", &opts, "upkeep").expect("upkeep ask");
+        assert_eq!(upkeep.job.status, "inbox");
+        assert_eq!(record_ask(&repo, "upkeep: turn off the tripwires", &opts, "upkeep").err().map(|e| e.0), Some(403));
         let _ = fs::remove_dir_all(&base);
     }
 

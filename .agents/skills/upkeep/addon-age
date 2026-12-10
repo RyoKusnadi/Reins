@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""addon-age ECOSYSTEM NAME [VERSION]: ask the registry if a package exists and how old the version is. Installs nothing.
+
+Exit 0 ok, 1 refused (missing, or younger than min_days), 2 can't tell.
+"""
+import argparse
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from upkeep_common import Refused, number, resolve_repo, upkeep_section  # noqa: E402
+
+NAME_RE = re.compile(r"^@?[A-Za-z0-9][A-Za-z0-9._-]{0,100}(?:/[A-Za-z0-9][A-Za-z0-9._-]{0,100})?$")
+VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$")
+REGISTRIES = {
+    "npm": ("REINS_NPM_REGISTRY", "https://registry.npmjs.org"),
+    "pypi": ("REINS_PYPI_URL", "https://pypi.org/pypi"),
+    "crates": ("REINS_CRATES_URL", "https://crates.io/api/v1/crates"),
+}
+MAX_BODY = 20 * 1024 * 1024
+
+
+class Missing(Exception):
+    pass
+
+
+def fetch(url: str) -> dict:
+    req = urllib.request.Request(url, headers={"User-Agent": "reins-addon-age", "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as res:
+            body = res.read(MAX_BODY + 1)
+    except urllib.error.HTTPError as err:
+        if err.code == 404:
+            raise Missing()
+        raise Refused(f"the registry answered {err.code}")
+    except (urllib.error.URLError, OSError) as err:
+        raise Refused(f"the registry can't be reached: {err}")
+    if len(body) > MAX_BODY:
+        raise Refused("the registry answer is too big")
+    try:
+        data = json.loads(body)
+    except json.JSONDecodeError:
+        raise Refused("the registry didn't answer in JSON")
+    if not isinstance(data, dict):
+        raise Refused("the registry answer has the wrong shape")
+    return data
+
+
+def when(value) -> float:
+    if not isinstance(value, str):
+        raise Refused("the registry gave no release date for that version")
+    try:
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise Refused(f"the release date isn't a date: {value[:40]!r}")
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return stamp.timestamp()
+
+
+def released(eco: str, name: str, version: str | None) -> tuple[str, float]:
+    env, default = REGISTRIES[eco]
+    base = os.environ.get(env, default).rstrip("/")
+    quoted = urllib.parse.quote(name, safe="@") if eco == "npm" else urllib.parse.quote(name, safe="")
+    if eco == "npm":
+        data = fetch(f"{base}/{quoted}")
+        version = version or (data.get("dist-tags") or {}).get("latest")
+        times = data.get("time") or {}
+        if version not in times:
+            raise Missing()
+        return version, when(times[version])
+    if eco == "pypi":
+        data = fetch(f"{base}/{quoted}/json")
+        version = version or (data.get("info") or {}).get("version")
+        files = (data.get("releases") or {}).get(version)
+        if not files:
+            raise Missing()
+        return version, min(when(f.get("upload_time_iso_8601")) for f in files if isinstance(f, dict))
+    data = fetch(f"{base}/{quoted}")
+    version = version or (data.get("crate") or {}).get("max_version")
+    for entry in data.get("versions", []):
+        if isinstance(entry, dict) and entry.get("num") == version:
+            return version, when(entry.get("created_at"))
+    raise Missing()
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("ecosystem", choices=["npm", "pypi", "crates"])
+    ap.add_argument("name")
+    ap.add_argument("version", nargs="?")
+    ap.add_argument("--repo")
+    ap.add_argument("--security-fix", action="store_true", help="allow a version younger than min_days")
+    ap.add_argument("--now", type=float)
+    args = ap.parse_args()
+    try:
+        if not NAME_RE.fullmatch(args.name) or (args.version and not VERSION_RE.fullmatch(args.version)):
+            raise Refused("that package name or version has odd characters")
+        repo = resolve_repo(args.repo)
+        min_days = number(upkeep_section(repo, "addon_age"), "min_days", 3, 0, 3650)
+        try:
+            version, at = released(args.ecosystem, args.name, args.version)
+        except Missing:
+            print(f"addon-age: refused. {args.name}{'@' + args.version if args.version else ''} isn't on {args.ecosystem}")
+            return 1
+        now = args.now if args.now is not None else datetime.now(timezone.utc).timestamp()
+        days = (now - at) / 86400
+        label = f"{args.name}@{version} came out {days:.1f} days ago"
+        if days < min_days and not args.security_fix:
+            print(f"addon-age: refused. {label}, under the {min_days:g} day minimum. Use --security-fix if it fixes an advisory")
+            return 1
+        print(f"addon-age: ok. {label}")
+        return 0
+    except Refused as err:
+        print(f"addon-age: {err}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
