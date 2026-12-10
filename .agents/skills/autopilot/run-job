@@ -21,6 +21,9 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import usage_limit  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hands"))
+import hands_common  # noqa: E402
+
 
 def resolve_main(repo_arg: str | None) -> Path:
     if repo_arg:
@@ -483,6 +486,24 @@ def record_handoff(main_dir: Path, job: str, plan_path: Path, completed: str, ne
         print(f"run-job warning: handoff write failed ({res.returncode}): {msg}", file=sys.stderr)
 
 
+def write_takeover_handoff(main_dir: Path, job: str, progress_path: Path, job_dir: Path, base_hash: str, from_tool: str, plan: dict, round_num: int) -> None:
+    log = run_safe_git(job_dir, "log", "--oneline", f"{base_hash}..HEAD").stdout.strip()
+    commits = "\n".join(f"  - {line}" for line in log.splitlines()[:30]) or "  - none yet"
+    text = (
+        f"\n## Takeover handoff (round {round_num})\n\n"
+        f"- {from_tool} stopped at its usage limit; that round is not counted.\n"
+        f"- {plan['tool']} takes over from a fresh start. It never resumes the {from_tool} chat.\n"
+        f"- Start from AGENTS.md, plan.md and this file.\n"
+        f"- Commits on the job branch so far:\n{commits}\n"
+        f"- Takeover budget: {plan['max_tokens']} tokens and {plan['max_turns']} turns; it stops hard at either.\n"
+    )
+    if not scan_secret_text(main_dir, text):
+        raise SecretLeakError("secret or canary detected in takeover handoff")
+    progress_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(progress_path, "a", encoding="utf-8") as fh:
+        fh.write(text)
+
+
 def choose_builder_tool(preferred: str | None) -> str:
     if preferred:
         return preferred
@@ -837,6 +858,8 @@ def main() -> None:
     review_tool = main_dir / ".agents" / "skills" / "reviewer" / "review"
     progress_path = main_dir / "plans" / job / "progress.md"
     tool = choose_builder_tool(args.tool)
+    if not try_mode:
+        hands_common.add_builder(main_dir, job, tool)
     build_seconds = int(os.environ.get("REINS_BUILD_SECONDS", "1800"))
     rev_timeout = int(os.environ.get("REINS_REVIEW_SECONDS", "900")) + 60
     try_tokens = 0
@@ -939,6 +962,8 @@ def main() -> None:
         finally:
             stop_ticker()
         resumed_session, resume_session = resume_session, None
+        used_tool = tool
+        takeover_max_tokens = 0
         assert_main_unmoved(main_dir, main_hash, env, job, runtime_dir, round_num, total_tokens, allow_advance=allow_main, try_mode=try_mode)
         verify_worktree_gitfile(main_dir, job_dir)
         assert_branch_not_symref(main_dir, job_dir, branch, env, job, runtime_dir, round_num, total_tokens, try_mode=try_mode)
@@ -956,7 +981,49 @@ def main() -> None:
         if not try_mode and ai_rc not in (0, 2):
             limit = usage_limit.read_limit(usage_limit.limit_text(ai_stdout, ai_stderr), True)
             if limit is not None:
-                pause_for_limit(main_dir, env, job, plan_path, runtime_dir, round_num, total_tokens, tool, limit, usage_limit.session_of(ai_stdout) or resumed_session)
+                first_session = usage_limit.session_of(ai_stdout) or resumed_session
+                takeover, why_not = (None, "a takeover already ran") if int(state.get("takeovers", 0)) >= 1 else hands_common.takeover_plan(main_dir, tool)
+                if takeover is None:
+                    print(f"run-job: no takeover: {why_not}", file=sys.stderr)
+                    pause_for_limit(main_dir, env, job, plan_path, runtime_dir, round_num, total_tokens, tool, limit, first_session)
+                other = takeover["tool"]
+                try:
+                    write_takeover_handoff(main_dir, job, progress_path, job_dir, base_hash, tool, takeover, round_num)
+                except SecretLeakError as leak_err:
+                    halt_with_stop(main_dir, env, job, "1", str(leak_err), runtime_dir, round_num - 1, total_tokens)
+                hands_common.add_builder(main_dir, job, other)
+                hands_common.update_state(main_dir, job, lambda d: d.__setitem__("takeovers", int(d.get("takeovers", 0)) + 1))
+                print(f"run-job: {tool} hit its usage limit; {other} takes over from a fresh start", file=sys.stderr)
+                tk_budget = subprocess.run(
+                    [str(budget_tool), "--dial", args.dial, "--role", "builder", "--failures", str(failures), "--tool", other, "--format", "flags"],
+                    env=env, capture_output=True, text=True,
+                )
+                if tk_budget.returncode != 0:
+                    halt_with_stop(main_dir, env, job, "2", (tk_budget.stdout + "\n" + tk_budget.stderr).strip() or "gates/budget failed", runtime_dir, round_num - 1, total_tokens)
+                tk_prompt = render_prompt(here, job, plan_path, progress_path, job_dir, branch, round_num, [("Rulebook", job_dir / "AGENTS.md"), *extra_paths])
+                tk_prompt = f"You are taking over this job from {tool}, which hit its usage limit. Start fresh: read AGENTS.md, the plan and progress.md (see its Takeover handoff section). Do not look for the earlier chat.\n\n{tk_prompt}"
+                tk_flags = shlex.split(tk_budget.stdout.strip())
+                if other == "claude":
+                    tk_cmd = [str(sandbox), job, str(job_dir), str(main_dir), branch, "claude", "-p", "--max-turns", str(takeover["max_turns"]), "--permission-mode", "acceptEdits", "--allowedTools=Bash,Edit,Write,Read,Glob,Grep", "--no-chrome", "--strict-mcp-config", "--mcp-config", mcp_config, *tk_flags, "--output-format", "json", *add_flags, "--", tk_prompt]
+                else:
+                    tk_cmd = [str(sandbox), job, str(job_dir), str(main_dir), branch, "agy", *tk_flags, "--mode", "accept-edits", "--output-format", "json", *add_flags, "--print-timeout", "600s", "-p", tk_prompt]
+                write_heartbeat(runtime_dir, job, "building", round_num, total_tokens)
+                stop_ticker = start_heartbeat_ticker(runtime_dir, job, "building", round_num, total_tokens)
+                try:
+                    ai_rc, ai_stdout, ai_stderr = run_builder(tk_cmd, job_dir, build_env, build_seconds + 60)
+                finally:
+                    stop_ticker()
+                assert_main_unmoved(main_dir, main_hash, env, job, runtime_dir, round_num, total_tokens, allow_advance=allow_main, try_mode=try_mode)
+                verify_worktree_gitfile(main_dir, job_dir)
+                assert_branch_not_symref(main_dir, job_dir, branch, env, job, runtime_dir, round_num, total_tokens, try_mode=try_mode)
+                if run_safe_git(job_dir, "branch", "--show-current").stdout.strip() != branch:
+                    halt_with_stop(main_dir, env, job, "1", f"job branch changed from '{branch}'", runtime_dir, round_num, total_tokens)
+                if not scan_secret_text(main_dir, ai_stdout):
+                    halt_with_stop(main_dir, env, job, "1", "secret or canary detected in builder output", runtime_dir, round_num, total_tokens)
+                used_tool = other
+                takeover_max_tokens = takeover["max_tokens"]
+                if ai_rc not in (0, 2) and usage_limit.read_limit(usage_limit.limit_text(ai_stdout, ai_stderr), True) is not None:
+                    pause_for_limit(main_dir, env, job, plan_path, runtime_dir, round_num, total_tokens, tool, limit, first_session)
 
         parsed_details = parse_usage_details(ai_stdout)
         if parsed_details is None:
@@ -977,7 +1044,7 @@ def main() -> None:
         else:
             used_tokens = int(parsed_details["total_tokens"])
             usage_rec = parsed_details
-        append_usage_record(runtime_dir, job, "builder", tool, round_num, usage_rec)
+        append_usage_record(runtime_dir, job, "builder", used_tool, round_num, usage_rec)
 
         if try_mode:
             try_round += 1
@@ -990,6 +1057,8 @@ def main() -> None:
                 halt_with_stop(main_dir, env, job, "2", f"job-state round failed: {rnd_res.stderr.strip()}", runtime_dir, round_num, total_tokens)
             state = json.loads(state_file.read_text(encoding="utf-8"))
             total_tokens = int(state.get("tokens", 0))
+            if takeover_max_tokens and parsed_details is not None and used_tokens > takeover_max_tokens:
+                halt_with_stop(main_dir, env, job, "2", f"the {used_tool} takeover used {used_tokens} tokens, over its cap of {takeover_max_tokens}", runtime_dir, round_num, total_tokens)
 
         if ai_rc == 2:
             halt_with_stop(main_dir, env, job, "1", "sandbox integrity violation (exit 2)", runtime_dir, round_num, total_tokens, try_mode=try_mode)

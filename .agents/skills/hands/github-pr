@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""github-pr: one draft pull request per job, and the approver rule. Does nothing unless hands.github.on is true."""
+import argparse
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hands_common as hc  # noqa: E402
+
+WAITING = 3
+RULESET = {
+    "name": "reins-main",
+    "target": "branch",
+    "enforcement": "active",
+    "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+    "bypass_actors": [],
+    "rules": [
+        {"type": "pull_request", "parameters": {
+            "required_approving_review_count": 1,
+            "dismiss_stale_reviews_on_push": True,
+            "require_last_push_approval": True,
+            "require_code_owner_review": False,
+            "required_review_thread_resolution": False,
+        }},
+        {"type": "non_fast_forward"},
+        {"type": "deletion"},
+    ],
+}
+
+
+def resolve_repo(arg):
+    if arg:
+        return Path(arg).resolve()
+    res = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True, text=True)
+    if res.returncode != 0:
+        raise hc.Refused("not inside a git repo; pass --repo")
+    return Path(res.stdout.strip()).parent.resolve()
+
+
+def gh_words(cfg):
+    words = cfg.get("command", ["gh"])
+    if not isinstance(words, list) or not words or not all(isinstance(w, str) and w for w in words):
+        raise hc.Refused("settings: hands.github.command must be a list of words, like [\"gh\"]")
+    return words
+
+
+def gh(repo, cfg, *args):
+    try:
+        res = subprocess.run([*gh_words(cfg), *args], cwd=str(repo), capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        raise hc.Refused(f"gh failed: {err}")
+    if res.returncode != 0:
+        raise hc.Refused(f"gh {' '.join(args[:2])} failed: {(res.stderr or res.stdout).strip()[:200]}")
+    return res.stdout
+
+
+def set_pr(repo, job, number, url):
+    def change(data):
+        data["pr_number"] = number
+        data["pr_url"] = url
+    hc.update_state(repo, job, change)
+
+
+def cmd_open(repo, cfg, job, asker):
+    state = hc.read_state(repo, job)
+    if state.get("pr_number"):
+        print(f"github-pr: {job} already has pull request #{state['pr_number']}")
+        return 0
+    branch = f"job/{job}"
+    pushed = subprocess.run(["git", "rev-parse", "--verify", "-q", f"refs/remotes/origin/{branch}"], cwd=str(repo), capture_output=True)
+    if pushed.returncode != 0:
+        print(f"github-pr: {branch} is not pushed yet; nothing to open")
+        return 0
+    out = gh(repo, cfg, "pr", "create", "--draft", "--head", branch, "--base", str(cfg.get("base", "main")),
+             "--title", f"Reins job: {job}", "--body", f"Opened by Reins for job {job}. A human approves and merges.")
+    found = re.search(r"/pull/(\d+)", out)
+    if not found:
+        raise hc.Refused("gh pr create gave no pull request link")
+    set_pr(repo, job, int(found.group(1)), out.strip().splitlines()[-1])
+    if asker:
+        if not hc.LOGIN_RE.fullmatch(asker):
+            raise hc.Refused("--asker is not a GitHub login")
+        hc.update_state(repo, job, lambda d: d.__setitem__("asker", asker))
+    print(f"github-pr: opened draft pull request #{found.group(1)} for {job}")
+    return 0
+
+
+def pr_number(repo, job):
+    number = hc.read_state(repo, job).get("pr_number")
+    return number if isinstance(number, int) and not isinstance(number, bool) else None
+
+
+def cmd_ready(repo, cfg, job):
+    number = pr_number(repo, job)
+    if number is None:
+        print(f"github-pr: {job} has no pull request yet")
+        return 0
+    if hc.read_state(repo, job).get("status") not in ("verified", "done"):
+        print(f"github-pr: {job} isn't checked yet; leaving #{number} as a draft")
+        return 0
+    gh(repo, cfg, "pr", "ready", str(number))
+    print(f"github-pr: #{number} is ready for review")
+    return 0
+
+
+def cmd_approve(repo, cfg, job):
+    number = pr_number(repo, job)
+    if number is None:
+        print(f"github-pr: {job} has no pull request yet; nothing to approve")
+        return 0
+    gh(repo, cfg, "pr", "review", str(number), "--approve")
+    print(f"github-pr: approved #{number} under your own gh login")
+    return 0
+
+
+def approved_logins(reviews, head_oid):
+    latest = {}
+    for review in reviews:
+        if not isinstance(review, dict):
+            continue
+        author = review.get("author")
+        login = author.get("login") if isinstance(author, dict) else None
+        if not isinstance(login, str):
+            continue
+        state = review.get("state")
+        if state not in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+            continue
+        commit = review.get("commit")
+        oid = commit.get("oid") if isinstance(commit, dict) else None
+        stale = bool(head_oid and oid and oid != head_oid)
+        latest[login.lower()] = state == "APPROVED" and not stale
+    return {login for login, ok in latest.items() if ok}
+
+
+def cmd_approved(repo, cfg, job, risk):
+    approvers = hc.read_json_file(repo / ".reins" / "approvers.json")
+    if not isinstance(approvers, dict):
+        print("waiting: .reins/approvers.json is missing")
+        return WAITING
+    listed = approvers.get(risk)
+    if listed is None:
+        print(f"ok: no approvers are listed for {risk} risk")
+        return 0
+    bot = str(approvers.get("bot", "")).lower()
+    if not isinstance(listed, list) or not bot or not all(isinstance(x, str) for x in listed):
+        print("waiting: .reins/approvers.json needs a list for this risk and a bot login")
+        return WAITING
+    number = pr_number(repo, job)
+    if number is None:
+        print("waiting: no pull request yet")
+        return WAITING
+    asker = str(hc.read_state(repo, job).get("asker", "")).lower()
+    allowed = {x.lower() for x in listed} - {bot, asker, ""}
+    data = json.loads(gh(repo, cfg, "pr", "view", str(number), "--json", "reviews,headRefOid") or "{}")
+    reviews = data.get("reviews") if isinstance(data, dict) else None
+    head = data.get("headRefOid") if isinstance(data, dict) else None
+    good = approved_logins(reviews if isinstance(reviews, list) else [], head) & allowed
+    if good:
+        print(f"ok: approved by {sorted(good)[0]}")
+        return 0
+    print(f"waiting: #{number} has no approval from a listed login")
+    return WAITING
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Draft pull requests and approvers for Reins jobs.")
+    parser.add_argument("--repo")
+    sub = parser.add_subparsers(dest="action", required=True)
+    for name in ("open", "ready", "approve", "approved"):
+        p = sub.add_parser(name)
+        p.add_argument("--job", required=True)
+        if name == "open":
+            p.add_argument("--asker")
+        if name == "approved":
+            p.add_argument("--risk", required=True, choices=hc.RISKS)
+    sub.add_parser("ruleset")
+    args = parser.parse_args()
+    if args.action == "ruleset":
+        print(json.dumps(RULESET, indent=2))
+        return 0
+    try:
+        repo = resolve_repo(args.repo)
+        job = hc.JOB_RE.fullmatch(args.job) and args.job
+        if not job:
+            raise hc.Refused(f"a bad job name: {args.job!r}")
+        cfg = hc.hands_settings(repo, "github")
+        if cfg.get("on") is not True:
+            print("github-pr: GitHub is off; nothing to do")
+            return 0
+        if args.action == "open":
+            return cmd_open(repo, cfg, job, args.asker)
+        if args.action == "ready":
+            return cmd_ready(repo, cfg, job)
+        if args.action == "approve":
+            return cmd_approve(repo, cfg, job)
+        return cmd_approved(repo, cfg, job, args.risk)
+    except (hc.Refused, ValueError) as err:
+        print(f"github-pr: {err}", file=sys.stderr)
+        return 2 if args.action != "approved" else WAITING
+
+
+if __name__ == "__main__":
+    sys.exit(main())

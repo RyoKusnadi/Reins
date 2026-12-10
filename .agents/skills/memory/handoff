@@ -75,8 +75,10 @@ def cmd_write(main_dir: Path, args: argparse.Namespace) -> int:
 
     prog = main_dir / "plans" / args.job / "progress.md"
     prog.parent.mkdir(parents=True, exist_ok=True)
+    kept = ""
     if prog.is_file():
         shutil.copy2(prog, prog.with_suffix(".md.bak"))
+        kept = "".join(re.findall(r"\n## Takeover handoff.*?(?=\n## (?!Takeover handoff)|\Z)", prog.read_text(encoding="utf-8"), re.S))
     ts = datetime.now(timezone.utc).isoformat()
     content = (
         f"# Progress: {args.job}\n\n"
@@ -87,7 +89,7 @@ def cmd_write(main_dir: Path, args: argparse.Namespace) -> int:
         f"## Plan notes\n\n{args.notes or 'No plan changes.'}\n\n"
         f"## Resume command\n\n```bash\n{args.resume_cmd}\n```\n"
     )
-    prog.write_text(content, encoding="utf-8")
+    prog.write_text(content + kept, encoding="utf-8")
     print(f"handoff wrote {prog}")
     return 0
 

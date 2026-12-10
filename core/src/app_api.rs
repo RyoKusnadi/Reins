@@ -1316,6 +1316,17 @@ fn handle_plan_decision(
             let mut root = BTreeMap::new();
             root.insert("ok".to_string(), Value::Bool(true));
             root.insert("decision".to_string(), dec_val);
+            if decision == "approved" && crate::merge_queue::github_on(repo) {
+                let script = crate::merge_queue::github_pr_script(repo);
+                let mut cmd = Command::new("python3");
+                cmd.arg(&script).arg("--repo").arg(repo).args(["approve", "--job", &id]);
+                let github = match run_command_with_timeout(&mut cmd, 70) {
+                    Ok((0, out)) => out.trim().to_string(),
+                    Ok((rc, out)) => format!("github approve failed (exit {rc}): {}", out.trim()),
+                    Err(e) => format!("github approve failed: {e}"),
+                };
+                root.insert("github".to_string(), Value::Str(github));
+            }
             json_ok(200, "OK", Value::Object(root))
         }
         Err(e) if e.contains("not found") || e.contains("unknown plan") => {

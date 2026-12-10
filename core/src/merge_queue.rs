@@ -391,6 +391,48 @@ pub fn enqueue_job(
     Ok(updated)
 }
 
+pub fn github_on(repo: &Path) -> bool {
+    let Ok(meta) = fs::metadata(repo.join(".reins").join("settings.json")) else {
+        return false;
+    };
+    if meta.len() > 1_000_000 {
+        return false;
+    }
+    let Ok(text) = fs::read_to_string(repo.join(".reins").join("settings.json")) else {
+        return false;
+    };
+    let Ok(val) = json::parse(&text) else {
+        return false;
+    };
+    val.get("hands")
+        .and_then(|h| h.get("github"))
+        .and_then(|g| g.get("on"))
+        .and_then(|v| v.as_bool())
+        == Some(true)
+}
+
+pub fn github_pr_script(repo: &Path) -> PathBuf {
+    repo.join(".agents").join("skills").join("hands").join("github-pr")
+}
+
+fn approvers_allow_merge(repo: &Path, job_id: &str, risk: &str) -> bool {
+    if !github_on(repo) {
+        return true;
+    }
+    let script = github_pr_script(repo);
+    if !script.is_file() {
+        return false;
+    }
+    Command::new("python3")
+        .arg(&script)
+        .arg("--repo")
+        .arg(repo)
+        .args(["approved", "--job", job_id, "--risk", risk])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
 pub fn run_merge_queue(repo: &Path, target_branch: &str) -> Result<Value, String> {
     let _lock = BoardLock::acquire(repo)?;
     let mut board = load_board(repo)?;
@@ -440,6 +482,7 @@ pub fn run_merge_queue(repo: &Path, target_branch: &str) -> Result<Value, String
 
     let mut merged_ids = Vec::new();
     let mut verified_ids = Vec::new();
+    let mut waiting_ids: Vec<String> = Vec::new();
     let mut merged_count = 0usize;
 
     for pid in &passed_ids {
@@ -449,6 +492,10 @@ pub fn run_merge_queue(repo: &Path, target_branch: &str) -> Result<Value, String
         let target_head = git_rev(repo, target_branch)?;
         let rerated = rerated_risk(repo, &job_snapshot, &target_head);
         let eff_risk = max_risk(&job_snapshot.locked_risk, &rerated);
+        if !approvers_allow_merge(repo, &job_snapshot.id, &eff_risk) {
+            waiting_ids.push(pid.clone());
+            continue;
+        }
         let rounds_ok = review_tally_passed(repo, &job_snapshot.id, &job_snapshot.commit_hash);
         let lock_ok = lock_verified_for_speed2(repo, &job_snapshot.id);
         let safety_ok =
@@ -553,6 +600,10 @@ pub fn run_merge_queue(repo: &Path, target_branch: &str) -> Result<Value, String
     out.insert(
         "parked".to_string(),
         Value::Array(failed_ids.into_iter().map(Value::Str).collect()),
+    );
+    out.insert(
+        "waiting".to_string(),
+        Value::Array(waiting_ids.into_iter().map(Value::Str).collect()),
     );
     Ok(Value::Object(out))
 }
@@ -701,4 +752,32 @@ pub fn undo_merge(repo: &Path, job_id: &str, target_branch: &str) -> Result<Valu
     out.insert("speed".to_string(), Value::Int(speeds.get(&eff_risk).speed as i64));
     out.insert("streak".to_string(), Value::Int(speeds.get(&eff_risk).streak as i64));
     Ok(Value::Object(out))
+}
+
+#[cfg(test)]
+mod approver_tests {
+    use super::*;
+
+    fn repo_with_settings(text: &str) -> PathBuf {
+        let d = temp_dir("approver-test").unwrap();
+        fs::create_dir_all(d.join(".reins")).unwrap();
+        fs::write(d.join(".reins").join("settings.json"), text).unwrap();
+        d
+    }
+
+    #[test]
+    fn github_off_never_waits() {
+        let d = repo_with_settings(r#"{"hands": {"github": {"on": false}}}"#);
+        assert!(!github_on(&d));
+        assert!(approvers_allow_merge(&d, "demo", "low"));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn github_on_without_the_script_waits() {
+        let d = repo_with_settings(r#"{"hands": {"github": {"on": true}}}"#);
+        assert!(github_on(&d));
+        assert!(!approvers_allow_merge(&d, "demo", "low"));
+        let _ = fs::remove_dir_all(&d);
+    }
 }

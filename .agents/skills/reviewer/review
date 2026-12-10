@@ -13,6 +13,22 @@ plan_dir=$(dirname "$plan")
 job=$(basename "$plan_dir")
 root=$(git rev-parse --show-toplevel) || exit 2
 cd "$root" || exit 2
+built_by=$(python3 -I -c 'import json,sys
+try:
+    d = json.load(open(sys.argv[1]))
+    print(" ".join(t for t in d.get("builders", []) if t in ("agy", "claude")))
+except Exception:
+    pass' "$main/.reins/state/$job.json" 2>/dev/null)
+instead_of() {
+  local free=""
+  for t in agy claude; do case " $built_by " in *" $t "*) ;; *) free="$free $t" ;; esac; done
+  if [ -n "$free" ]; then echo "review: ${built_by// / and } built this job, so it can't review it. Use$free instead."
+  else echo "review: ${built_by// / and } built this job, so neither can review it. Use a third tool, or a fresh read-only chat."; fi
+}
+if [ -n "${REINS_REVIEW_TOOL:-}" ] && case " $built_by " in *" $REINS_REVIEW_TOOL "*) true ;; *) false ;; esac; then
+  instead_of
+  exit 2
+fi
 mkdir -p "$main/reviews"
 report=${REINS_REVIEW_REPORT:-$main/reviews/$job.md}
 tally=${REINS_REVIEW_TALLY:-$main/reviews/$job.rounds}
@@ -61,14 +77,18 @@ if [[ $size == skip:* ]]; then
   exit 0
 fi
 
+can_review() { command -v "$1" > /dev/null && case " $built_by " in *" $1 "*) return 1 ;; *) return 0 ;; esac; }
 if [ -n "${REINS_REVIEW_TOOL:-}" ]; then
   case $REINS_REVIEW_TOOL in agy | claude) ;; *) echo "review: REINS_REVIEW_TOOL must be agy or claude"; exit 2 ;; esac
   command -v "$REINS_REVIEW_TOOL" > /dev/null || { echo "review: $REINS_REVIEW_TOOL is not installed"; exit 2; }
   reviewer=$REINS_REVIEW_TOOL
-elif command -v agy > /dev/null; then
+elif can_review agy; then
   reviewer=agy
-elif command -v claude > /dev/null; then
+elif can_review claude; then
   reviewer=claude
+elif [ -n "$built_by" ]; then
+  instead_of
+  exit 2
 else
   echo "review: neither agy nor claude is installed"
   exit 2
