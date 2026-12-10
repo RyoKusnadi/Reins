@@ -161,6 +161,7 @@ p = plistlib.loads(sys.argv[1].encode("utf-8"))
 assert p["Label"] == "com.reins.night-run", p
 assert "StartCalendarInterval" in p, p
 assert "PATH" in p["EnvironmentVariables"], p
+assert p["EnvironmentVariables"].get("REINS_NIGHT") == "1", p
 PY
 
 printf '#!/bin/sh\necho bad\n' > "$tmp/nonexec-board"

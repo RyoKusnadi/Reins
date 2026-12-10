@@ -65,6 +65,7 @@ def build_launchd_plist(
         "EnvironmentVariables": {
             "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
             "REINS_MAIN": str(repo),
+            "REINS_NIGHT": "1",
         },
         "WorkingDirectory": str(repo),
         "StandardOutPath": f"{home}/Library/Logs/{label}.out.log",
