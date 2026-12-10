@@ -1,7 +1,9 @@
+import calendar
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -116,10 +118,101 @@ def read_json(path: Path) -> dict | None:
 LOOPBACK_HOSTS = ("127.", "[::1]", "localhost")
 
 
-def wide_listeners(pgid: int) -> list[str]:
+class ProcessCheckFailed(Exception):
+    pass
+
+
+def processes() -> list[tuple[int, int, int, float]]:
+    res = subprocess.run(["/bin/ps", "-axo", "pid=,ppid=,pgid=,stat=,lstart="], capture_output=True, text=True,
+                         env={"LC_ALL": "C", "TZ": "UTC0"}, timeout=20)
+    if res.returncode != 0:
+        raise ProcessCheckFailed("ps failed")
+    rows = []
+    for line in res.stdout.splitlines():
+        parts = line.split(None, 4)
+        try:
+            if parts[3].startswith("Z"):
+                continue
+            started = calendar.timegm(time.strptime(parts[4].strip(), "%a %b %d %H:%M:%S %Y"))
+            rows.append((int(parts[0]), int(parts[1]), int(parts[2]), float(started)))
+        except (IndexError, ValueError):
+            continue
+    return rows
+
+
+def born_at(pid: int) -> float:
+    return next((start for p, _, _, start in processes() if p == pid), 0.0)
+
+
+def boot_time() -> float:
+    res = subprocess.run(["/usr/sbin/sysctl", "-n", "kern.boottime"], capture_output=True, text=True)
+    match = re.search(r"sec = (\d+)", res.stdout)
+    return float(match.group(1)) if match else time.time()
+
+
+def group_alive(rows, pgid, born) -> bool:
+    if not isinstance(pgid, int) or pgid <= 1 or isinstance(born, bool) or not isinstance(born, (int, float)) or born <= 0:
+        return False
+    if not any(group == pgid for _, _, group, _ in rows):
+        return False
+    leader = next((start for pid, _, _, start in rows if pid == pgid), None)
+    if leader is not None:
+        return abs(leader - born) <= 2
+    return born >= boot_time()
+
+
+def ours(pgid, born) -> bool:
+    return group_alive(processes(), pgid, born)
+
+
+def family(pgid, born) -> dict[int, float]:
+    """The group's processes and everything they started, even ones that left the group."""
+    rows = processes()
+    if not group_alive(rows, pgid, born):
+        return {}
+    found = {pid: start for pid, _, group, start in rows if group == pgid}
+    grew = True
+    while grew:
+        grew = False
+        for pid, ppid, _, start in rows:
+            if ppid in found and pid not in found and start >= born - 2:
+                found[pid] = start
+                grew = True
+    return found
+
+
+def still_running(members: dict[int, float]) -> dict[int, float]:
+    alive = {pid: start for pid, _, _, start in processes()}
+    return {pid: start for pid, start in members.items() if abs(alive.get(pid, -10.0) - start) <= 2}
+
+
+def end_family(pgid, born) -> None:
+    members = family(pgid, born)
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for pid in still_running(members):
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                pass
+        for _ in range(30):
+            if not still_running(members):
+                return
+            time.sleep(0.1)
+
+
+def wide_listeners(pids) -> list[str]:
+    pids = sorted(pids)
+    if not pids:
+        return []
     found = []
     for proto in (["-iTCP", "-sTCP:LISTEN"], ["-iUDP"]):
-        res = subprocess.run(["/usr/sbin/lsof", "-a", "-g", str(pgid), *proto, "-n", "-P", "-F", "n"], capture_output=True, text=True, timeout=20)
+        try:
+            res = subprocess.run(["/usr/sbin/lsof", "-a", "-p", ",".join(map(str, pids)), *proto, "-n", "-P", "-F", "n"],
+                                 capture_output=True, text=True, timeout=20)
+        except (OSError, subprocess.TimeoutExpired) as err:
+            raise ProcessCheckFailed(f"lsof didn't run: {err}")
+        if res.returncode not in (0, 1):
+            raise ProcessCheckFailed(f"lsof failed ({res.returncode})")
         for line in res.stdout.splitlines():
             if not line.startswith("n"):
                 continue

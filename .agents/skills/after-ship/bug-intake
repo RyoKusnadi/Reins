@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Turn bug reports from people you trust, and crashes if you want, into asks in the inbox. Never starts an AI."""
 import argparse
+import fcntl
 import hashlib
 import json
 import re
@@ -115,11 +116,26 @@ def main() -> int:
         at = now(args.now)
         day = time.strftime("%Y-%m-%d", time.localtime(at))
         seen_path = repo / ".reins" / "intake" / "seen.json"
+        seen_path.parent.mkdir(parents=True, exist_ok=True)
+        lock = open(seen_path.parent / "lock", "a")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("bug-intake: another run is going; this one stops")
+            return 0
         seen = read_json(seen_path) or {}
         keys = seen.get("seen") if isinstance(seen.get("seen"), dict) else {}
         days = seen.get("days") if isinstance(seen.get("days"), dict) else {}
         filed_today = days.get(day, 0) if isinstance(days.get(day, 0), int) else cap
         failed = False
+
+        def save() -> None:
+            if args.dry_run:
+                return
+            newest = dict(sorted(keys.items(), key=lambda kv: kv[1].get("at", 0) if isinstance(kv[1], dict) else 0)[-MAX_SEEN:])
+            recent_days = dict(sorted({**days, day: filed_today}.items())[-14:])
+            write_json(seen_path, {"seen": newest, "days": recent_days})
+
         for report in reports(load_items(repo, section, args.file)):
             key = report["key"]
             if key in keys:
@@ -146,17 +162,16 @@ def main() -> int:
                     ask_id = "?"
                 keys[key] = {"at": at, "ask": ask_id}
                 filed_today += 1
+                save()
                 print(f"bug-intake: filed {key} as {ask_id}")
             elif "tripwire" in res.stderr:
                 keys[key] = {"at": at, "ask": "refused"}
+                save()
                 print(f"bug-intake: skipped {key} (it asks to change tripwires)")
             else:
                 failed = True
                 print(f"bug-intake: {key} wasn't filed: {res.stderr.strip()[-200:]}", file=sys.stderr)
-        if not args.dry_run:
-            newest = dict(sorted(keys.items(), key=lambda kv: kv[1].get("at", 0) if isinstance(kv[1], dict) else 0)[-MAX_SEEN:])
-            recent_days = dict(sorted({**days, day: filed_today}.items())[-14:])
-            write_json(seen_path, {"seen": newest, "days": recent_days})
+        save()
         return 2 if failed else 0
     except Refused as err:
         print(f"bug-intake: {err}", file=sys.stderr)

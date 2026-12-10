@@ -26,6 +26,27 @@
   (literal (string-append (param "JOB") "/.codex/hooks.json"))
   (literal (string-append (param "JOB") "/.opencode/plugins/reins-tripwires.ts")))
 
+(deny process-exec
+  (literal "/usr/bin/open")
+  (literal "/usr/bin/osascript")
+  (literal "/bin/launchctl")
+  (literal "/usr/bin/sudo"))
+(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd"))
+
+(deny file-read-data (subpath (param "HOME")))
+(allow file-read-data
+  (subpath (string-append (param "HOME") "/.nvm"))
+  (subpath (string-append (param "HOME") "/.volta"))
+  (subpath (string-append (param "HOME") "/.bun"))
+  (subpath (string-append (param "HOME") "/.deno"))
+  (subpath (string-append (param "HOME") "/.pyenv"))
+  (subpath (string-append (param "HOME") "/.rbenv"))
+  (subpath (string-append (param "HOME") "/.asdf"))
+  (subpath (string-append (param "HOME") "/.rustup"))
+  (subpath (string-append (param "HOME") "/.cargo/bin"))
+  (subpath (string-append (param "HOME") "/.cargo/registry"))
+  (subpath (string-append (param "HOME") "/.local/bin"))
+  (subpath (string-append (param "HOME") "/.local/share/uv/python")))
 (deny file-read* (subpath (param "MAIN_REINS")))
 (allow file-read*
   (subpath (param "JOB"))

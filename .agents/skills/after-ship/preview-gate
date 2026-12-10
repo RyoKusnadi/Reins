@@ -3,7 +3,6 @@ import argparse
 import hmac
 import http.client
 import os
-import signal
 import sys
 import threading
 import time
@@ -12,14 +11,13 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(os.path.realpath(__file__)).parent))
-from after_ship_common import wide_listeners
+from after_ship_common import ProcessCheckFailed, end_family, family, wide_listeners
 
-COOKIE = "reins_preview"
 HOP_HEADERS = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade", "content-length"}
 MAX_BODY = 50 << 20
 
 
-def make_handler(token: str, upstream: int, expires: float):
+def make_handler(token: str, upstream: int, expires: float, cookie_name: str):
     prefix = f"/{token}"
 
     class Gate(BaseHTTPRequestHandler):
@@ -43,12 +41,12 @@ def make_handler(token: str, upstream: int, expires: float):
         def has_cookie(self) -> bool:
             for part in self.headers.get("Cookie", "").split(";"):
                 name, _, val = part.strip().partition("=")
-                if name == COOKIE and hmac.compare_digest(val.encode(), token.encode()):
+                if name == cookie_name and hmac.compare_digest(val.encode(), token.encode()):
                     return True
             return False
 
         def cookies_without_ours(self) -> str:
-            kept = [p.strip() for p in self.headers.get("Cookie", "").split(";") if p.strip() and not p.strip().startswith(COOKIE + "=")]
+            kept = [p.strip() for p in self.headers.get("Cookie", "").split(";") if p.strip() and not p.strip().startswith(cookie_name + "=")]
             return "; ".join(kept)
 
         def handle_any(self) -> None:
@@ -59,7 +57,7 @@ def make_handler(token: str, upstream: int, expires: float):
                 rest = self.path[len(prefix):] or "/"
                 if not rest.startswith("/"):
                     rest = "/" + rest
-                cookie = f"{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max(1, int(expires - time.time()))}"
+                cookie = f"{cookie_name}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max(1, int(expires - time.time()))}"
                 self.plain(303, "Opening the preview.\n", {"Location": rest, "Set-Cookie": cookie})
                 return
             if not self.has_cookie():
@@ -68,8 +66,18 @@ def make_handler(token: str, upstream: int, expires: float):
             self.forward()
 
         def forward(self) -> None:
-            length = int(self.headers.get("Content-Length") or 0)
+            if self.headers.get("Transfer-Encoding"):
+                self.close_connection = True
+                self.plain(411, "Send a Content-Length.\n", {"Connection": "close"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                self.close_connection = True
+                self.plain(400, "Bad Content-Length.\n", {"Connection": "close"})
+                return
             if length < 0 or length > MAX_BODY:
+                self.close_connection = True
                 self.plain(413, "Too big.\n")
                 return
             body = self.rfile.read(length) if length else None
@@ -110,30 +118,44 @@ def main() -> int:
     parser.add_argument("--upstream", type=int, required=True)
     parser.add_argument("--expires", type=float, required=True)
     parser.add_argument("--app-group", type=int, required=True)
+    parser.add_argument("--app-born", type=float, required=True)
     parser.add_argument("--watch-seconds", type=float, default=2.0)
     args = parser.parse_args()
     token = sys.stdin.readline().strip()
     if len(token) < 20:
         print("preview-gate: no token on stdin", file=sys.stderr)
         return 2
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(token, args.upstream, args.expires))
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(token, args.upstream, args.expires, f"reins_preview_{args.port}"))
     server.daemon_threads = True
 
     def end(why: str) -> None:
         sys.stderr.write(f"preview-gate: stopped: {why}\n")
         try:
-            os.killpg(args.app_group, signal.SIGKILL)
-        except OSError:
-            pass
-        os._exit(0)
+            end_family(args.app_group, args.app_born)
+        finally:
+            os._exit(0)
 
     def watch():
+        failures = 0
         while True:
-            if time.time() >= args.expires + 60:
-                end("the link expired")
-            wide = wide_listeners(args.app_group)
-            if wide:
-                end(f"the app listened beyond this Mac ({', '.join(wide[:3])})")
+            try:
+                members = family(args.app_group, args.app_born)
+                if not members:
+                    sys.stderr.write("preview-gate: stopped: the app ended\n")
+                    os._exit(0)
+                if time.time() >= args.expires + 60:
+                    end("the link expired")
+                wide = wide_listeners(members)
+                if wide:
+                    end(f"the app listened beyond this Mac ({', '.join(wide[:3])})")
+                failures = 0
+            except (ProcessCheckFailed, OSError, ValueError) as err:
+                failures += 1
+                sys.stderr.write(f"preview-gate: couldn't check the app ({err})\n")
+                if failures >= 3:
+                    end("the app couldn't be checked three times in a row")
+            except Exception as err:
+                end(f"the watch broke ({type(err).__name__})")
             time.sleep(args.watch_seconds)
 
     threading.Thread(target=watch, daemon=True).start()

@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Compare errors after each recent ship with the hour before; undo a bad ship only if allowed."""
 import argparse
+import hashlib
 import json
 import re
 import subprocess
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -67,7 +69,17 @@ def event_signature(event: dict) -> str | None:
     return None
 
 
-def parse_events(text: str) -> list[tuple[float, str]]:
+def event_source(event: dict) -> str | None:
+    user = event.get("user")
+    if isinstance(user, dict):
+        user = next((user[k] for k in ("id", "username", "email", "ip_address") if isinstance(user.get(k), (str, int)) and str(user[k])), None)
+    for value in (user, event.get("user_id"), event.get("session"), event.get("session_id")):
+        if isinstance(value, (str, int)) and not isinstance(value, bool) and str(value).strip():
+            return hashlib.sha256(str(value).encode()).hexdigest()[:16]
+    return None
+
+
+def parse_events(text: str) -> list[tuple[float, str, str | None]]:
     text = text.strip()
     if not text:
         return []
@@ -88,11 +100,11 @@ def parse_events(text: str) -> list[tuple[float, str]]:
         when = event_time(item.get("time", item.get("timestamp", item.get("dateCreated"))))
         sig = event_signature(item)
         if when is not None and sig:
-            events.append((when, sig))
+            events.append((when, sig, event_source(item)))
     return events
 
 
-def read_errors(repo: Path, section: dict, errors_file: str | None) -> list[tuple[float, str]]:
+def read_errors(repo: Path, section: dict, errors_file: str | None) -> list[tuple[float, str, str | None]]:
     if errors_file:
         path = Path(errors_file)
         if path.stat().st_size > MAX_INPUT:
@@ -119,9 +131,17 @@ def ship_time(repo: Path, sha: str) -> float | None:
     return float(res.stdout.strip()) if res.returncode == 0 and res.stdout.strip().isdigit() else None
 
 
-def judge(events, shipped: float, at: float, window: float, min_events: int, growth: float, new_sigs: bool) -> tuple[str, str]:
-    before = [s for t, s in events if shipped - window <= t < shipped]
-    after = [s for t, s in events if shipped <= t < min(shipped + window, at)]
+def sources(events) -> int | None:
+    seen = {who for _, _, who in events if who}
+    return len(seen) if seen else None
+
+
+def judge(events, shipped: float, at: float, window: float, min_events: int, growth: float, new_sigs: bool) -> tuple[str, str, int | None]:
+    """PASS or FAIL, why, and how many different users or sessions the errors came from (None when the events don't say)."""
+    before_events = [e for e in events if shipped - window <= e[0] < shipped]
+    after_events = [e for e in events if shipped <= e[0] < min(shipped + window, at)]
+    before = [s for _, s, _ in before_events]
+    after = [s for _, s, _ in after_events]
     span = max(min(at, shipped + window) - shipped, 60.0)
     if new_sigs:
         known = set(before)
@@ -132,12 +152,12 @@ def judge(events, shipped: float, at: float, window: float, min_events: int, gro
         loud = sorted((n, s) for s, n in fresh.items() if n >= min_events)
         if loud:
             n, sig = loud[-1]
-            return "FAIL", f"a new error, {n} times: {sig[:80]}"
+            return "FAIL", f"a new error, {n} times: {sig[:80]}", sources([e for e in after_events if e[1] == sig])
     rate_before = max(len(before), 1) / window
     rate_after = len(after) / span
     if len(after) >= min_events and rate_after > growth * rate_before:
-        return "FAIL", f"errors grew {rate_after / rate_before:.1f}x ({len(before)} before, {len(after)} after)"
-    return "PASS", f"{len(before)} errors before, {len(after)} after"
+        return "FAIL", f"errors grew {rate_after / rate_before:.1f}x ({len(before)} before, {len(after)} after)", sources(after_events)
+    return "PASS", f"{len(before)} errors before, {len(after)} after", None
 
 
 def may_undo(repo: Path, job: str) -> tuple[bool, str]:
@@ -175,6 +195,8 @@ def main() -> int:
         min_events = int(number(section, "min_events", 5, 1, 100000))
         growth = number(section, "growth", 3, 1.1, 1000)
         cooldown = number(section, "cooldown_minutes", 60, 0, 10080) * 60
+        confirm = number(section, "confirm_minutes", 15, 0, 1440) * 60
+        min_sources = int(number(section, "min_sources", 3, 1, 1000))
         new_sigs = section.get("new_signatures", True) is not False
         auto_undo = section.get("auto_undo", False) is True
         at = now(args.now)
@@ -202,27 +224,43 @@ def main() -> int:
         state_dir = repo / ".reins" / "runtime" / "release-watch"
         results = []
         for when, job in sorted(shipped):
-            verdict, why = judge(events, when, at, window, min_events, growth, new_sigs)
+            verdict, why, reporters = judge(events, when, at, window, min_events, growth, new_sigs)
             row = {"job": job, "verdict": verdict, "why": why, "action": ""}
+            state_path = state_dir / f"{job}.json"
+            state = read_json(state_path)
+            state = state if isinstance(state, dict) else {}
+            if verdict == "PASS" and "first_fail" in state:
+                state.pop("first_fail")
+                write_json(state_path, state)
             if verdict == "FAIL":
-                state_path = state_dir / f"{job}.json"
-                last = (read_json(state_path) or {}).get("alerted", 0)
+                first = state.get("first_fail")
+                first = first if isinstance(first, (int, float)) and not isinstance(first, bool) and first <= at else at
                 overlap = sorted(j for j, w in all_ships.items() if j != job and w is not None and abs(w - when) < window)
-                if isinstance(last, (int, float)) and at - last < cooldown:
-                    row["action"] = "already told you; cooling down"
-                elif not auto_undo:
-                    row["action"] = f"needs your yes: reins-board undo {job}"
+                undo_now = False
+                if not auto_undo:
+                    action = f"needs your yes: reins-board undo {job}"
                 elif overlap:
-                    row["action"] = f"needs your yes: {', '.join(overlap)} shipped close by, so it's not clear which to undo"
+                    action = f"needs your yes: {', '.join(overlap)} shipped close by, so it's not clear which to undo"
+                elif reporters is not None and reporters < min_sources:
+                    action = f"needs your yes: the errors came from only {reporters} of the {min_sources} users or sessions an undo needs"
                 else:
                     ok, reason = may_undo(repo, job)
                     if not ok:
-                        row["action"] = f"needs your yes: {reason}"
+                        action = f"needs your yes: {reason}"
+                    elif at - first < confirm:
+                        action = f"watching: undo if it still fails after {time.strftime('%H:%M', time.localtime(first + confirm))}"
                     else:
-                        res = subprocess.run([*find_board(), "--repo", str(repo), "undo", job], capture_output=True, text=True, timeout=300)
-                        row["action"] = "undone and parked" if res.returncode == 0 else f"undo failed: {res.stderr.strip()[-200:]}"
-                if not row["action"].startswith("already"):
-                    write_json(state_path, {"job": job, "alerted": at, "why": why, "action": row["action"]})
+                        undo_now = True
+                if undo_now:
+                    res = subprocess.run([*find_board(), "--repo", str(repo), "undo", job], capture_output=True, text=True, timeout=300)
+                    action = "undone and parked" if res.returncode == 0 else f"undo failed: {res.stderr.strip()[-200:]}"
+                last = state.get("alerted", 0)
+                if not undo_now and state.get("action") == action and isinstance(last, (int, float)) and at - last < cooldown:
+                    row["action"] = "already told you; cooling down"
+                    write_json(state_path, {**state, "first_fail": first})
+                else:
+                    row["action"] = action
+                    write_json(state_path, {"job": job, "first_fail": first, "alerted": at, "why": why, "action": action})
             results.append(row)
         if args.json:
             print(json.dumps(results, indent=2))

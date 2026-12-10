@@ -21,7 +21,7 @@ All settings live in `.reins/settings.json`. Nothing here runs until a human set
   - For each job shipped in the last `watch_hours`, it compares errors in the `window_minutes` after the ship with the window before.
   - FAIL on a new error seen `min_events` times, or on errors growing `growth` times. It exits 1 on a FAIL and 2 when it can't tell.
   - `errors_command` prints the errors as JSON: a list of events with a `time` and a `title`, `message` or `signature`. Or pass `--errors-file`.
-  - With `auto_undo` on, a FAIL runs `reins-board undo`. Only if the plan's lock allowed no database change, and no other job shipped close by. Otherwise it asks you.
+  - With `auto_undo` on, a FAIL that lasts `confirm_minutes` (15) runs `reins-board undo`. Only if the plan's lock allowed no database change, no other job shipped close by, and, when the errors name users or sessions, at least `min_sources` (3) of them saw it. Otherwise it asks you.
   - One alert per job per `cooldown_minutes`.
   - `--render-plist` prints a timer file. Installing it needs your yes.
 - **Bug intake (`bug-intake`):**

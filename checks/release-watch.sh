@@ -102,8 +102,19 @@ json.dump(data, open(sys.argv[1], "w"), indent=2)
 PY
 
 printf '{"job": "one", "allowed_always_ask": []}\n' > "$main/.reins/locks/one.json"
+python3 - "$tmp/one-user.json" "$t0" <<'PY'
+import json, sys
+json.dump([{"time": int(sys.argv[2]) + 600 + i, "title": "boom", "user": {"id": "u1"}} for i in range(9)], open(sys.argv[1], "w"))
+PY
+fresh
+"$watch" --repo "$main" --now $((t0 + 1800)) --errors-file "$tmp/one-user.json" > "$tmp/out" 2>&1
+grep -q "needs your yes: the errors came from only 1 of the 3" "$tmp/out" || fail "one user's errors could undo a ship: $(cat "$tmp/out")"
+
 fresh
 run
+grep -q "one FAIL.*watching: undo if it still fails" "$tmp/out" || fail "auto-undo didn't wait to see the errors last: $(cat "$tmp/out")"
+[ -e "$main/one.txt" ] || fail "auto-undo undid at the first sign of errors"
+"$watch" --repo "$main" --now $((t0 + 2760)) --errors-file "$tmp/errors.json" > "$tmp/out" 2>&1
 grep -q "one FAIL.*undone and parked" "$tmp/out" || fail "auto-undo didn't undo an allowed job: $(cat "$tmp/out")"
 [ ! -e "$main/one.txt" ] || fail "the undo didn't revert the ship"
 python3 -c 'import json,sys; s={j["id"]: j["status"] for j in json.load(open(sys.argv[1]))["jobs"]}; sys.exit(s["one"] != "parked")' "$main/.reins/board/board.json" || fail "the undone job wasn't parked"

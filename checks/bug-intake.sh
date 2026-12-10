@@ -71,4 +71,12 @@ grep -q '"source": "bug"' "$main"/plans/*/ask.json || fail "asks don't say they 
 settings '{"bug_intake": {"authors": ["alice"], "command": ["/bin/sh", "-c", "exit 4"]}}'
 "$intake" --repo "$main" > "$tmp/out" 2>&1
 [ $? = 2 ] && grep -q "the command failed (4)" "$tmp/out" || fail "a failing command wasn't reported: $(cat "$tmp/out")"
+
+settings '{"bug_intake": {"authors": ["alice"]}}'
+python3 -c 'import fcntl, sys, time; f = open(sys.argv[1], "a"); fcntl.flock(f, fcntl.LOCK_EX); print("held", flush=True); time.sleep(10)' "$main/.reins/intake/lock" > "$tmp/held" &
+holder=$!
+n=0; until grep -q held "$tmp/held" || [ $n -ge 50 ]; do sleep 0.1; n=$((n + 1)); done
+"$intake" --repo "$main" --file "$tmp/reports.json" > "$tmp/out" 2>&1
+kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+grep -q "another run is going" "$tmp/out" || fail "two runs at once weren't kept apart: $(cat "$tmp/out")"
 exit 0

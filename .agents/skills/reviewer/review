@@ -61,7 +61,11 @@ if [[ $size == skip:* ]]; then
   exit 0
 fi
 
-if command -v agy > /dev/null; then
+if [ -n "${REINS_REVIEW_TOOL:-}" ]; then
+  case $REINS_REVIEW_TOOL in agy | claude) ;; *) echo "review: REINS_REVIEW_TOOL must be agy or claude"; exit 2 ;; esac
+  command -v "$REINS_REVIEW_TOOL" > /dev/null || { echo "review: $REINS_REVIEW_TOOL is not installed"; exit 2; }
+  reviewer=$REINS_REVIEW_TOOL
+elif command -v agy > /dev/null; then
   reviewer=agy
 elif command -v claude > /dev/null; then
   reviewer=claude
