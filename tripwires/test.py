@@ -309,6 +309,8 @@ def check_step5_locks_and_after_edit(env):
             ("REINS_HANDS_ON self-elevation python", [("shell", "python3 -c \"import os; os.environ['REINS_HANDS_ON']='1'\"")], job),
             ("always-ask migration", [("write", str(job / "migrations/001.sql"))], job),
             ("always-ask package.json", [("write", str(job / "package.json"))], job),
+            ("always-ask pins.lock", [("write", str(job / "pins.lock"))], job),
+            ("always-ask .mcp.json", [("write", str(job / ".mcp.json"))], job),
             ("always-ask auth/login.js", [("write", str(job / "auth/login.js"))], job),
             ("always-ask src/token.py", [("write", str(job / "src/token.py"))], job),
             ("always-ask rm -rf data", [("shell", "rm -rf data")], job),
