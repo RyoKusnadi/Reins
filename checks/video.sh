@@ -61,4 +61,33 @@ rm "$repo/videos/notes.txt" "$repo/videos/demo.mp4"
 printf 'videos/\n' > "$repo/.gitignore"
 rg -qx 'videos/' .gitignore || fail "videos/ is not in .gitignore"
 "$guard" . > "$tmp/out" 2>&1 || fail "this repo shows a video file: $(tail -1 "$tmp/out")"
+
+mkdir -p "$tmp/mods/playwright"
+cat > "$tmp/mods/playwright/index.js" <<'JS'
+const fs = require('fs');
+const seen = { clicks: 0 };
+const page = {
+  goto: async (u) => { seen.url = u; },
+  locator: () => ({ first: () => ({ count: async () => 1, click: async () => { seen.clicks++; } }) }),
+  waitForTimeout: async (ms) => { seen.wait = ms; },
+};
+const ctx = { newPage: async () => page, close: async () => {} };
+exports.chromium = { launch: async () => ({
+  newContext: async (o) => { seen.dir = o.recordVideo.dir; return ctx; },
+  close: async () => { fs.writeFileSync(process.env.FAKE_SEEN, JSON.stringify(seen)); },
+}) };
+JS
+python3 - "$(dirname "$guard")/record" "$tmp" <<'PY' || fail "record's driver passed the wrong values to Playwright"
+import importlib.machinery, importlib.util, json, os, subprocess, sys
+path, tmp = sys.argv[1], sys.argv[2]
+loader = importlib.machinery.SourceFileLoader("record", path)
+spec = importlib.util.spec_from_loader("record", loader)
+record = importlib.util.module_from_spec(spec)
+loader.exec_module(record)
+os.environ["FAKE_SEEN"] = f"{tmp}/seen.json"
+res = subprocess.run(["node", "-e", record.DRIVER, "--", f"{tmp}/mods", "http://127.0.0.1:9/", f"{tmp}/raw", "0.01", "one", "two"], capture_output=True, text=True, timeout=10)
+assert res.returncode == 0, res.stderr[-300:]
+seen = json.load(open(f"{tmp}/seen.json"))
+assert seen == {"clicks": 2, "url": "http://127.0.0.1:9/", "dir": f"{tmp}/raw", "wait": 10}, seen
+PY
 echo "video ok"

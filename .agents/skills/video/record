@@ -12,8 +12,8 @@ os.environ["PATH"] = "/opt/homebrew/bin:" + os.environ.get("PATH", "")
 NODE_MODULES = Path(os.environ.get("REINS_NODE_MODULES", "/Users/ryokusnadi/.nvm/versions/node/v22.16.0/lib/node_modules"))
 JOB_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$")
 DRIVER = """
-const { chromium } = require(process.argv[2] + '/playwright');
-const [,, , url, outDir, secondsEach, ...lines] = process.argv;
+const [, modules, url, outDir, secondsEach, ...lines] = process.argv;
+const { chromium } = require(modules + '/playwright');
 (async () => {
   const browser = await chromium.launch();
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, recordVideo: { dir: outDir, size: { width: 1280, height: 720 } } });
@@ -77,4 +77,5 @@ def main():
     print(f"video: wrote {mp4}. Check it with video/check {mp4}")
 
 
-main()
+if __name__ == "__main__":
+    main()
