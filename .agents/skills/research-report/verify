@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""research-report/verify REPORT: re-open every cited page and fail on a dead page, a missing quote or order-like text."""
+import argparse
+import ast
+import random
+import re
+import sys
+import unicodedata
+import urllib.error
+import urllib.request
+from datetime import date
+from html.parser import HTMLParser
+from pathlib import Path
+
+FETCH = Path(__file__).resolve().parents[1] / "researcher" / "fetch"
+TIMEOUT = 5
+MOST_BYTES = 2_000_000
+FIELDS = {"url": "URL", "quote": "Quote", "accessed": "Accessed", "as of": "As of", "source": "Source"}
+FIELD_LINE = re.compile(r"^\s*[-*]\s*(URL|Quote|Accessed|As of|Source)\s*:\s*(.*?)\s*$", re.IGNORECASE)
+ISO = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def order_pattern():
+    """Reuse the Researcher's list of order-like phrases, read from its source without running it."""
+    try:
+        tree = ast.parse(FETCH.read_text(encoding="utf-8"))
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "ORDERS" for t in node.targets):
+                return re.compile("|".join(f"(?:{p})" for p in ast.literal_eval(node.value)), re.IGNORECASE)
+    except (OSError, SyntaxError, ValueError):
+        pass
+    print(f"research-report/verify cannot run: the order phrase list is missing from {FETCH}")
+    sys.exit(1)
+
+
+def normalise(text):
+    text = unicodedata.normalize("NFKC", text)
+    text = re.sub(r"[‘’‚′`]", "'", text)
+    text = re.sub(r"[“”„″]", '"', text)
+    text = re.sub(r"[‐‑‒–—―]", "-", text)
+    text = text.replace("…", "...")
+    return re.sub(r"\s+", " ", text).strip()
+
+
+class PageText(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts, self.skip = [], 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style", "noscript", "template"):
+            self.skip += 1
+        self.parts.append(" ")
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style", "noscript", "template") and self.skip:
+            self.skip -= 1
+        self.parts.append(" ")
+
+    def handle_data(self, data):
+        if not self.skip:
+            self.parts.append(data)
+
+    def handle_comment(self, data):
+        self.parts.append(" " + data + " ")
+
+
+def fetch_text(url):
+    request = urllib.request.Request(url, headers={"User-Agent": "reins-research-verify", "Accept": "text/html,text/plain,*/*"})
+    try:
+        with urllib.request.urlopen(request, timeout=TIMEOUT) as reply:
+            raw = reply.read(MOST_BYTES).decode(reply.headers.get_content_charset() or "utf-8", errors="replace")
+            kind = reply.headers.get("Content-Type", "")
+    except urllib.error.HTTPError as err:
+        return None, f"page answered {err.code}"
+    except (urllib.error.URLError, OSError, ValueError) as err:
+        return None, f"page did not load ({getattr(err, 'reason', err)})"
+    if "html" in kind or re.match(r"\s*<(!doctype|html|body|head)", raw, re.IGNORECASE):
+        parser = PageText()
+        parser.feed(raw)
+        parser.close()
+        raw = "".join(parser.parts)
+    return normalise(raw), None
+
+
+def parse_claims(text):
+    claims, current = [], None
+    for number, line in enumerate(text.splitlines(), 1):
+        if line.startswith("### "):
+            current = {"title": line[4:].strip(), "line": number, "fields": {}}
+            claims.append(current)
+            continue
+        match = FIELD_LINE.match(line)
+        if match and current is not None:
+            current["fields"].setdefault(match.group(1).lower(), match.group(2))
+    return claims
+
+
+def clean_quote(value):
+    value = value.strip()
+    if len(value) >= 2 and value[0] in "\"“'‘>" and value[-1] in "\"”'’":
+        value = value[1:-1]
+    return value.lstrip("> ").strip()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Verify a research report.")
+    parser.add_argument("report")
+    parser.add_argument("--sample", type=int, help="re-check only N random claims")
+    parser.add_argument("--seed", type=int, help="make the sample repeatable")
+    args = parser.parse_args()
+    report = Path(args.report)
+    if not report.is_file():
+        print(f"research-report/verify cannot run: report not found: {args.report}")
+        sys.exit(1)
+    claims = parse_claims(report.read_text(encoding="utf-8"))
+    if not claims:
+        print("research-report/verify failed: the report lists no claims (each is a '### ' heading with URL, Quote, Accessed and As of lines)")
+        sys.exit(1)
+    if args.sample is not None:
+        claims = random.Random(args.seed).sample(claims, min(max(args.sample, 0), len(claims)))
+        print(f"sampled {len(claims)} claim(s): " + "; ".join(c["title"][:40] for c in claims))
+    orders = order_pattern()
+    failures, primary, pages = [], 0, {}
+    for claim in claims:
+        fields, where = claim["fields"], f"claim '{claim['title'][:50]}' (line {claim['line']})"
+        missing = [FIELDS[k] for k in ("url", "quote", "accessed", "as of") if not fields.get(k)]
+        if missing:
+            failures.append(f"{where}: missing {', '.join(missing)}")
+            continue
+        bad_dates = [FIELDS[k] for k in ("accessed", "as of") if not ISO.match(fields[k]) or not _valid_date(fields[k])]
+        if bad_dates:
+            failures.append(f"{where}: {' and '.join(bad_dates)} must be a real date like 2026-12-10")
+        if fields.get("source", "").lower().startswith("primary"):
+            primary += 1
+        url, quote = fields["url"], clean_quote(fields["quote"])
+        if not re.match(r"https?://", url):
+            failures.append(f"{where}: URL must start with http:// or https://")
+            continue
+        if orders.search(unicodedata.normalize("NFKC", quote)) or orders.search(unicodedata.normalize("NFKC", claim["title"])):
+            failures.append(f"{where}: the quote or claim looks like an order from a page, not a fact. It was not acted on")
+            continue
+        if url not in pages:
+            pages[url] = fetch_text(url)
+        text, problem = pages[url]
+        if problem:
+            failures.append(f"{where}: {problem}: {url}")
+        elif normalise(quote) not in text:
+            failures.append(f"{where}: the quote is not on the page: {url}")
+    flagged = sum(1 for text, _ in pages.values() if text and orders.search(text))
+    if flagged:
+        print(f"warning: {flagged} cited page(s) contain text that looks like orders. It was treated as data only")
+    print(f"primary sources: {primary} of {len(claims)} ({100 * primary // len(claims)}%)")
+    if failures:
+        for text in failures:
+            print(f"FAIL {text}")
+        print(f"research-report/verify failed: {len(failures)} problem(s). First: {failures[0]}")
+        sys.exit(1)
+    print(f"research-report/verify passed: {len(claims)} claim(s) checked")
+
+
+def _valid_date(value):
+    try:
+        return date.fromisoformat(value) <= date.today()
+    except ValueError:
+        return False
+
+
+if __name__ == "__main__":
+    main()

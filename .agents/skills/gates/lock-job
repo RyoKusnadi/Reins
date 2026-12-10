@@ -122,6 +122,16 @@ def resolve_check_root(main_dir: Path, plan: Path, job: str, repo_override: str 
     return git_root(plan.parent) or main_dir
 
 
+def done_lock(action: str, job: str, plan: Path, main_dir: Path, *extra: str) -> subprocess.CompletedProcess:
+    tool = Path(__file__).resolve().parent.parent / "captain" / "done-lock"
+    if not tool.is_file():
+        tool = main_dir / ".agents" / "skills" / "captain" / "done-lock"
+    if not tool.is_file():
+        return subprocess.CompletedProcess([], 0, "", "")
+    env = dict(os.environ, REINS_MAIN=str(main_dir))
+    return subprocess.run([str(tool), action, job, "--plan", str(plan), *extra], capture_output=True, text=True, env=env)
+
+
 def verify_lock(plan: Path, job: str, main_dir: Path, check_root: Path) -> int:
     lock_file = main_dir / ".reins" / "locks" / f"{job}.json"
     if not lock_file.is_file():
@@ -147,6 +157,9 @@ def verify_lock(plan: Path, job: str, main_dir: Path, check_root: Path) -> int:
             drifts.append(f"locked done check missing: {rel}")
         elif sha256_bytes(target.read_bytes()) != expected_hash:
             drifts.append(f"locked done check modified: {rel}")
+    done = done_lock("verify", job, plan, main_dir, "--if-approved")
+    if done.returncode != 0:
+        drifts.append(done.stdout.strip().splitlines()[-1] if done.stdout.strip() else "done-lock failed")
     if drifts:
         for d in drifts:
             print(f"drift: {d}")
@@ -246,6 +259,10 @@ def main():
     }
     lock_dir.mkdir(parents=True, exist_ok=True)
     lock_file.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    approved = done_lock("approve", job, plan, main_dir)
+    if approved.returncode != 0:
+        print(f"lock-job failed: {approved.stdout.strip()}")
+        sys.exit(1)
     print(f"locked {job}: {len(check_hashes)} check(s), risk={risk}, allowed={allowed}")
 
 

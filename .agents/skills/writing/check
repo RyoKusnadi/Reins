@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""writing/check DOC: fail on dead links, placeholders, long sentences and failing shell blocks."""
+import argparse
+import concurrent.futures
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+SANDBOX = Path(__file__).resolve().parents[1] / "autopilot" / "sandbox"
+MAX_WORDS = 30
+READABLE_AVERAGE = 20
+WEB_TIMEOUT = 4
+BLOCK_SECONDS = 8
+SHELL_LANGS = {"sh", "bash", "shell", "zsh", "console"}
+PLACEHOLDER = re.compile(r"\b(TODO|TBD|FIXME|XXX)\b|lorem ipsum", re.IGNORECASE)
+LINK = re.compile(r"(?<!!)\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)|!\[[^\]]*\]\(([^)\s]+)\)")
+BARE_URL = re.compile(r"https?://[^\s)>\]\"'`]+")
+FILE_LINE = re.compile(r"`?((?:[\w.-]+/)*[\w.-]+\.\w+):(\d+)(?:-\d+)?`?")
+SKIP_COPY = {".git", ".reins", "node_modules", "target", "__pycache__"}
+
+
+def split_doc(text):
+    """Return prose lines as (number, text) and fenced blocks as (number, info, body, skipped_by_comment)."""
+    prose, blocks, lines = [], [], text.splitlines()
+    i, previous = 0, ""
+    while i < len(lines):
+        line = lines[i]
+        fence = re.match(r"^(\s*)(`{3,}|~{3,})\s*(.*)$", line)
+        if fence:
+            marker, info, start, body = fence.group(2), fence.group(3).strip(), i + 1, []
+            i += 1
+            while i < len(lines) and not lines[i].strip().startswith(marker):
+                body.append(lines[i])
+                i += 1
+            blocks.append((start, info, "\n".join(body) + "\n", "not run" in previous.lower()))
+        else:
+            prose.append((i + 1, line))
+        if line.strip():
+            previous = line
+        i += 1
+    return prose, blocks
+
+
+def default_root(doc: Path) -> Path:
+    res = subprocess.run(["git", "-C", str(doc.parent), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    return Path(res.stdout.strip()) if res.returncode == 0 and res.stdout.strip() else doc.parent
+
+
+def check_web(url):
+    for method in ("HEAD", "GET"):
+        request = urllib.request.Request(url, method=method, headers={"User-Agent": "reins-writing-check"})
+        try:
+            with urllib.request.urlopen(request, timeout=WEB_TIMEOUT) as reply:
+                if reply.status < 400:
+                    return None
+        except urllib.error.HTTPError as err:
+            if method == "GET" or err.code not in (403, 405, 501):
+                return f"web link {url} answered {err.code}"
+        except (urllib.error.URLError, OSError, ValueError) as err:
+            return f"web link {url} did not load ({getattr(err, 'reason', err)})"
+    return f"web link {url} did not load"
+
+
+def sentences(line):
+    line = re.sub(r"`[^`]*`", " ", line)
+    line = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", line)
+    line = BARE_URL.sub(" ", line)
+    line = re.sub(r"^\s*(?:[-*+]|\d+[.)]|#+|>)\s*", "", line)
+    line = line.replace("|", " ")
+    return [s for s in re.split(r"(?<=[.!?])\s+", line) if s.strip()]
+
+
+def word_count(sentence):
+    return len(re.findall(r"[\w'’-]+", sentence))
+
+
+def run_blocks(blocks, root, failures, skipped):
+    runnable = []
+    for start, info, body, commented in blocks:
+        words = info.split()
+        if not words or words[0].lower() not in SHELL_LANGS:
+            continue
+        if commented or "not run" in info.lower():
+            skipped.append(f"line {start}: shell block marked not run")
+        else:
+            runnable.append((start, body))
+    if not runnable:
+        return
+    if not SANDBOX.is_file() or not shutil.which("sandbox-exec"):
+        failures.append("the step 8 sandbox is not available, so shell blocks can't be run safely")
+        return
+    for start, body in runnable:
+        with tempfile.TemporaryDirectory() as scratch:
+            copy = Path(os.path.realpath(scratch)) / "project"
+            shutil.copytree(root, copy, ignore=shutil.ignore_patterns(*SKIP_COPY), symlinks=True)
+            script = Path(os.path.realpath(scratch)) / "block.sh"
+            script.write_text("set -e\n" + body, encoding="utf-8")
+            env = dict(os.environ, REINS_CHECK_SECONDS=str(BLOCK_SECONDS))
+            try:
+                res = subprocess.run([str(SANDBOX), "--check", str(copy), "bash", str(script)], capture_output=True, text=True, timeout=BLOCK_SECONDS + 4, env=env, stdin=subprocess.DEVNULL)
+            except subprocess.TimeoutExpired:
+                failures.append(f"line {start}: shell block ran too long")
+                continue
+            if res.returncode != 0:
+                last = (res.stderr.strip() or res.stdout.strip() or "no output").splitlines()[-1][:120]
+                failures.append(f"line {start}: shell block failed (exit {res.returncode}): {last}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Check a document.")
+    parser.add_argument("doc")
+    parser.add_argument("--root", help="project folder for file:line links and shell blocks (default: the git root of the document)")
+    args = parser.parse_args()
+    doc = Path(args.doc).resolve()
+    if not doc.is_file():
+        print(f"writing/check cannot run: document not found: {args.doc}")
+        sys.exit(1)
+    root = Path(args.root).resolve() if args.root else default_root(doc)
+    prose, blocks = split_doc(doc.read_text(encoding="utf-8"))
+    failures, warnings, skipped = [], [], []
+    urls = {}
+
+    for number, line in prose:
+        for match in LINK.finditer(line):
+            target = match.group(1) or match.group(2)
+            if re.match(r"https?://", target):
+                urls.setdefault(target, number)
+            elif re.match(r"[a-z][a-z0-9+.-]*:", target, re.IGNORECASE) or target.startswith("#"):
+                continue
+            else:
+                path = target.split("#")[0].split("?")[0]
+                if path and not (doc.parent / path).exists():
+                    failures.append(f"line {number}: local link does not exist: {target}")
+        for url in BARE_URL.findall(LINK.sub("", line)):
+            urls.setdefault(url.rstrip(".,;:"), number)
+        for match in FILE_LINE.finditer(LINK.sub("", BARE_URL.sub("", line))):
+            name, wanted = match.group(1), int(match.group(2))
+            found = next((c for c in (root / name, doc.parent / name) if c.is_file()), None)
+            if not found:
+                failures.append(f"line {number}: file does not exist: {name}:{wanted}")
+            elif wanted > len(found.read_text(encoding="utf-8", errors="replace").splitlines()):
+                failures.append(f"line {number}: {name} has no line {wanted}")
+        if PLACEHOLDER.search(line):
+            failures.append(f"line {number}: placeholder text: {PLACEHOLDER.search(line).group(0)}")
+
+    counts = []
+    for number, line in prose:
+        for sentence in sentences(line):
+            n = word_count(sentence)
+            counts.append(n)
+            if n > MAX_WORDS:
+                failures.append(f"line {number}: sentence of {n} words, the limit is {MAX_WORDS}")
+    if counts and sum(counts) / len(counts) > READABLE_AVERAGE:
+        warnings.append(f"readability: sentences average {sum(counts) / len(counts):.0f} words")
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        for url, problem in zip(urls, pool.map(check_web, list(urls))):
+            if problem:
+                failures.append(f"line {urls[url]}: {problem}")
+
+    run_blocks(blocks, root, failures, skipped)
+
+    for text in warnings:
+        print(f"warning: {text}")
+    for text in skipped:
+        print(f"skipped: {text}")
+    if failures:
+        for text in failures:
+            print(f"FAIL {text}")
+        print(f"writing/check failed: {len(failures)} problem(s). First: {failures[0]}")
+        sys.exit(1)
+    print("writing/check passed")
+
+
+if __name__ == "__main__":
+    main()

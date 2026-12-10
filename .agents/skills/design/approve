@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""design/approve PAGE: make the screenshots from the last passing check the approved baseline."""
+import argparse
+import json
+import shutil
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from design_common import WIDTHS, out_dir_for, say_and_exit  # noqa: E402
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Approve the current screenshots as the baseline.")
+    parser.add_argument("page")
+    parser.add_argument("--out", help="same folder as given to design/check")
+    args = parser.parse_args()
+    out = out_dir_for(args.page, args.out)
+    result = out / "result.json"
+    if not result.is_file():
+        say_and_exit("design/approve refused: run design/check first. There is no result to approve.")
+    report = json.loads(result.read_text(encoding="utf-8"))
+    other = [i for i in report.get("issues", []) if "baseline" not in i]
+    if other:
+        say_and_exit(f"design/approve refused: the last check had a problem that is not about the baseline. First: {other[0]}")
+    shots = [out / f"shot-{w}.png" for w in WIDTHS]
+    missing = [s.name for s in shots if not s.is_file()]
+    if missing:
+        say_and_exit(f"design/approve refused: missing screenshot {missing[0]}")
+    baseline = out / "baseline"
+    baseline.mkdir(parents=True, exist_ok=True)
+    for shot in shots:
+        shutil.copyfile(shot, baseline / shot.name)
+    print(f"design/approve: baseline saved in {baseline}")
+
+
+if __name__ == "__main__":
+    main()

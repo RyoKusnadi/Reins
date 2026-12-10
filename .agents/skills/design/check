@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""design/check PAGE: open a mockup at 390 and 1280 px and fail on any design rule break."""
+import argparse
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from design_common import DEFAULT_MAX_DIFF, Refused, out_dir_for, run_audit, say_and_exit  # noqa: E402
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Check a mockup.")
+    parser.add_argument("page", help="mockup .html file (or a loopback URL)")
+    parser.add_argument("--tokens", help="token file (default: tokens.css next to the mockup)")
+    parser.add_argument("--out", help="folder for screenshots (default: .design/<name>/ next to the mockup)")
+    parser.add_argument("--baseline", help="approved screenshots (default: <out>/baseline)")
+    parser.add_argument("--max-diff", type=float, default=DEFAULT_MAX_DIFF, help="allowed share of differing pixels, 0 to 1")
+    args = parser.parse_args()
+    out = out_dir_for(args.page, args.out)
+    baseline = Path(args.baseline) if args.baseline else out / "baseline"
+    try:
+        report = run_audit(args.page, args.tokens, out, baseline, args.max_diff)
+    except Refused as err:
+        say_and_exit(f"design/check cannot run: {err}")
+    (out / "result.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    for note in report["notes"]:
+        print(f"note: {note}")
+    if report["issues"]:
+        for issue in report["issues"]:
+            print(f"FAIL {issue}")
+        say_and_exit(f"design/check failed: {len(report['issues'])} problem(s). First: {report['issues'][0]}")
+    print(f"design/check passed. Screenshots in {out}")
+
+
+if __name__ == "__main__":
+    main()
