@@ -20,7 +20,6 @@ fn parse_and_run() -> Result<(), String> {
     let mut port_file: Option<PathBuf> = None;
     let mut nonce: Option<String> = None;
     let mut quota_file: Option<PathBuf> = None;
-    let mut projects = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -46,7 +45,7 @@ fn parse_and_run() -> Result<(), String> {
             "--quota-file" => {
                 quota_file = Some(PathBuf::from(take_opt(&args, &mut i, "--quota-file")?))
             }
-            "--projects" => projects = true,
+            "--projects" => {}
             other => return Err(format!("unknown option '{other}'")),
         }
         i += 1;
@@ -65,11 +64,7 @@ fn parse_and_run() -> Result<(), String> {
         port_file,
         nonce: final_nonce,
         quota_file,
-        projects_home: if projects {
-            Some(reins_board::projects::default_home().ok_or("--projects needs a home folder")?)
-        } else {
-            None
-        },
+        projects_home: reins_board::projects::default_home(),
     })
 }
 

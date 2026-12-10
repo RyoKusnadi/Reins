@@ -1622,7 +1622,7 @@ fn handle_brief_video(
     }
 }
 
-fn run_command_with_timeout(cmd: &mut Command, timeout_secs: u64) -> Result<(i32, String), String> {
+pub(crate) fn run_command_with_timeout(cmd: &mut Command, timeout_secs: u64) -> Result<(i32, String), String> {
     cmd.stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = cmd.spawn().map_err(|e| format!("spawn command: {e}"))?;
     let mut out_pipe = child.stdout.take().ok_or("missing stdout pipe")?;
@@ -1822,6 +1822,115 @@ fn handle_post_voice(repo: &Path, body: &[u8]) -> (u16, String, String, Vec<u8>)
     }
 }
 
+fn project_path_from_body(val: &Value) -> Result<PathBuf, (u16, String)> {
+    let raw = val.get("path").and_then(|v| v.as_str()).unwrap_or("");
+    if !crate::projects::safe_absolute(raw) {
+        return Err((400, "path must be a full folder path with no .. in it".to_string()));
+    }
+    let canon = fs::canonicalize(raw).map_err(|_| (404, "that folder does not exist".to_string()))?;
+    if !canon.is_dir() {
+        return Err((400, "that path is not a folder".to_string()));
+    }
+    if fs::symlink_metadata(canon.join(".git")).is_err() {
+        return Err((409, "that folder is not a git project".to_string()));
+    }
+    Ok(canon)
+}
+
+fn parse_json_body(body: &[u8]) -> Result<Value, (u16, String)> {
+    let text = std::str::from_utf8(body).map_err(|_| (400, "body is not utf-8".to_string()))?;
+    json::parse(text).map_err(|e| (400, format!("bad json: {e}")))
+}
+
+fn run_init(config: &AppConfig, project: &Path, with_workshop: bool, apply_hash: Option<&str>) -> Result<Value, (u16, String)> {
+    let script = config.repo.join(".agents").join("skills").join("places").join("reins-init");
+    if !script.is_file() {
+        return Err((500, "missing places/reins-init".to_string()));
+    }
+    let mut cmd = Command::new("python3");
+    cmd.arg(&script).arg("--project").arg(project).arg("--json");
+    if with_workshop {
+        cmd.arg("--with-workshop");
+    }
+    if let Some(hash) = apply_hash {
+        cmd.arg("--apply").arg("--expect-hash").arg(hash);
+    }
+    cmd.env("PYTHONDONTWRITEBYTECODE", "1");
+    let out = cmd.output().map_err(|e| (500, format!("run reins-init: {e}")))?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let message = stderr.lines().last().unwrap_or("reins-init failed").trim_start_matches("reins-init: ").to_string();
+    match out.status.code() {
+        Some(0) => json::parse(&String::from_utf8_lossy(&out.stdout)).map_err(|e| (500, format!("bad reins-init json: {e}"))),
+        Some(3) => Err((409, "The project changed since the preview. Look at the preview again.".to_string())),
+        _ => Err((409, message)),
+    }
+}
+
+fn handle_projects_preview(config: &AppConfig, body: &[u8]) -> (u16, String, String, Vec<u8>) {
+    let result = (|| {
+        let val = parse_json_body(body)?;
+        let project = project_path_from_body(&val)?;
+        let with_workshop = val.get("with_workshop").and_then(|v| v.as_bool()).unwrap_or(false);
+        run_init(config, &project, with_workshop, None)
+    })();
+    match result {
+        Ok(Value::Object(mut report)) => {
+            report.insert("ok".to_string(), Value::Bool(true));
+            json_ok(200, "OK", Value::Object(report))
+        }
+        Ok(_) => json_error(500, "Internal Server Error", "bad reins-init json"),
+        Err((code, msg)) => json_error(code, status_reason(code), &msg),
+    }
+}
+
+fn handle_projects_add(config: &AppConfig, body: &[u8]) -> (u16, String, String, Vec<u8>) {
+    let result = (|| {
+        let home = config.projects_home.as_deref().ok_or((409, "there is no Reins home folder to keep the list in".to_string()))?;
+        let val = parse_json_body(body)?;
+        let name = val.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        if !crate::projects::valid_name(name) {
+            return Err((400, "a name is lowercase letters, digits and dashes".to_string()));
+        }
+        let hash = val.get("hash").and_then(|v| v.as_str()).unwrap_or("");
+        if hash.is_empty() {
+            return Err((400, "add needs the hash from the preview".to_string()));
+        }
+        let project = project_path_from_body(&val)?;
+        if crate::projects::rows(&config.repo, Some(home)).iter().any(|r| r.name == name || fs::canonicalize(&r.path).ok().as_deref() == Some(project.as_path())) {
+            return Err((409, "that name or folder is already listed".to_string()));
+        }
+        let with_workshop = val.get("with_workshop").and_then(|v| v.as_bool()).unwrap_or(false);
+        let report = run_init(config, &project, with_workshop, Some(hash))?;
+        let tool = config.repo.join(".agents").join("skills").join("places").join("projects");
+        let out = Command::new("python3")
+            .arg(&tool)
+            .arg("add")
+            .arg(name)
+            .arg(&project)
+            .env("REINS_HOME", home)
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .output()
+            .map_err(|e| (500, format!("run projects: {e}")))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Err((409, err.lines().last().unwrap_or("projects add failed").trim_start_matches("projects: ").to_string()));
+        }
+        Ok((report, name.to_string(), project))
+    })();
+    match result {
+        Ok((report, name, project)) => {
+            let mut root = BTreeMap::new();
+            root.insert("ok".to_string(), Value::Bool(true));
+            root.insert("name".to_string(), Value::Str(name));
+            root.insert("path".to_string(), Value::Str(project.to_string_lossy().to_string()));
+            root.insert("write".to_string(), report.get("write").cloned().unwrap_or(Value::Array(Vec::new())));
+            root.insert("needs_your_yes".to_string(), report.get("needs_your_yes").cloned().unwrap_or(Value::Array(Vec::new())));
+            json_ok(200, "OK", Value::Object(root))
+        }
+        Err((code, msg)) => json_error(code, status_reason(code), &msg),
+    }
+}
+
 fn handle_client(mut stream: TcpStream, config: Arc<AppConfig>, bound_port: u16) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
@@ -1880,10 +1989,27 @@ fn handle_client(mut stream: TcpStream, config: Arc<AppConfig>, bound_port: u16)
     let (path, query) = split_target(&req.target);
     let segments: Vec<&str> = path.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
 
+    let asked_project: Option<String> = query_param(query, "project")
+        .map(String::from)
+        .or_else(|| req.headers.get("x-reins-project").cloned());
+    let repo: PathBuf = match (&asked_project, path.starts_with("/api/projects")) {
+        (Some(name), false) => {
+            match crate::projects::resolve(&config.repo, config.projects_home.as_deref(), name) {
+                Ok(found) => found,
+                Err((code, msg)) => {
+                    let (st, rs, ct, body) = json_error(code, status_reason(code), &msg);
+                    write_http_response(&mut stream, st, &rs, &ct, &[], &body, None);
+                    return;
+                }
+            }
+        }
+        _ => config.repo.clone(),
+    };
+
     if (req.method == "GET" || req.method == "HEAD") && path == "/api/brief/video" {
         handle_brief_video(
             &mut stream,
-            &config.repo,
+            &repo,
             &req.method,
             query,
             req.headers.get("range").map(String::as_str),
@@ -1905,65 +2031,75 @@ fn handle_client(mut stream: TcpStream, config: Arc<AppConfig>, bound_port: u16)
                 include_str!("ui.html").as_bytes().to_vec(),
             )
         }
-        ("GET", ["api", "jobs"]) => handle_get_jobs(&config.repo),
-        ("POST", ["api", "jobs"]) => handle_post_jobs(&config.repo, &req.body),
-        ("POST", ["api", "jobs", "promote"]) => handle_promote_jobs(&config.repo),
-        ("POST", ["api", "jobs", "dispatch"]) => handle_dispatch_jobs(&config.repo, &req.body),
+        ("GET", ["api", "jobs"]) => handle_get_jobs(&repo),
+        ("POST", ["api", "jobs"]) => handle_post_jobs(&repo, &req.body),
+        ("POST", ["api", "jobs", "promote"]) => handle_promote_jobs(&repo),
+        ("POST", ["api", "jobs", "dispatch"]) => handle_dispatch_jobs(&repo, &req.body),
         ("POST", ["api", "jobs", raw_id, "transition"]) => {
-            handle_transition_job(&config.repo, raw_id, &req.body)
+            handle_transition_job(&repo, raw_id, &req.body)
         }
-        ("GET", ["api", "jobs", raw_id, "page"]) => match crate::job_page::job_page(&config.repo, raw_id) {
+        ("GET", ["api", "jobs", raw_id, "page"]) => match crate::job_page::job_page(&repo, raw_id) {
             Ok(page) => json_ok(200, "OK", page),
             Err((400, e)) => json_error(400, "Bad Request", &e),
             Err((404, e)) => json_error(404, "Not Found", &e),
             Err((_, e)) => json_error(500, "Internal Server Error", &e),
         },
-        ("GET", ["api", "workshop"]) => match crate::workshop::workshop(&config.repo) {
+        ("GET", ["api", "workshop"]) => match crate::workshop::workshop(&repo) {
             Ok(shop) => json_ok(200, "OK", shop),
             Err(e) => json_error(500, "Internal Server Error", &e),
         },
-        ("GET", ["api", "health"]) => handle_get_health(&config.repo),
-        ("POST", ["api", "health"]) => handle_post_health(&config.repo, &req.body),
-        ("GET", ["api", "plans"]) => handle_get_plans(&config.repo),
+        ("GET", ["api", "health"]) => handle_get_health(&repo),
+        ("POST", ["api", "health"]) => handle_post_health(&repo, &req.body),
+        ("GET", ["api", "plans"]) => handle_get_plans(&repo),
         ("GET", ["api", "plans", raw_id, "svg"]) => {
-            let res = handle_get_plan_svg(&config.repo, raw_id);
+            let res = handle_get_plan_svg(&repo, raw_id);
             if res.0 == 200 {
                 extra_headers.push(("Content-Security-Policy", "sandbox".to_string()));
             }
             res
         }
-        ("POST", ["api", "jobs", raw_id, "github-approve"]) => handle_github_approve(&config.repo, raw_id),
-        ("GET", ["api", "posts"]) => handle_get_posts(&config.repo),
-        ("POST", ["api", "posts", raw_hash, "approve"]) => handle_post_approve(&config.repo, raw_hash),
+        ("POST", ["api", "jobs", raw_id, "github-approve"]) => handle_github_approve(&repo, raw_id),
+        ("GET", ["api", "posts"]) => handle_get_posts(&repo),
+        ("POST", ["api", "posts", raw_hash, "approve"]) => handle_post_approve(&repo, raw_hash),
         ("POST", ["api", "plans", raw_id, "approve"]) => {
-            handle_plan_decision(&config.repo, raw_id, "approved", &req.body)
+            handle_plan_decision(&repo, raw_id, "approved", &req.body)
         }
         ("POST", ["api", "plans", raw_id, "request-change"]) => {
-            handle_plan_decision(&config.repo, raw_id, "changes_requested", &req.body)
+            handle_plan_decision(&repo, raw_id, "changes_requested", &req.body)
         }
-        ("GET", ["api", "asks"]) => handle_get_asks(&config.repo),
-        ("GET", ["api", "projects"]) => match &config.projects_home {
-            Some(home) => json_ok(200, "OK", crate::projects::projects_view(home, now_epoch())),
-            None => {
-                let mut root = BTreeMap::new();
-                root.insert("ok".to_string(), Value::Bool(true));
-                root.insert("enabled".to_string(), Value::Bool(false));
-                json_ok(200, "OK", Value::Object(root))
-            }
+        ("GET", ["api", "asks"]) => handle_get_asks(&repo),
+        ("GET", ["api", "projects"]) => {
+            let selected = asked_project.clone().unwrap_or_else(|| crate::projects::launch_name(&config.repo));
+            json_ok(200, "OK", crate::projects::projects_view(config.projects_home.as_deref(), &config.repo, &selected, now_epoch()))
+        }
+        ("POST", ["api", "projects", "preview"]) => handle_projects_preview(&config, &req.body),
+        ("POST", ["api", "projects", "add"]) => handle_projects_add(&config, &req.body),
+        ("GET", ["api", "setup"]) => json_ok(
+            200,
+            "OK",
+            crate::setup::setup_view(&repo, std::env::var("REINS_HANDS_ON").map(|v| v == "1").unwrap_or(false)),
+        ),
+        ("POST", ["api", "setup", "checks"]) => match crate::setup::run_checks(&repo) {
+            Ok(res) => json_ok(200, "OK", res),
+            Err((code, msg)) => json_error(code, status_reason(code), &msg),
         },
         ("GET", ["api", "lang"]) => {
-            let (code, words) = crate::lang::app_words(&config.repo);
+            let (code, words) = crate::lang::app_words(&repo);
             let mut root = BTreeMap::new();
             root.insert("ok".to_string(), Value::Bool(true));
             root.insert("lang".to_string(), code.map(Value::Str).unwrap_or(Value::Null));
             root.insert("words".to_string(), Value::Object(words));
             json_ok(200, "OK", Value::Object(root))
         }
-        ("POST", ["api", "ask"]) => handle_post_ask(&config.repo, &req.body),
-        ("POST", ["api", "ask", "read"]) => handle_read_ask(&config.repo, &req.body),
-        ("GET", ["api", "brief"]) => handle_get_brief(&config.repo),
-        ("GET", ["api", "usage"]) => handle_get_usage(&config),
-        ("POST", ["api", "voice"]) => handle_post_voice(&config.repo, &req.body),
+        ("POST", ["api", "ask"]) => handle_post_ask(&repo, &req.body),
+        ("POST", ["api", "ask", "read"]) => handle_read_ask(&repo, &req.body),
+        ("GET", ["api", "brief"]) => handle_get_brief(&repo),
+        ("GET", ["api", "usage"]) => {
+            let mut scoped = (*config).clone();
+            scoped.repo = repo.clone();
+            handle_get_usage(&scoped)
+        },
+        ("POST", ["api", "voice"]) => handle_post_voice(&repo, &req.body),
         _ => json_error(404, "Not Found", &format!("no route for {} {path}", req.method)),
     };
 
