@@ -14,3 +14,11 @@ Plain-code tools for key isolation, canary leak detection, and three-gate secret
   - `--commit SHA` / `--range BASE..HEAD` (Gate 3 `merge_queue.rs` pre-merge verification)
   - `--text-stdin` (pre-write scan for `morning-brief` and `autopilot/run-job`)
 - `pre-commit`: template hook invoking `secret-scan --staged`.
+
+## Builder login token
+
+- A human runs `claude setup-token` and saves the result in the Keychain: service `reins`, account `claude-oauth-token`.
+- Set `autopilot.claude_login` to `"token"` in `.reins/settings.json`. `run-job` then starts a Claude builder (and a Claude takeover) through `secrets run --name claude-oauth-token --env CLAUDE_CODE_OAUTH_TOKEN`. The read happens in `run-job`, outside the sandbox.
+- Night runs: the timer sets nothing extra. `run-job` gives the human flag to its own `secrets has` and `secrets run` calls only, because the real Keychain needs it. `sandbox` unsets it before `sandbox-exec`, so the builder never inherits it. Tests set `REINS_TOKEN_KEYCHAIN=<temp keychain>` instead.
+- A missing token pauses the job with "builder login missing: run claude setup-token and save it as claude-oauth-token". The round is not counted.
+- `secret-scan` flags `sk-ant-oat01-` values (rule `claude-login-token` in `reviewer/gitleaks.toml`).

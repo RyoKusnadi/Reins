@@ -208,6 +208,7 @@ for proxy_var in HTTPS_PROXY HTTP_PROXY ALL_PROXY https_proxy http_proxy all_pro
   export "$proxy_var=http://127.0.0.1:$gate_port"
 done
 unset NO_PROXY no_proxy
+unset REINS_HANDS_ON
 export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 
 export TMPDIR="$ext_tmp/work"
