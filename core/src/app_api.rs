@@ -1291,6 +1291,47 @@ fn handle_get_plan_svg(repo: &Path, raw_id: &str) -> (u16, String, String, Vec<u
     }
 }
 
+pub fn github_approve_ready(repo: &Path, job: &crate::board::Job) -> bool {
+    crate::merge_queue::github_on(repo)
+        && matches!(job.status.as_str(), "verified" | "merge_queue")
+        && !job.commit_hash.is_empty()
+}
+
+fn handle_github_approve(repo: &Path, raw_id: &str) -> (u16, String, String, Vec<u8>) {
+    let id = match decode_percent_segment(raw_id) {
+        Ok(id) => id,
+        Err(e) => return json_error(400, "Bad Request", &e),
+    };
+    if let Err(e) = validate_job_id(&id) {
+        return json_error(400, "Bad Request", &e);
+    }
+    let board = match load_board(repo) {
+        Ok(b) => b,
+        Err(e) => return json_error(500, "Internal Server Error", &e),
+    };
+    let Some(job) = board.find(&id) else {
+        return json_error(404, "Not Found", &format!("job '{id}' not found on board"));
+    };
+    if !github_approve_ready(repo, job) {
+        return json_error(409, "Conflict", "GitHub is off, or the job isn't checked yet");
+    }
+    let mut cmd = Command::new("python3");
+    cmd.arg(crate::merge_queue::github_pr_script(repo))
+        .arg("--repo")
+        .arg(repo)
+        .args(["approve", "--job", &id, "--commit", &job.commit_hash]);
+    match run_command_with_timeout(&mut cmd, 70) {
+        Ok((0, out)) => {
+            let mut root = BTreeMap::new();
+            root.insert("ok".to_string(), Value::Bool(true));
+            root.insert("github".to_string(), Value::Str(out.trim().to_string()));
+            json_ok(200, "OK", Value::Object(root))
+        }
+        Ok((_, out)) => json_error(400, "Bad Request", out.trim()),
+        Err(e) => json_error(500, "Internal Server Error", &e),
+    }
+}
+
 fn handle_plan_decision(
     repo: &Path,
     raw_id: &str,
@@ -1316,17 +1357,6 @@ fn handle_plan_decision(
             let mut root = BTreeMap::new();
             root.insert("ok".to_string(), Value::Bool(true));
             root.insert("decision".to_string(), dec_val);
-            if decision == "approved" && crate::merge_queue::github_on(repo) {
-                let script = crate::merge_queue::github_pr_script(repo);
-                let mut cmd = Command::new("python3");
-                cmd.arg(&script).arg("--repo").arg(repo).args(["approve", "--job", &id]);
-                let github = match run_command_with_timeout(&mut cmd, 70) {
-                    Ok((0, out)) => out.trim().to_string(),
-                    Ok((rc, out)) => format!("github approve failed (exit {rc}): {}", out.trim()),
-                    Err(e) => format!("github approve failed: {e}"),
-                };
-                root.insert("github".to_string(), Value::Str(github));
-            }
             json_ok(200, "OK", Value::Object(root))
         }
         Err(e) if e.contains("not found") || e.contains("unknown plan") => {
@@ -1840,6 +1870,7 @@ fn handle_client(mut stream: TcpStream, config: Arc<AppConfig>, bound_port: u16)
             }
             res
         }
+        ("POST", ["api", "jobs", raw_id, "github-approve"]) => handle_github_approve(&config.repo, raw_id),
         ("POST", ["api", "plans", raw_id, "approve"]) => {
             handle_plan_decision(&config.repo, raw_id, "approved", &req.body)
         }

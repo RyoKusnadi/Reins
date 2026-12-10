@@ -67,13 +67,19 @@ def set_pr(repo, job, number, url):
 
 def cmd_open(repo, cfg, job, asker):
     state = hc.read_state(repo, job)
-    if state.get("pr_number"):
-        print(f"github-pr: {job} already has pull request #{state['pr_number']}")
-        return 0
     branch = f"job/{job}"
-    pushed = subprocess.run(["git", "rev-parse", "--verify", "-q", f"refs/remotes/origin/{branch}"], cwd=str(repo), capture_output=True)
+    local = subprocess.run(["git", "rev-parse", "--verify", "-q", f"refs/heads/{branch}"], cwd=str(repo), capture_output=True)
+    if local.returncode != 0:
+        print(f"github-pr: {branch} doesn't exist yet; nothing to open")
+        return 0
+    remote = str(cfg.get("remote", "origin"))
+    if not re.fullmatch(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*", remote):
+        raise hc.Refused("settings: hands.github.remote is not a remote name")
+    pushed = subprocess.run(["git", "push", "--no-verify", remote, f"refs/heads/{branch}:refs/heads/{branch}"], cwd=str(repo), capture_output=True, text=True, timeout=120)
     if pushed.returncode != 0:
-        print(f"github-pr: {branch} is not pushed yet; nothing to open")
+        raise hc.Refused(f"pushing {branch} failed: {(pushed.stderr or pushed.stdout).strip()[:200]}")
+    if state.get("pr_number"):
+        print(f"github-pr: pushed {branch}; {job} already has pull request #{state['pr_number']}")
         return 0
     out = gh(repo, cfg, "pr", "create", "--draft", "--head", branch, "--base", str(cfg.get("base", "main")),
              "--title", f"Reins job: {job}", "--body", f"Opened by Reins for job {job}. A human approves and merges.")
@@ -81,6 +87,7 @@ def cmd_open(repo, cfg, job, asker):
     if not found:
         raise hc.Refused("gh pr create gave no pull request link")
     set_pr(repo, job, int(found.group(1)), out.strip().splitlines()[-1])
+    asker = asker or hc.asker_for(repo, job)
     if asker:
         if not hc.LOGIN_RE.fullmatch(asker):
             raise hc.Refused("--asker is not a GitHub login")
@@ -107,11 +114,19 @@ def cmd_ready(repo, cfg, job):
     return 0
 
 
-def cmd_approve(repo, cfg, job):
+def head_of(repo, cfg, number):
+    data = json.loads(gh(repo, cfg, "pr", "view", str(number), "--json", "reviews,headRefOid") or "{}")
+    return data if isinstance(data, dict) else {}
+
+
+def cmd_approve(repo, cfg, job, commit):
     number = pr_number(repo, job)
     if number is None:
         print(f"github-pr: {job} has no pull request yet; nothing to approve")
         return 0
+    head = head_of(repo, cfg, number).get("headRefOid")
+    if head != commit:
+        raise hc.Refused(f"the pull request head ({head}) isn't the commit you checked ({commit}); push it first")
     gh(repo, cfg, "pr", "review", str(number), "--approve")
     print(f"github-pr: approved #{number} under your own gh login")
     return 0
@@ -131,12 +146,12 @@ def approved_logins(reviews, head_oid):
             continue
         commit = review.get("commit")
         oid = commit.get("oid") if isinstance(commit, dict) else None
-        stale = bool(head_oid and oid and oid != head_oid)
+        stale = not (oid and oid == head_oid)
         latest[login.lower()] = state == "APPROVED" and not stale
     return {login for login, ok in latest.items() if ok}
 
 
-def cmd_approved(repo, cfg, job, risk):
+def cmd_approved(repo, cfg, job, risk, commit):
     approvers = hc.read_json_file(repo / ".reins" / "approvers.json")
     if not isinstance(approvers, dict):
         print("waiting: .reins/approvers.json is missing")
@@ -155,9 +170,12 @@ def cmd_approved(repo, cfg, job, risk):
         return WAITING
     asker = str(hc.read_state(repo, job).get("asker", "")).lower()
     allowed = {x.lower() for x in listed} - {bot, asker, ""}
-    data = json.loads(gh(repo, cfg, "pr", "view", str(number), "--json", "reviews,headRefOid") or "{}")
-    reviews = data.get("reviews") if isinstance(data, dict) else None
-    head = data.get("headRefOid") if isinstance(data, dict) else None
+    data = head_of(repo, cfg, number)
+    reviews = data.get("reviews")
+    head = data.get("headRefOid")
+    if head != commit:
+        print(f"waiting: the pull request head isn't the commit to merge ({commit})")
+        return WAITING
     good = approved_logins(reviews if isinstance(reviews, list) else [], head) & allowed
     if good:
         print(f"ok: approved by {sorted(good)[0]}")
@@ -175,6 +193,8 @@ def main():
         p.add_argument("--job", required=True)
         if name == "open":
             p.add_argument("--asker")
+        if name in ("approve", "approved"):
+            p.add_argument("--commit", required=True)
         if name == "approved":
             p.add_argument("--risk", required=True, choices=hc.RISKS)
     sub.add_parser("ruleset")
@@ -196,8 +216,8 @@ def main():
         if args.action == "ready":
             return cmd_ready(repo, cfg, job)
         if args.action == "approve":
-            return cmd_approve(repo, cfg, job)
-        return cmd_approved(repo, cfg, job, args.risk)
+            return cmd_approve(repo, cfg, job, args.commit)
+        return cmd_approved(repo, cfg, job, args.risk, args.commit)
     except (hc.Refused, ValueError) as err:
         print(f"github-pr: {err}", file=sys.stderr)
         return 2 if args.action != "approved" else WAITING

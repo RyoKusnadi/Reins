@@ -310,6 +310,7 @@ pub fn job_page(repo: &Path, id: &str) -> Result<Value, (u16, String)> {
     root.insert("job".to_string(), job.to_value());
     root.insert("state".to_string(), state.unwrap_or(Value::Null));
     root.insert("legs".to_string(), Value::Array(leg_values));
+    root.insert("github_approve".to_string(), Value::Bool(crate::app_api::github_approve_ready(repo, job)));
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
     root.insert("preview".to_string(), preview_link(&canon_repo, id, now).unwrap_or(Value::Null));
     Ok(Value::Object(root))

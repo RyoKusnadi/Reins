@@ -415,7 +415,7 @@ pub fn github_pr_script(repo: &Path) -> PathBuf {
     repo.join(".agents").join("skills").join("hands").join("github-pr")
 }
 
-fn approvers_allow_merge(repo: &Path, job_id: &str, risk: &str) -> bool {
+fn approvers_allow_merge(repo: &Path, job_id: &str, risk: &str, commit: &str) -> bool {
     if !github_on(repo) {
         return true;
     }
@@ -427,7 +427,7 @@ fn approvers_allow_merge(repo: &Path, job_id: &str, risk: &str) -> bool {
         .arg(&script)
         .arg("--repo")
         .arg(repo)
-        .args(["approved", "--job", job_id, "--risk", risk])
+        .args(["approved", "--job", job_id, "--risk", risk, "--commit", commit])
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
@@ -492,7 +492,7 @@ pub fn run_merge_queue(repo: &Path, target_branch: &str) -> Result<Value, String
         let target_head = git_rev(repo, target_branch)?;
         let rerated = rerated_risk(repo, &job_snapshot, &target_head);
         let eff_risk = max_risk(&job_snapshot.locked_risk, &rerated);
-        if !approvers_allow_merge(repo, &job_snapshot.id, &eff_risk) {
+        if !approvers_allow_merge(repo, &job_snapshot.id, &eff_risk, &job_snapshot.commit_hash) {
             waiting_ids.push(pid.clone());
             continue;
         }
@@ -769,7 +769,7 @@ mod approver_tests {
     fn github_off_never_waits() {
         let d = repo_with_settings(r#"{"hands": {"github": {"on": false}}}"#);
         assert!(!github_on(&d));
-        assert!(approvers_allow_merge(&d, "demo", "low"));
+        assert!(approvers_allow_merge(&d, "demo", "low", "abc"));
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -777,7 +777,7 @@ mod approver_tests {
     fn github_on_without_the_script_waits() {
         let d = repo_with_settings(r#"{"hands": {"github": {"on": true}}}"#);
         assert!(github_on(&d));
-        assert!(!approvers_allow_merge(&d, "demo", "low"));
+        assert!(!approvers_allow_merge(&d, "demo", "low", "abc"));
         let _ = fs::remove_dir_all(&d);
     }
 }

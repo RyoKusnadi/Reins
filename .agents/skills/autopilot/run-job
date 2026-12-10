@@ -495,13 +495,31 @@ def write_takeover_handoff(main_dir: Path, job: str, progress_path: Path, job_di
         f"- {plan['tool']} takes over from a fresh start. It never resumes the {from_tool} chat.\n"
         f"- Start from AGENTS.md, plan.md and this file.\n"
         f"- Commits on the job branch so far:\n{commits}\n"
-        f"- Takeover budget: {plan['max_tokens']} tokens and {plan['max_turns']} turns; it stops hard at either.\n"
+        f"- Takeover budget: {plan['max_tokens']} tokens" + (f" and {plan['max_turns']} turns; it stops hard at either.\n" if plan["tool"] == "claude" else "; agy has no turn-cap flag, so it relies on the token cap and its print timeout.\n")
     )
     if not scan_secret_text(main_dir, text):
         raise SecretLeakError("secret or canary detected in takeover handoff")
     progress_path.parent.mkdir(parents=True, exist_ok=True)
     with open(progress_path, "a", encoding="utf-8") as fh:
         fh.write(text)
+
+
+def github_hand(main_dir: Path, job: str, action: str) -> None:
+    script = main_dir / ".agents" / "skills" / "hands" / "github-pr"
+    if not script.is_file():
+        return
+    cmd = ["python3", str(script), "--repo", str(main_dir), action, "--job", job]
+    if action == "open":
+        asker = hands_common.asker_for(main_dir, job)
+        if asker:
+            cmd += ["--asker", asker]
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
+        note = (res.stdout + res.stderr).strip().splitlines()
+        if res.returncode != 0 and note:
+            print(f"run-job warning: github-pr {action}: {note[-1]}", file=sys.stderr)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        print(f"run-job warning: github-pr {action} failed: {err}", file=sys.stderr)
 
 
 def choose_builder_tool(preferred: str | None) -> str:
@@ -858,8 +876,7 @@ def main() -> None:
     review_tool = main_dir / ".agents" / "skills" / "reviewer" / "review"
     progress_path = main_dir / "plans" / job / "progress.md"
     tool = choose_builder_tool(args.tool)
-    if not try_mode:
-        hands_common.add_builder(main_dir, job, tool)
+    hands_common.add_builder(main_dir, job, tool)
     build_seconds = int(os.environ.get("REINS_BUILD_SECONDS", "1800"))
     rev_timeout = int(os.environ.get("REINS_REVIEW_SECONDS", "900")) + 60
     try_tokens = 0
@@ -1057,7 +1074,9 @@ def main() -> None:
                 halt_with_stop(main_dir, env, job, "2", f"job-state round failed: {rnd_res.stderr.strip()}", runtime_dir, round_num, total_tokens)
             state = json.loads(state_file.read_text(encoding="utf-8"))
             total_tokens = int(state.get("tokens", 0))
-            if takeover_max_tokens and parsed_details is not None and used_tokens > takeover_max_tokens:
+            if takeover_max_tokens and parsed_details is None:
+                halt_with_stop(main_dir, env, job, "2", f"the {used_tool} takeover gave no token count, so its cap of {takeover_max_tokens} can't be kept", runtime_dir, round_num, total_tokens)
+            if takeover_max_tokens and used_tokens > takeover_max_tokens:
                 halt_with_stop(main_dir, env, job, "2", f"the {used_tool} takeover used {used_tokens} tokens, over its cap of {takeover_max_tokens}", runtime_dir, round_num, total_tokens)
 
         if ai_rc == 2:
@@ -1084,6 +1103,8 @@ def main() -> None:
             continue
 
         head_hash = git_rev(job_dir, "HEAD")
+        if head_hash != base_hash and not try_mode:
+            github_hand(main_dir, job, "open")
         if head_hash == base_hash:
             failures += 1
             if not try_mode:
@@ -1180,6 +1201,8 @@ def main() -> None:
             ver_res = subprocess.run([str(job_state), "verified", job], env=env, capture_output=True, text=True)
             if ver_res.returncode != 0:
                 halt_with_stop(main_dir, env, job, "1", f"job-state verified failed: {(ver_res.stdout + ver_res.stderr).strip()}", runtime_dir, round_num, total_tokens)
+            github_hand(main_dir, job, "open")
+            github_hand(main_dir, job, "ready")
         assert_main_unmoved(main_dir, main_hash, env, job, runtime_dir, round_num, total_tokens, allow_advance=allow_main, try_mode=try_mode)
         if not try_mode:
             state = json.loads(state_file.read_text(encoding="utf-8"))

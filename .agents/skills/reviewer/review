@@ -13,12 +13,21 @@ plan_dir=$(dirname "$plan")
 job=$(basename "$plan_dir")
 root=$(git rev-parse --show-toplevel) || exit 2
 cd "$root" || exit 2
-built_by=$(python3 -I -c 'import json,sys
-try:
-    d = json.load(open(sys.argv[1]))
-    print(" ".join(t for t in d.get("builders", []) if t in ("agy", "claude")))
-except Exception:
-    pass' "$main/.reins/state/$job.json" 2>/dev/null)
+state_file=$main/.reins/state/$job.json
+if [ -e "$state_file" ] || [ -L "$state_file" ]; then
+  built_by=$(python3 -I -c 'import json,sys
+d = json.load(open(sys.argv[1]))
+b = d["builders"] if "builders" in d else []
+if not isinstance(b, list):
+    raise ValueError("builders")
+print(" ".join(t for t in b if t in ("agy", "claude")))' "$state_file" 2>/dev/null) || {
+    echo "review: the job's state file can't be read, so I can't tell who built it. Fix $state_file first."
+    exit 2
+  }
+else
+  built_by=""
+  echo "review: no state file for $job (not built by run-job); can't tell who built it, so no tool is kept out."
+fi
 instead_of() {
   local free=""
   for t in agy claude; do case " $built_by " in *" $t "*) ;; *) free="$free $t" ;; esac; done

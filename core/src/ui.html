@@ -393,7 +393,7 @@ function renderJobPage(d) {
     return;
   }
   const j = d.job;
-  head.innerHTML = `<h2>${esc(j.id)}</h2><div class="row">${riskTag(j.risk)}${statusTag(j.status)}${previewLink(d.preview)}</div>${j.note ? `<span class="muted">${esc(j.note)}</span>` : ''}`;
+  head.innerHTML = `<h2>${esc(j.id)}</h2><div class="row">${riskTag(j.risk)}${statusTag(j.status)}${previewLink(d.preview)}${d.github_approve ? `<button class="btn small" data-github-approve="${esc(j.id)}">${esc(t('Approve On GitHub'))}</button>` : ''}</div>${j.note ? `<span class="muted">${esc(j.note)}</span>` : ''}`;
   body.innerHTML = (d.legs || []).map((l, i) => {
     const st = Object.hasOwn(LEG_WORD, l.state) ? l.state : '';
     return `<div class="leg ${st || 'wait'}"><div class="dot"><b>${i + 1}</b><i></i></div><div class="card">
@@ -506,6 +506,15 @@ document.getElementById('tab-plans').addEventListener('click', async e => {
   const mode = btn.dataset.planMode;
   const note = mode === 'request-change' ? (prompt('What should change?', 'Tighten checks') || '') : 'Approved in app';
   await api('/api/plans/' + encodeURIComponent(btn.dataset.planId) + '/' + mode, { method: 'POST', body: JSON.stringify({ note }) });
+  refreshAll();
+});
+
+document.getElementById('tab-job').addEventListener('click', async e => {
+  const btn = e.target.closest('button[data-github-approve]');
+  if (!btn) return;
+  btn.disabled = true;
+  const res = await api('/api/jobs/' + encodeURIComponent(btn.dataset.githubApprove) + '/github-approve', { method: 'POST', body: '{}' });
+  if (!res || !res.ok) alert((res && res.error) || 'Could Not Approve On GitHub');
   refreshAll();
 });
 

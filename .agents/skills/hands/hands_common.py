@@ -91,6 +91,8 @@ def update_state(repo: Path, job: str, change) -> dict:
 
 
 def add_builder(repo: Path, job: str, tool: str) -> None:
+    if not state_path(repo, job).is_file():
+        return
     def change(data: dict) -> None:
         seen = data.get("builders")
         seen = [t for t in seen if t in TOOLS] if isinstance(seen, list) else []
@@ -98,3 +100,17 @@ def add_builder(repo: Path, job: str, tool: str) -> None:
             seen.append(tool)
         data["builders"] = seen
     update_state(repo, job, change)
+
+
+def asker_for(repo: Path, job: str) -> str | None:
+    try:
+        ask = read_json_file(repo / "plans" / job / "ask.json")
+    except Refused:
+        ask = None
+    found = ask.get("author") if isinstance(ask, dict) else None
+    if not (isinstance(found, str) and LOGIN_RE.fullmatch(found)):
+        try:
+            found = hands_settings(repo, "github").get("asker")
+        except Refused:
+            found = None
+    return found if isinstance(found, str) and LOGIN_RE.fullmatch(found) else None

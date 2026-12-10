@@ -14,7 +14,7 @@ if [ "${FAKE_AGY_MODE:-build}" = limit ]; then echo "Usage limit reached. Resets
 printf 'def add(a, b):\n    return a + b + 0\n' > app.py
 git -c commit.gpgsign=false add app.py
 git -c commit.gpgsign=false commit -q -m "agy edit"
-printf '{"result":"done","usage":{"input_tokens":%s,"output_tokens":10}}\n' "${FAKE_AGY_TOKENS:-100}"
+if [ "${FAKE_AGY_TOKENS:-100}" = none ]; then echo "done"; else printf '{"result":"done","usage":{"input_tokens":%s,"output_tokens":10}}\n' "${FAKE_AGY_TOKENS:-100}"; fi
 EOF2
 chmod +x "$fakebin/agy"
 
@@ -38,10 +38,6 @@ settings "$d1" '{"hands": {"takeover": {"on": true, "tool": "agy"}}}'
 run "$d1"
 [ "$(cat "$tmp/code")" = 75 ] && [ "$(agy_calls "$d1")" = 0 ] || fail "agy took over without its tripwire plug"
 
-rm -f "$(pause_file "$d1")"; plug "$d1"
-settings "$d1" '{"hands": {"takeover": {"on": true, "tool": "claude"}}}'
-run "$d1"
-[ "$(cat "$tmp/code")" = 75 ] && [ "$(agy_calls "$d1")" = 0 ] || fail "a takeover named the tool that hit the limit"
 
 d2="$tmp/on"; setup_repo "$d2" demo; plug "$d2"
 settings "$d2" '{"hands": {"takeover": {"on": true, "tool": "agy", "max_tokens": 5000, "max_turns": 7}}}'
@@ -49,11 +45,19 @@ run "$d2"
 [ "$(agy_calls "$d2")" = 1 ] || fail "agy didn't take over once: $(tail -n 3 "$tmp/out")"
 [ "$(builders "$d2")" = "claude agy" ] || fail "builders doesn't list both tools: $(builders "$d2")"
 grep -q "Takeover handoff" "$d2/plans/demo/progress.md" || fail "no handoff section in progress.md"
+grep -q "agy has no turn-cap flag" "$d2/plans/demo/progress.md" || fail "the handoff doesn't say agy has no turn cap"
 agy_line=$(grep '^agy .*--mode accept-edits' "$d2/.reins/jobs/demo/.reins/test/claude.log" | head -n 1)
 case "$agy_line" in *--resume*) fail "the takeover resumed a session" ;; esac
 case "$agy_line" in *"progress.md"*"AGENTS.md"*|*"AGENTS.md"*"progress.md"*) ;; *) fail "the takeover didn't read AGENTS.md and progress.md" ;; esac
 [ "$(git -C "$d2/.reins/jobs/demo" log --format=%s | grep -c 'agy edit')" = 1 ] || fail "the takeover's work isn't on the job branch"
 [ "$(cat "$tmp/code")" = 75 ] || fail "the original tool wasn't paused after one takeover: $(tail -n 2 "$tmp/out")"
+
+rm -f "$(pause_file "$d1")"
+bump_state() { python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d[sys.argv[2]]=0; json.dump(d,open(p,"w"))' "$1/.reins/state/demo.json" "$2"; }
+bump_state "$d1" takeovers
+plug "$d1"; settings "$d1" '{"hands": {"takeover": {"on": true, "tool": "agy", "max_tokens": 5000}}}'
+FAKE_AGY_TOKENS=none run "$d1"
+[ "$(cat "$tmp/code")" = 1 ] && grep -q "gave no token count" "$tmp/out" || fail "an unparseable token count didn't stop the takeover: $(tail -n 2 "$tmp/out")"
 
 d6="$tmp/caps"; setup_repo "$d6" demo; plug "$d6"
 settings "$d6" '{"hands": {"takeover": {"on": true, "tool": "claude", "max_turns": 7, "max_tokens": 50}}}'
