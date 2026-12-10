@@ -231,7 +231,7 @@ assert "access-control-allow-origin" not in hdrs, hdrs
 home_text = home.decode()
 assert nonce not in home_text, "nonce must not be embedded in GET / HTML"
 assert "frame-ancestors 'none'" in hdrs.get("content-security-policy", ""), hdrs
-for tab in ("Jobs", "Health", "Plans", "Brief", "Usage", "Talk"):
+for tab in ("Jobs", "Health", "Plans", "Brief", "Usage"):
     assert tab in home_text, f"missing tab {tab}"
 
 st, _, _ = req("GET", "/api/jobs", host="evil.example:7420")

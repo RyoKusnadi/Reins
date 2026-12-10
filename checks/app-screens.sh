@@ -57,11 +57,13 @@ st, page = call("GET", "/")
 check(st == 200, f"GET / returned {st}")
 for needle in ('<small>Work</small>', '<small>Workshop</small>', '<small>System</small>', 'id="askInput"',
                'id="askRead"', 'id="askOpts"', 'id="askRecipe"', 'Humans Only',
-               'Asks waiting for a plan', 'Needs your yes', 'All plans',
+               'Asks Waiting For A Plan', 'Needs Your Yes', 'All Plans',
                'id="tab-job"', 'id="jobBack"', 'data-job-id', 'data-tab="playbook"', 'data-tab="lessons"',
                'data-tab="checks"', 'data-tab="rules"', '/api/workshop',
-               'data-tab="jobs"', 'data-tab="health"', 'data-tab="brief"', 'data-tab="usage"', 'Talk'):
+               'data-tab="jobs"', 'data-tab="health"', 'data-tab="brief"', 'data-tab="usage"', 'id="viewTitle"', 'id="healthChip"'):
     check(needle in page, f"the page is missing {needle}")
+for gone in ('talkToggle', 'voiceBar', '>Talk<'):
+    check(gone not in page, f"the page still has {gone}")
 
 st, res = call("POST", "/api/ask/read", {"text": "Show the plan picture on each plan card"})
 check(st == 200 and res["reading"]["risk"] == "medium", f"ask/read gave {st} {res}")
