@@ -2141,4 +2141,18 @@ mod tests {
         );
         let _ = fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn github_approve_route_needs_github_on_and_a_checked_job() {
+        let base = std::env::temp_dir().join(format!("reins_api_ghapprove_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join(".reins")).unwrap();
+        crate::board::add_job(&base, "demo", Some("low"), Vec::new(), Vec::new(), false, false).expect("add job");
+        assert_eq!(handle_github_approve(&base, "..").0, 400);
+        assert_eq!(handle_github_approve(&base, "nope").0, 404);
+        assert_eq!(handle_github_approve(&base, "demo").0, 409);
+        fs::write(base.join(".reins").join("settings.json"), r#"{"hands": {"github": {"on": true}}}"#).unwrap();
+        assert_eq!(handle_github_approve(&base, "demo").0, 409);
+        let _ = fs::remove_dir_all(&base);
+    }
 }

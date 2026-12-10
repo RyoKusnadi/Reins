@@ -37,7 +37,8 @@ rm -f "$(pause_file "$d1")"; rm "$d1/.agents/hooks.json"
 settings "$d1" '{"hands": {"takeover": {"on": true, "tool": "agy"}}}'
 run "$d1"
 [ "$(cat "$tmp/code")" = 75 ] && [ "$(agy_calls "$d1")" = 0 ] || fail "agy took over without its tripwire plug"
-
+plug "$d1"; settings "$d1" '{"hands": {"takeover": {"on": true, "tool": "claude"}}}'
+python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import hands_common as h; from pathlib import Path; p, why = h.takeover_plan(Path(sys.argv[2]), "claude"); sys.exit(0 if p is None and "other tool" in why else 1)' "$root/.agents/skills/hands" "$d1" || fail "a takeover named the tool that hit the limit"
 
 d2="$tmp/on"; setup_repo "$d2" demo; plug "$d2"
 settings "$d2" '{"hands": {"takeover": {"on": true, "tool": "agy", "max_tokens": 5000, "max_turns": 7}}}'
