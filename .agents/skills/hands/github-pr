@@ -75,7 +75,7 @@ def cmd_open(repo, cfg, job, asker):
     remote = str(cfg.get("remote", "origin"))
     if not re.fullmatch(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*", remote):
         raise hc.Refused("settings: hands.github.remote is not a remote name")
-    pushed = subprocess.run(["git", "push", "--no-verify", remote, f"refs/heads/{branch}:refs/heads/{branch}"], cwd=str(repo), capture_output=True, text=True, timeout=120)
+    pushed = subprocess.run(["git", "push", remote, f"refs/heads/{branch}:refs/heads/{branch}"], cwd=str(repo), capture_output=True, text=True, timeout=120)
     if pushed.returncode != 0:
         raise hc.Refused(f"pushing {branch} failed: {(pushed.stderr or pushed.stdout).strip()[:200]}")
     if state.get("pr_number"):
