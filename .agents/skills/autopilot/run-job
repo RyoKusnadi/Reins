@@ -155,15 +155,13 @@ def token_login_on(main_dir: Path) -> bool:
 
 
 def secrets_call(here: Path, env: dict[str, str], *rest: str) -> tuple[list[str], dict[str, str]]:
-    # Only the secrets helper gets the human flag, and only for the real keychain; the builder never inherits it.
+    # run-job never sets the human flag. It forwards one a human set, to the secrets calls only.
     keychain = env.get("REINS_TOKEN_KEYCHAIN")
     call_env = env.copy()
-    call_env.pop("REINS_HANDS_ON", None)
-    cmd = [str(here.parent / "secrets" / "secrets"), *rest]
+    cmd = [env.get("REINS_SECRETS_BIN") or str(here.parent / "secrets" / "secrets"), *rest]
     if keychain:
+        call_env.pop("REINS_HANDS_ON", None)
         cmd += ["--keychain", keychain]
-    else:
-        call_env["REINS_HANDS_ON"] = "1"
     return cmd, call_env
 
 
@@ -185,7 +183,7 @@ def login_missing(here: Path, main_dir: Path, tool: str, env: dict[str, str]) ->
 
 def pause_for_login(runtime_dir: Path, job: str, round_num: int, tokens: int) -> None:
     write_heartbeat(runtime_dir, job, "paused", round_num, tokens)
-    print(f"run-job: {LOGIN_MISSING}", file=sys.stderr)
+    print(f"run-job: {LOGIN_MISSING} (a human start, or a timer with REINS_HANDS_ON=1, is needed to read the Keychain)", file=sys.stderr)
     sys.exit(usage_limit.EXIT_PAUSED)
 
 
