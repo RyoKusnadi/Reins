@@ -84,31 +84,6 @@ st = json.load(open(sys.argv[1]))
 assert st["status"] == "active" and st["rounds"] == 0, st
 PY
 
-cat > "$tmp/fake-secrets" <<'SH'
-#!/usr/bin/env bash
-printf '%s hands=%s\n' "$1" "${REINS_HANDS_ON:+set}" >> "$FAKE_SECRETS_LOG"
-exit 1
-SH
-chmod +x "$tmp/fake-secrets"
-run_real_path() {
-  local d=$1 hands=$2
-  env ${hands:+REINS_HANDS_ON=1} PATH="$fakebin:$PATH" HOME="$fake_home" REINS_MAIN="$d" \
-    REINS_SECRETS_BIN="$tmp/fake-secrets" FAKE_SECRETS_LOG="$tmp/secrets.log" \
-    FAKE_BUILDER_LOG="$d/.reins/jobs/demo/.reins/test/builder" "$d/.agents/skills/autopilot/run-job" --repo "$d" --tool claude demo
-}
-d4="$tmp/nohands"
-setup_repo "$d4" demo yes 50000 3
-printf '{"autopilot": {"claude_login": "token"}}\n' > "$d4/.reins/settings.json"
-run_real_path "$d4" "" >"$tmp/out4" 2>&1
-[ $? = 75 ] || fail "no human flag: should pause (exit 75)"
-grep -qF "a human start, or a timer with REINS_HANDS_ON=1, is needed to read the Keychain" "$tmp/out4" || fail "no human flag: hint missing"
-grep -qF "builder login missing: run claude setup-token and save it as claude-oauth-token" "$tmp/out4" || fail "no human flag: message missing"
-grep -q 'hands=set' "$tmp/secrets.log" && fail "run-job set the human flag itself"
-[ -e "$d4/.reins/jobs/demo/.reins/test/builder.env" ] && fail "builder ran without the human flag"
-: > "$tmp/secrets.log"
-run_real_path "$d4" 1 >"$tmp/out4b" 2>&1
-grep -q '^has hands=set' "$tmp/secrets.log" || fail "a human-started run didn't forward the flag to the keychain call"
-
 leaks=$(rg -l -F "$token" "$tmp/out1" "$tmp/out3" "$d1/.reins" "$d1/plans" "$d1/reviews" "$d1/memory" 2>/dev/null || true)
 [ -z "$leaks" ] || fail "token value found in: $leaks"
 

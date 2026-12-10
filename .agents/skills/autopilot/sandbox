@@ -128,6 +128,7 @@ if [ "${1:-}" = "--check" ]; then
   export TMPDIR="$ext_tmp/work"
   export PATH="$shim_dir:$orig_path"
   cd "$job_dir" || exit 2
+  unset REINS_HANDS_ON
   REINS_SB_TAG="$sb_tag" run_with_limit "${REINS_CHECK_SECONDS:-300}" \
     sandbox-exec -f "$here/check.sb" \
     -D JOB="$job_dir" \
