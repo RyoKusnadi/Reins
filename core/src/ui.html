@@ -567,7 +567,7 @@ video{width:100%;border-radius:10px;background:var(--surface-2)}
   </section>
   <section id="tab-playbook" class="view"><h2 class="page" style="margin-bottom:18px">Playbook</h2><div id="playbookBody" class="recipes"></div></section>
   <section id="tab-lessons" class="view"><h2 class="page" style="margin-bottom:18px">Lessons</h2><div class="card flush"><div class="tablewrap"><table><thead><tr><th style="width:120px">Date</th><th style="width:220px">Job</th><th>Lesson</th></tr></thead><tbody id="lessonsBody"></tbody></table></div></div></section>
-  <section id="tab-checks" class="view"><h2 class="page" style="margin-bottom:18px">Checks</h2><div id="checksSummary" class="stats"></div><div class="card flush"><div class="tablewrap"><table><thead><tr><th style="width:200px">Check</th><th class="proves">Proves</th><th style="width:100px">Result</th><th>Last Line</th></tr></thead><tbody id="checksBody"></tbody></table></div></div></section>
+  <section id="tab-checks" class="view"><h2 class="page" style="margin-bottom:18px">Checks</h2><div id="runChecksRow" class="actions" hidden><button class="sec sm" id="runChecksBtn" type="button">Run checks</button><span class="resline" id="runChecksLine" role="status"></span></div><div id="checksSummary" class="stats"></div><div class="card flush"><div class="tablewrap"><table><thead><tr><th style="width:200px">Check</th><th class="proves">Proves</th><th style="width:100px">Result</th><th>Last Line</th></tr></thead><tbody id="checksBody"></tbody></table></div></div></section>
   <section id="tab-rules" class="view"><h2 class="page" style="margin-bottom:18px">Rules</h2><div id="rulesBody" class="rules"></div></section>
   <section id="tab-health" class="view">
     <div id="healthDemo" class="card empty" hidden></div>
@@ -663,7 +663,6 @@ let project = { demo: true, name: DEMO_NAME, launch: false };
 let projectsData = null;
 let setupData = null;
 let projectJobCount = 0;
-const DEMO_BLOCK = /^\/api\/(ask|jobs|plans|posts|health|voice)/;
 function getNonce() {
   if (typeof window.__REINS_NONCE__ === 'string' && window.__REINS_NONCE__) return window.__REINS_NONCE__;
   if (!webNonce) webNonce = sessionStorage.getItem('reins-nonce') || '';
@@ -675,7 +674,7 @@ async function api(path, opts = {}) {
   let url = path;
   if (!opts.root && !project.demo && project.name && !project.launch) url += (url.includes('?') ? '&' : '?') + 'project=' + encodeURIComponent(project.name);
   if (method !== 'GET' && method !== 'HEAD') {
-    if (project.demo && !opts.root && DEMO_BLOCK.test(path)) throw new Error('The demo never changes anything');
+    if (project.demo) throw new Error('The demo never changes anything');
     let n = getNonce();
     if (!n) {
       n = await askDialog('Enter the app key', 'Paste REINS_APP_NONCE from the terminal where the app was started.', '', 'Use key');
@@ -771,6 +770,7 @@ document.addEventListener('click', e => {
 $('menuBtn').addEventListener('click', () => { const open = document.body.classList.toggle('nav-open'); $('menuBtn').setAttribute('aria-expanded', String(open)); });
 function applyDemoChrome() {
   $('demoTag').hidden = !project.demo;
+  $('runChecksRow').hidden = project.demo;
   $('demoBar').hidden = !(project.demo && activeTab === 'plans');
   $('jobsDemo').hidden = !(project.demo); $('jobsReal').hidden = project.demo;
   $('healthDemo').hidden = !project.demo; $('healthReal').hidden = project.demo;
@@ -1117,6 +1117,7 @@ $('addJobForm').addEventListener('submit', async e => {
   if (!res.ok) toast(res.error || 'Could Not Add Job');
   $('jobId').value = ''; refreshAll();
 });
+$('runChecksBtn').addEventListener('click', runChecksNow);
 $('promoteBtn').addEventListener('click', async () => { await post('/api/jobs/promote'); refreshAll(); });
 $('dispatchBtn').addEventListener('click', async () => { await post('/api/jobs/dispatch', { max_workers: 1 }); refreshAll(); });
 $('repairBtn').addEventListener('click', async () => { await post('/api/health', { stale_seconds: 600 }); refreshAll(); });
@@ -1381,11 +1382,25 @@ async function checkAgain() {
   checking = true; checkLine = 'Checking…'; renderStart();
   await loadSetup();
   await loadProjects();
-  try {
-    const r = await post('/api/setup/checks', {}, { root: true });
-    checkLine = r.ok ? (r.line || (r.passed ? 'All checks pass' : 'Some checks failed')) : (r.error || 'Could not run the checks');
-  } catch (e) { checkLine = e.message; }
+  checkLine = 'Looked again just now';
   checking = false; renderStart();
+}
+function leaveDemoForAdd() {
+  if (!project.demo) return true;
+  const launch = ((projectsData && projectsData.projects) || []).find(p => p.launch);
+  if (!launch) return false;
+  project = { demo: false, name: launch.name, launch: true }; renderSwitcher();
+  return true;
+}
+async function runChecksNow() {
+  if (project.demo) return;
+  const btn = $('runChecksBtn'), line = $('runChecksLine');
+  btn.disabled = true; line.textContent = 'Running the checks…';
+  try {
+    const r = await post('/api/setup/checks', {});
+    line.textContent = r.ok ? (r.line || (r.passed ? 'All checks pass' : 'Some checks failed')) : (r.error || 'Could not run the checks');
+  } catch (e) { line.textContent = e.message; }
+  btn.disabled = false; refreshAll(false);
 }
 $('startBody').addEventListener('click', async e => {
   const g = e.target.closest('[data-gs]');
@@ -1407,6 +1422,7 @@ $('startBody').addEventListener('input', e => {
 $('startBody').addEventListener('change', e => { if (e.target.id === 'addWorkshop') { addState.workshop = e.target.checked; addState.preview = null; } });
 const baseName = p => String(p).replace(/\/+$/, '').split('/').pop().toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
 async function addPreview() {
+  if (!leaveDemoForAdd()) { addState.error = 'Reload the projects first, then try again.'; return renderStart(); }
   addState.error = ''; addState.busy = true; renderStart();
   try {
     const r = await post('/api/projects/preview', { path: addState.path.trim(), with_workshop: addState.workshop }, { root: true });
@@ -1416,7 +1432,7 @@ async function addPreview() {
 }
 async function addGo() {
   const a = addState;
-  if (!a.preview) return;
+  if (!a.preview || !leaveDemoForAdd()) return;
   a.busy = true; a.error = ''; renderStart();
   try {
     const r = await post('/api/projects/add', { name: a.name.trim(), path: a.path.trim(), hash: a.preview.hash, with_workshop: a.workshop }, { root: true });

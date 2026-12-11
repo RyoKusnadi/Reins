@@ -1867,7 +1867,17 @@ fn handle_post_voice(repo: &Path, body: &[u8]) -> (u16, String, String, Vec<u8>)
     }
 }
 
-fn project_path_from_body(val: &Value) -> Result<PathBuf, (u16, String)> {
+/// The workshop's main copy, even when the app was launched from a job copy.
+fn main_copy_of(launch: &Path) -> PathBuf {
+    let common = crate::board::safe_git(launch, &["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()));
+    let main = common.and_then(|c| c.parent().map(Path::to_path_buf)).unwrap_or_else(|| launch.to_path_buf());
+    fs::canonicalize(&main).unwrap_or(main)
+}
+
+fn project_path_from_body(config: &AppConfig, val: &Value) -> Result<PathBuf, (u16, String)> {
     let raw = val.get("path").and_then(|v| v.as_str()).unwrap_or("");
     if !crate::projects::safe_absolute(raw) {
         return Err((400, "path must be a full folder path with no .. in it".to_string()));
@@ -1875,6 +1885,15 @@ fn project_path_from_body(val: &Value) -> Result<PathBuf, (u16, String)> {
     let canon = fs::canonicalize(raw).map_err(|_| (404, "that folder does not exist".to_string()))?;
     if !canon.is_dir() {
         return Err((400, "that path is not a folder".to_string()));
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from).and_then(|h| fs::canonicalize(h).ok());
+    match home {
+        Some(h) if canon != h && canon.starts_with(&h) => {}
+        _ => return Err((400, "a project must be a folder inside your home folder, not the home folder itself".to_string())),
+    }
+    let main = main_copy_of(&config.repo);
+    if canon.starts_with(&main) || main.starts_with(&canon) {
+        return Err((409, "that folder is the workshop itself, or holds it, or sits inside it".to_string()));
     }
     if fs::symlink_metadata(canon.join(".git")).is_err() {
         return Err((409, "that folder is not a git project".to_string()));
@@ -1914,7 +1933,7 @@ fn run_init(config: &AppConfig, project: &Path, with_workshop: bool, apply_hash:
 fn handle_projects_preview(config: &AppConfig, body: &[u8]) -> (u16, String, String, Vec<u8>) {
     let result = (|| {
         let val = parse_json_body(body)?;
-        let project = project_path_from_body(&val)?;
+        let project = project_path_from_body(config, &val)?;
         let with_workshop = val.get("with_workshop").and_then(|v| v.as_bool()).unwrap_or(false);
         run_init(config, &project, with_workshop, None)
     })();
@@ -1940,7 +1959,7 @@ fn handle_projects_add(config: &AppConfig, body: &[u8]) -> (u16, String, String,
         if hash.is_empty() {
             return Err((400, "add needs the hash from the preview".to_string()));
         }
-        let project = project_path_from_body(&val)?;
+        let project = project_path_from_body(config, &val)?;
         if crate::projects::rows(&config.repo, Some(home)).iter().any(|r| r.name == name || fs::canonicalize(&r.path).ok().as_deref() == Some(project.as_path())) {
             return Err((409, "that name or folder is already listed".to_string()));
         }
@@ -2124,7 +2143,7 @@ fn handle_client(mut stream: TcpStream, config: Arc<AppConfig>, bound_port: u16)
             "OK",
             crate::setup::setup_view(&repo, std::env::var("REINS_HANDS_ON").map(|v| v == "1").unwrap_or(false)),
         ),
-        ("POST", ["api", "setup", "checks"]) => match crate::setup::run_checks(&repo) {
+        ("POST", ["api", "setup", "checks"]) => match crate::setup::run_checks(&repo, &config.repo) {
             Ok(res) => json_ok(200, "OK", res),
             Err((code, msg)) => json_error(code, status_reason(code), &msg),
         },

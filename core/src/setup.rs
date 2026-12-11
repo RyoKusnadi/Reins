@@ -8,7 +8,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::json::{self, Value};
 
 const CHECKS_TIMEOUT_SECS: u64 = 600;
-const SECRETS_TIMEOUT_SECS: u64 = 10;
 const BREW_JAVA: [&str; 2] = [
     "/opt/homebrew/opt/openjdk@25/bin/java",
     "/usr/local/opt/openjdk@25/bin/java",
@@ -174,24 +173,13 @@ fn claude_state(repo: &Path, hands_on: bool, item: &mut Item) {
         .and_then(|s| s.get("autopilot").and_then(|a| a.get("claude_login")).and_then(|v| v.as_str()).map(String::from))
         .as_deref()
         == Some("token");
-    if !hands_on || !token_login {
-        item.state = "not_checked";
-        item.detail = "Installed. Sign-in is not checked here: it needs a human session.".to_string();
-        return;
-    }
-    let secrets = repo.join(".agents").join("skills").join("secrets").join("secrets");
-    let mut cmd = Command::new(secrets);
-    cmd.arg("has").arg("claude-oauth-token").current_dir(repo);
-    match crate::app_api::run_command_with_timeout(&mut cmd, SECRETS_TIMEOUT_SECS) {
-        Ok((0, _)) => {
-            item.detail = "Installed and signed in with a saved token.".to_string();
-        }
-        _ => {
-            item.state = "missing";
-            item.detail = "Installed, but no saved Claude token was found.".to_string();
-            item.hint = Some("A human saves the token with the secrets recipe.".to_string());
-        }
-    }
+    let _ = hands_on;
+    item.state = "not_checked";
+    item.detail = if token_login {
+        "Installed. A saved token is set up; it is not read here.".to_string()
+    } else {
+        "Installed. Sign-in is not checked here: it needs a human session.".to_string()
+    };
 }
 
 fn builder_item(repo: &Path, id: &'static str, label: &'static str, binary: &str, hands_on: bool) -> Item {
@@ -241,7 +229,7 @@ fn formal_item() -> Item {
         item.command = Some("brew install openjdk@25".to_string());
     } else if !jar.is_file() {
         item.detail = "tla2tools.jar was not found.".to_string();
-        item.command = Some("download tla2tools.jar to ~/.reins/tools/tla2tools.jar".to_string());
+        item.command = Some("mkdir -p ~/.reins/tools && curl -fL -o ~/.reins/tools/tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar".to_string());
     } else {
         item.detail = "Java and tla2tools.jar found.".to_string();
     }
@@ -348,17 +336,27 @@ impl Drop for ChecksGuard {
 }
 
 /// Runs checks/run once at a time. Err is (status, message).
-pub fn run_checks(repo: &Path) -> Result<Value, (u16, String)> {
+pub fn run_checks(repo: &Path, launch_repo: &Path) -> Result<Value, (u16, String)> {
     let script = repo.join("checks").join("run");
     if !plain_file_exists(&script) {
         return Err((409, "this project has no checks/run yet".to_string()));
+    }
+    let sandbox = launch_repo.join(".agents").join("skills").join("autopilot").join("sandbox");
+    if !plain_file_exists(&sandbox) {
+        return Err((409, "the sandbox script is missing, so checks cannot run safely".to_string()));
     }
     if CHECKS_ACTIVE.swap(true, Ordering::SeqCst) {
         return Err((409, "checks are already running".to_string()));
     }
     let _guard = ChecksGuard;
-    let mut cmd = Command::new(&script);
-    cmd.current_dir(repo).env_remove("REINS_HANDS_ON");
+    let mut cmd = Command::new(&sandbox);
+    cmd.arg("--check").arg(repo).arg("./checks/run").current_dir(repo).env_clear();
+    for key in ["PATH", "HOME", "LANG", "TERM"] {
+        if let Ok(v) = std::env::var(key) {
+            cmd.env(key, v);
+        }
+    }
+    cmd.env("REINS_MAIN", repo).env("PYTHONDONTWRITEBYTECODE", "1");
     let (code, out) = crate::app_api::run_command_with_timeout(&mut cmd, CHECKS_TIMEOUT_SECS).map_err(|e| (504, e))?;
     let lines: Vec<&str> = out.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).collect();
     let failures: Vec<Value> = lines.iter().filter(|l| l.starts_with("FAIL")).map(|l| Value::Str(l.to_string())).collect();
@@ -402,7 +400,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("reins-setup-noscript-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        assert_eq!(run_checks(&dir).unwrap_err().0, 409);
+        assert_eq!(run_checks(&dir, &dir).unwrap_err().0, 409);
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -43,7 +43,8 @@ start_server A HOME="$tmp/homeA" PATH="$tmp/binA" REINS_JAVA=/nonexistent REINS_
 
 # B: everything installed, a token login set, no human flag.
 mkdir -p "$tmp/binB" "$tmp/homeB/Library/LaunchAgents" "$tmp/homeB/.reins/tools" "$tmp/nmB/playwright"
-for t in claude agy gitleaks sandbox-exec java node ffmpeg; do fake "$tmp/binB/$t"; done
+for t in claude agy gitleaks java node ffmpeg; do fake "$tmp/binB/$t"; done
+ln -s /usr/bin/sandbox-exec "$tmp/binB/sandbox-exec"
 : > "$tmp/homeB/.reins/tools/tla2tools.jar"
 : > "$tmp/homeB/Library/LaunchAgents/com.reins.night-run.plist"
 make_repo "$tmp/B-repo"
@@ -59,8 +60,8 @@ SH
 chmod +x "$tmp/B-repo/.agents/skills/secrets/secrets"
 cat > "$tmp/B-repo/checks/run" <<SH
 #!/bin/bash
-echo "\${REINS_HANDS_ON:-unset}" > "$tmp/checks-env"
-touch "$tmp/checks-running"
+echo "\${REINS_HANDS_ON:-unset} \${GH_TOKEN:-unset}" > ./checks-env
+touch ./checks-running
 sleep 2
 if [ -f "$tmp/checks-fail" ]; then
   echo "FAIL demo: it broke"
@@ -70,6 +71,8 @@ fi
 echo "all 3 checks pass"
 SH
 chmod +x "$tmp/B-repo/checks/run"
+mkdir -p "$tmp/B-repo/.agents/skills/autopilot"
+cp "$root/.agents/skills/autopilot/sandbox" "$root/.agents/skills/autopilot/check.sb" "$tmp/B-repo/.agents/skills/autopilot/"
 git -C "$tmp/B-repo" add -A 2>/dev/null; git -C "$tmp/B-repo" -c commit.gpgsign=false commit -q -m more 2>/dev/null
 for pair in "claude_code.py:.claude/settings.json" "antigravity.py:.agents/hooks.json" "codex.py:.codex/hooks.json" "cursor.py:.cursor/hooks.json" "copilot.py:.github/hooks/reins.json" "opencode.py:.opencode/plugins/reins.js"; do
   conn=${pair%%:*}; cfg=${pair#*:}
@@ -83,7 +86,7 @@ start_server B HOME="$tmp/homeB" PATH="$PBIN" REINS_JAVA="$tmp/binB/java" REINS_
 
 # C: like B, with the human flag.
 cp -R "$tmp/B-repo" "$tmp/C-repo"
-start_server C HOME="$tmp/homeB" PATH="$PBIN" REINS_JAVA="$tmp/binB/java" REINS_TLA_JAR="$tmp/homeB/.reins/tools/tla2tools.jar" REINS_NODE_MODULES="$tmp/nmB" REINS_HANDS_ON=1
+start_server C HOME="$tmp/homeB" PATH="$PBIN" REINS_JAVA="$tmp/binB/java" REINS_TLA_JAR="$tmp/homeB/.reins/tools/tla2tools.jar" REINS_NODE_MODULES="$tmp/nmB" REINS_HANDS_ON=1 GH_TOKEN=leak-me
 
 python3 - "$tmp" "$root" <<'PY' || exit 1
 import http.client, json, pathlib, sys, threading, time
@@ -161,14 +164,25 @@ check(items(b2)["formal"]["state"] == "missing" and "tla2tools" in items(b2)["fo
 # C: human flag set
 st, c = call("C", "GET", "/api/setup")
 ic = items(c)
-check(ic["claude"]["state"] == "ok" and "signed in" in ic["claude"]["detail"].lower(), f"claude in C: {ic['claude']}")
+check(ic["claude"]["state"] == "not_checked", f"claude in C: {ic['claude']}")
 check(ic["agy"]["state"] == "not_checked", "agy should stay not_checked")
-log = (tmp / "secrets.log").read_text().split("\n")
-check(any(l.startswith("has claude-oauth-token") for l in log), f"secrets was called as {log}")
-(tmp / "secrets-mode").write_text("missing")
-st, c = call("C", "GET", "/api/setup")
-check(items(c)["claude"]["state"] == "missing" and "token" in items(c)["claude"]["detail"].lower(), f"claude without a token: {items(c)['claude']}")
+check(not (tmp / "secrets.log").exists(), "GET /api/setup ran the secrets script, even with the human flag")
 check(not (tmp / "ai.log").exists(), "setup ran an AI tool")
+import hashlib
+def snapshot(base):
+    out = {}
+    for p in sorted(pathlib.Path(base).rglob("*")):
+        if ".git/" in str(p) or p.is_dir():
+            continue
+        out[str(p)] = hashlib.sha256(p.read_bytes()).hexdigest() if not p.is_symlink() else "link"
+    return out
+before = snapshot(tmp / "C-repo"), snapshot(tmp / "homeB")
+for _ in range(2):
+    call("C", "GET", "/api/setup")
+    call("C", "GET", "/api/setup?project=nothing")
+after = snapshot(tmp / "C-repo"), snapshot(tmp / "homeB")
+check(before == after, "GET /api/setup changed files in the repo or the home folder")
+check(not (tmp / "secrets.log").exists(), "GET /api/setup ran secrets")
 
 # POST /api/setup/checks
 st, _ = call("C", "POST", "/api/setup/checks", {}, nonce=None)
@@ -182,7 +196,7 @@ def post():
     results.append(call("C", "POST", "/api/setup/checks", {}))
 t1 = threading.Thread(target=post); t1.start()
 for _ in range(100):
-    if (tmp / "checks-running").exists():
+    if (tmp / "C-repo" / "checks-running").exists():
         break
     time.sleep(0.05)
 st2, r2 = call("C", "POST", "/api/setup/checks", {})
@@ -190,7 +204,7 @@ check(st2 == 409 and "already" in r2["error"].lower(), f"a second run gave {st2}
 t1.join()
 st1, r1 = results[0]
 check(st1 == 200 and r1["ok"] and r1["passed"] is True and r1["line"] == "all 3 checks pass", f"the run gave {st1} {r1}")
-check((tmp / "checks-env").read_text().strip() == "unset", "checks/run saw REINS_HANDS_ON")
+check((tmp / "C-repo" / "checks-env").read_text().strip() == "unset unset", f"checks/run saw the human flag or the token: {(tmp / 'C-repo' / 'checks-env').read_text()!r}")
 (tmp / "checks-fail").write_text("")
 st, r = call("C", "POST", "/api/setup/checks", {})
 check(st == 200 and r["passed"] is False and r["line"] == "1 of 3 checks failed. Full log: checks/last.log" and r["failures"] == ["FAIL demo: it broke"], f"a failing run gave {st} {r}")
