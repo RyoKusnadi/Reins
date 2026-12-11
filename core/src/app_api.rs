@@ -1003,6 +1003,7 @@ pub fn record_plan_decision(
     }
     let mut locked = false;
     if decision == "approved" {
+        crate::captain::plan_check(repo, &plan_file).map_err(|reason| format!("plan check failed: {reason}"))?;
         let lock_job = repo.join(".agents").join("skills").join("gates").join("lock-job");
         if lock_job.is_file() {
             let mut cmd = Command::new("python3");
@@ -1012,7 +1013,9 @@ pub fn record_plan_decision(
                 .args(["--job", id, "--repo"])
                 .arg(repo)
                 .arg(&plan_file);
-            let (rc, out) = run_command_with_timeout(&mut cmd, 15)?;
+            let res = cmd.output().map_err(|e| format!("spawn lock-job: {e}"))?;
+            let rc = res.status.code().unwrap_or(1);
+            let out = format!("{}{}", String::from_utf8_lossy(&res.stdout), String::from_utf8_lossy(&res.stderr));
             let lock_file = repo.join(".reins").join("locks").join(format!("{id}.json"));
             if rc != 0 || !lock_file.is_file() {
                 return Err(format!("lock-job failed (exit {rc}): {}", out.trim()));
@@ -1028,6 +1031,12 @@ pub fn record_plan_decision(
     map.insert("updated_at".to_string(), Value::Int(now_epoch() as i64));
     let obj = Value::Object(map);
     atomic_write(&dec_path, obj.to_pretty_string().as_bytes())?;
+    if decision == "approved" {
+        let waiting = load_board(repo).ok().and_then(|b| b.find(id).map(|j| matches!(j.status.as_str(), "inbox" | "parked" | "paused")));
+        if waiting == Some(true) {
+            app_transition_job(repo, id, "ready", None, Some("plan approved")).map_err(|(_, e)| e)?;
+        }
+    }
     Ok(obj)
 }
 
@@ -1078,9 +1087,22 @@ fn handle_get_plans(repo: &Path) -> (u16, String, String, Vec<u8>) {
                 m.insert("risk".to_string(), Value::Str(risk));
                 m.insert("areas".to_string(), Value::Str(areas));
                 m.insert("has_svg".to_string(), Value::Bool(has_svg));
+                let approved = decision == "approved";
                 m.insert("decision".to_string(), Value::Str(decision));
                 m.insert("note".to_string(), Value::Str(note));
                 m.insert("updated_at".to_string(), Value::Int(updated_at as i64));
+                m.insert("captain".to_string(), crate::captain::status(repo, id));
+                if !approved {
+                    let mut chk = BTreeMap::new();
+                    match crate::captain::plan_check(repo, &plan_file) {
+                        Ok(()) => chk.insert("ok".to_string(), Value::Bool(true)),
+                        Err(reason) => {
+                            chk.insert("reason".to_string(), Value::Str(reason));
+                            chk.insert("ok".to_string(), Value::Bool(false))
+                        }
+                    };
+                    m.insert("check".to_string(), Value::Object(chk));
+                }
                 if let Some(t) = plans_lang.as_deref().and_then(|code| {
                     crate::lang::translation_value(&md, &canon_dir, code, &["Ask", "Risk", "Areas it touches"])
                 }) {
@@ -1311,6 +1333,7 @@ fn handle_get_asks(repo: &Path) -> (u16, String, String, Vec<u8>) {
             for key in ["text", "reading", "options", "asked_at"] {
                 m.insert(key.to_string(), val.get(key).cloned().unwrap_or(Value::Null));
             }
+            m.insert("captain".to_string(), crate::captain::status(repo, id));
             items.push(Value::Object(m));
         }
     }
@@ -1318,6 +1341,20 @@ fn handle_get_asks(repo: &Path) -> (u16, String, String, Vec<u8>) {
     root.insert("ok".to_string(), Value::Bool(true));
     root.insert("asks".to_string(), Value::Array(items));
     json_ok(200, "OK", Value::Object(root))
+}
+
+fn handle_write_plan(repo: &Path, raw_id: &str, body: &[u8]) -> (u16, String, String, Vec<u8>) {
+    let id = match decode_percent_segment(raw_id) {
+        Ok(id) => id,
+        Err(e) => return json_error(400, "Bad Request", &e),
+    };
+    let val = if body.is_empty() { Value::Null } else { match parse_ask_body(body) { Ok(v) => v, Err(e) => return e } };
+    let tool = val.get("tool").and_then(|v| v.as_str()).unwrap_or("claude").to_string();
+    let note = val.get("note").and_then(|v| v.as_str()).unwrap_or("").chars().take(2000).collect::<String>();
+    match crate::captain::start(repo, crate::captain::StartRequest { id: &id, tool: &tool, note: &note }) {
+        Ok(v) => json_ok(200, "OK", v),
+        Err((code, msg)) => json_error(code, status_reason(code), &msg),
+    }
 }
 
 fn handle_get_plan_svg(repo: &Path, raw_id: &str) -> (u16, String, String, Vec<u8>) {
@@ -1468,6 +1505,9 @@ fn handle_plan_decision(
         }
         Err(e) if e.contains("not found") || e.contains("unknown plan") => {
             json_error(404, "Not Found", &e)
+        }
+        Err(e) if e.starts_with("plan check failed: ") => {
+            json_error(409, "Conflict", e.trim_start_matches("plan check failed: "))
         }
         Err(e) => json_error(400, "Bad Request", &e),
     }
@@ -2132,6 +2172,7 @@ fn handle_client(mut stream: TcpStream, config: Arc<AppConfig>, bound_port: u16)
             handle_plan_decision(&repo, raw_id, "changes_requested", &req.body)
         }
         ("GET", ["api", "asks"]) => handle_get_asks(&repo),
+        ("POST", ["api", "asks", raw_id, "plan"]) => handle_write_plan(&repo, raw_id, &req.body),
         ("GET", ["api", "projects"]) => {
             let selected = asked_project.clone().unwrap_or_else(|| crate::projects::launch_name(&config.repo));
             json_ok(200, "OK", crate::projects::projects_view(config.projects_home.as_deref(), &config.repo, &selected, now_epoch()))
