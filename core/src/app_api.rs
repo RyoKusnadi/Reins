@@ -1349,7 +1349,8 @@ fn handle_write_plan(repo: &Path, raw_id: &str, body: &[u8]) -> (u16, String, St
         Err(e) => return json_error(400, "Bad Request", &e),
     };
     let val = if body.is_empty() { Value::Null } else { match parse_ask_body(body) { Ok(v) => v, Err(e) => return e } };
-    let tool = val.get("tool").and_then(|v| v.as_str()).unwrap_or("claude").to_string();
+    let before = crate::captain::status(repo, &id);
+    let tool = val.get("tool").and_then(|v| v.as_str()).or_else(|| before.get("tool").and_then(|v| v.as_str())).unwrap_or("claude").to_string();
     let note = val.get("note").and_then(|v| v.as_str()).unwrap_or("").chars().take(2000).collect::<String>();
     match crate::captain::start(repo, crate::captain::StartRequest { id: &id, tool: &tool, note: &note }) {
         Ok(v) => json_ok(200, "OK", v),

@@ -66,6 +66,7 @@ pub struct Options {
     pub builder: String,
     pub effort: String,
     pub when: String,
+    pub kind: String,
 }
 
 pub const OPTION_CHOICES: &[(&str, &[&str])] = &[
@@ -74,6 +75,7 @@ pub const OPTION_CHOICES: &[(&str, &[&str])] = &[
     ("builder", &["claude-code", "antigravity"]),
     ("effort", &["auto", "small", "medium", "large"]),
     ("when", &["now", "tonight"]),
+    ("kind", &["code", "design", "writing", "research", "posting", "video"]),
 ];
 
 impl Default for Options {
@@ -84,6 +86,7 @@ impl Default for Options {
             builder: "claude-code".into(),
             effort: "auto".into(),
             when: "now".into(),
+            kind: "code".into(),
         }
     }
 }
@@ -102,6 +105,7 @@ impl Options {
                 "formal" => &mut opts.formal,
                 "builder" => &mut opts.builder,
                 "effort" => &mut opts.effort,
+                "kind" => &mut opts.kind,
                 _ => &mut opts.when,
             };
             *slot = chosen.to_string();
@@ -117,6 +121,7 @@ impl Options {
             ("builder", &self.builder),
             ("effort", &self.effort),
             ("when", &self.when),
+            ("kind", &self.kind),
         ] {
             map.insert(key.to_string(), Value::Str(val.clone()));
         }

@@ -56,7 +56,7 @@ def ai(steps):
 st, r = get(ask="Fix the typo in the title")
 check(st == 200 and r.get("ok") is True, f"typo ask returned {st}: {r}")
 check(r["reading"]["tiny"] is True and r["resolved"]["tiny"] is True, "a typo ask should read as tiny")
-check(r["options"] == {"size": "auto", "when": "now", "formal": "auto", "builder": "claude-code", "effort": "auto"}, f"defaults wrong: {r['options']}")
+check(r["options"] == {"size": "auto", "when": "now", "formal": "auto", "builder": "claude-code", "effort": "auto", "kind": "code"}, f"defaults wrong: {r['options']}")
 names = [s["name"] for s in r["recipe"]]
 check("Researcher" not in names and "Captain" not in names, f"tiny skips research and plan: {names}")
 roles = [s["role"] for s in ai(r["recipe"])]

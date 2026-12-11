@@ -184,6 +184,14 @@ td.empty{text-align:center}
 .need-icon{width:36px;height:36px;border-radius:10px;display:grid;place-items:center;flex:none;background:rgba(245,180,60,.1);color:var(--amber)}
 .need-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
 .need-text b{font-weight:500}
+.kind{height:28px;border-radius:8px;border:1px solid var(--border-2);background:var(--surface-2);color:var(--text-2);font:13px var(--font);padding:0 8px;margin-right:auto}
+.need-act{display:flex;align-items:center;gap:8px;flex:none}
+.need-act select{height:30px;border-radius:8px;border:1px solid var(--border-2);background:var(--surface-2);color:var(--text-2);font:13px var(--font);padding:0 6px}
+.need .row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.problem{color:var(--red);font-size:13px;line-height:1.45;overflow-wrap:anywhere}
+.plan-ask p{margin:4px 0}
+.empty-need{padding:22px 20px;color:var(--text-2)}
+@media (max-width:640px){.need{flex-wrap:wrap}.need-act{width:100%;justify-content:flex-end;padding-left:52px}}
 .plans{display:grid;gap:14px}
 .plan-card h3{font-size:16px}
 .plan-card p{margin-top:10px;color:var(--text-2)}
@@ -513,7 +521,7 @@ video{width:100%;border-radius:10px;background:var(--surface-2)}
     <form id="askForm" class="composer" autocomplete="off">
       <label for="askInput" class="muted" style="position:absolute;left:-999px">What Do You Want Done?</label>
       <textarea id="askInput" maxlength="500" rows="3" placeholder="Describe a change…"></textarea>
-      <div class="cbar"><span class="chip" id="askChip"></span><button id="askStart" class="send wide" type="submit" disabled aria-label="Start">Start</button></div>
+      <div class="cbar"><select id="askKind" class="kind" aria-label="Kind of work"><option value="code">Code change</option><option value="design">Design</option><option value="writing">Writing</option><option value="research">Research</option><option value="posting">Posting</option><option value="video">Video</option></select><span class="chip" id="askChip"></span><button id="askStart" class="send wide" type="submit" disabled aria-label="Start">Start</button></div>
     </form>
     <div id="askStatus" role="status"></div>
     <div id="askExamples"></div>
@@ -523,16 +531,8 @@ video{width:100%;border-radius:10px;background:var(--surface-2)}
       <div id="askRecipe" class="pb-l"></div>
     </div>
     <div id="needsBox">
-      <div id="asksCard" class="card flush" hidden style="margin-top:32px">
-        <div class="card-head"><h3>Asks Waiting For A Plan</h3></div>
-        <div id="asksBody" class="needs"></div>
-      </div>
-      <div id="postsCard" class="card flush" hidden>
-        <div class="card-head"><h3>Posts Waiting For Your Yes</h3></div>
-        <div id="postsBody" class="needs"></div>
-      </div>
-      <h2 class="sec-t" id="needsTitle">Needs Your Yes</h2>
-      <div id="plansWaiting" class="plans"></div>
+      <h2 class="sec-t" id="needsTitle" style="margin-top:32px">What needs you</h2>
+      <div id="needsList" class="card flush"></div>
       <div class="card flush" style="margin-top:14px">
         <div class="card-head"><h3>All Plans</h3></div>
         <div class="tablewrap"><table><thead><tr><th>Plan</th><th>Risk</th><th>State</th><th></th></tr></thead><tbody id="plansBody"></tbody></table></div>
@@ -824,7 +824,7 @@ const ASK_OPTS = {
   builder: ['Builder', [['claude-code', 'Claude Code'], ['antigravity', 'Antigravity']]],
   effort: ['Effort', [['auto', 'Auto'], ['small', 'Small'], ['medium', 'Medium'], ['large', 'Large']]]
 };
-const askOpts = { size: 'auto', formal: 'auto', builder: 'claude-code', effort: 'auto', when: 'now' };
+const askOpts = { size: 'auto', formal: 'auto', builder: 'claude-code', effort: 'auto', when: 'now', kind: 'code' };
 let askTimer = null, askSeq = 0, lastRecipe = null;
 const askText = () => $('askInput').value.trim();
 const sel = k => `<label class="opt"><span>${esc(ASK_OPTS[k][0])}</span><select data-opt="${k}" aria-label="${esc(ASK_OPTS[k][0])}">${ASK_OPTS[k][1].map(([v, l]) => `<option value="${v}" ${askOpts[k] === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>`;
@@ -871,6 +871,7 @@ async function readAskNow(refocus) {
   renderRecipe(res);
   if (refocus) { const el = document.querySelector(`#askLive [data-opt="${refocus}"]`); if (el) el.focus(); }
 }
+$('askKind').addEventListener('change', e => { askOpts.kind = e.target.value; readAskNow(); });
 $('askInput').addEventListener('input', () => { clearTimeout(askTimer); askTimer = setTimeout(readAskNow, 200); });
 $('askInput').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('askForm').requestSubmit(); } });
 $('askLive').addEventListener('change', e => { const k = e.target.dataset.opt; if (!k) return; askOpts[k] = e.target.value; readAskNow(k); });
@@ -1134,14 +1135,38 @@ $('sideJobs').addEventListener('click', e => { const b = e.target.closest('butto
 $('tab-plans').addEventListener('click', async e => {
   const btn = e.target.closest('button[data-plan-id]');
   if (!btn) return;
-  const mode = btn.dataset.planMode;
+  const mode = btn.dataset.planMode, id = btn.dataset.planId;
   let note = 'Approved in app';
-  if (mode === 'request-change') { note = await askDialog('Request a change', 'What should change?', '', 'Send'); if (!note) return; }
-  const res = await post('/api/plans/' + encodeURIComponent(btn.dataset.planId) + '/' + mode, { note });
-  if (!res.ok) toast(res.error || 'Could Not Save');
-  refreshAll();
+  if (mode === 'request-change') { note = await askDialog('Change the plan', 'What should change?', '', 'Send'); if (!note) return; }
+  btn.disabled = true;
+  const res = await post('/api/plans/' + encodeURIComponent(id) + '/' + mode, { note });
+  if (!res.ok) toast(res.error || 'Could not save');
+  else if (mode === 'request-change') {
+    const again = await post('/api/asks/' + encodeURIComponent(id) + '/plan', { note });
+    if (!again.ok && !/no ask called/.test(again.error || '')) toast(again.error || 'Could not start the plan');
+  }
+  lastPlansSig = ''; refreshAll();
 });
-$('postsBody').addEventListener('click', async e => {
+$('tab-plans').addEventListener('click', async e => {
+  const btn = e.target.closest('button[data-write-plan]');
+  if (!btn) return;
+  const id = btn.dataset.writePlan;
+  const pick = [...document.querySelectorAll('select[data-captain-tool]')].find(s => s.dataset.captainTool === id);
+  btn.disabled = true; btn.textContent = 'Writing…';
+  const res = await post('/api/asks/' + encodeURIComponent(id) + '/plan', { tool: pick ? pick.value : 'claude' });
+  if (!res.ok) toast(res.error || 'Could not start the plan');
+  lastPlansSig = ''; refreshAll();
+});
+$('tab-plans').addEventListener('click', e => { const b = e.target.closest('#needsList button[data-job-id]'); if (b) openJob(b.dataset.jobId); });
+$('tab-plans').addEventListener('click', async e => {
+  const btn = e.target.closest('#needsList button[data-ready-id]');
+  if (!btn) return;
+  btn.disabled = true;
+  const res = await post('/api/jobs/' + encodeURIComponent(btn.dataset.readyId) + '/transition', { status: 'ready' });
+  if (!res.ok) toast(res.error || 'Could not resume it');
+  lastPlansSig = ''; refreshAll();
+});
+$('needsList').addEventListener('click', async e => {
   const btn = e.target.closest('button[data-post-hash]');
   if (!btn) return;
   btn.disabled = true;
@@ -1195,20 +1220,48 @@ const DECISION_TONE = { approved: 'success', pending: 'warning', 'request-change
 const planName = p => String(p.title || p.id).replace(/^Plan:\s*/i, '');
 const md = s => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>');
 const riskWhy = s => String(s || '').replace(/^\W*(low|medium|high)\b\W*/i, '');
+const BUILDER_TOOL = { 'claude-code': 'claude', antigravity: 'agy' };
+const KIND_LABEL = { code: 'Code change', design: 'Design', writing: 'Writing', research: 'Research', posting: 'Posting', video: 'Video' };
+function captainNote(c) {
+  if (!c) return '';
+  if (c.state === 'writing') return `<span class="muted">Writing the plan…</span>`;
+  if (c.state === 'limit') return `<span class="muted">A usage limit stopped it. Try again after ${esc(new Date((c.resume_at || 0) * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}.</span>`;
+  if (c.state === 'failed') return `<div class="problem">${esc(c.reason || 'The plan did not work out.')}</div>`;
+  return '';
+}
+const needRow = (icon, body, action, id) => `<div class="need" data-need="${esc(id || '')}"><span class="need-icon">${svg(icon, 16)}</span><div class="need-text">${body}</div>${action || ''}</div>`;
+function askRow(a) {
+  const c = a.captain, writing = c && c.state === 'writing', used = c ? c.tries || 0 : 0;
+  const tool = BUILDER_TOOL[a.options?.builder] || 'claude';
+  const kind = KIND_LABEL[a.options?.kind] || '';
+  const body = `<b>${esc(a.text)}</b><div class="row">${a.reading?.risk ? riskTag(a.reading.risk) : ''}${kind ? `<span class="tag">${esc(kind)}</span>` : ''}${writing ? '' : '<span class="muted">Waiting for a plan</span>'}</div>${captainNote(c)}`;
+  const action = `<div class="need-act"><select data-captain-tool="${esc(a.id)}" aria-label="Who writes the plan"><option value="claude" ${tool === 'claude' ? 'selected' : ''}>Claude</option><option value="agy" ${tool === 'agy' ? 'selected' : ''}>Antigravity</option></select><button class="btn sm" data-write-plan="${esc(a.id)}" ${writing || used >= 3 ? 'disabled' : ''}>${writing ? 'Writing…' : c && c.state === 'failed' ? 'Try again' : 'Write the plan'}</button></div>`;
+  return needRow('doc', body, action, a.id);
+}
+function planRow(p, planBody) {
+  const bad = p.check && p.check.ok === false;
+  const writing = p.captain && p.captain.state === 'writing';
+  const diagram = p.has_svg ? `<div class="diagram-img"><img src="/api/plans/${encodeURIComponent(p.id)}/svg${project.demo || project.launch || !project.name ? '' : '?project=' + encodeURIComponent(project.name)}" alt="TLA+ picture"></div>` : '';
+  const body = `<b>${esc(planName(p))}</b><div class="row">${riskTag(p.risk)}<span class="muted">A plan to read</span><span class="mono muted">plans/${esc(p.id)}/plan.md</span></div>${bad ? `<div class="problem">This plan can't be approved yet: ${esc(p.check.reason)}</div>` : ''}${p.captain && p.captain.state === 'writing' ? captainNote(p.captain) : ''}<div class="plan-ask">${planBody(p)}</div>${diagram}`;
+  const action = `<div class="need-act"><button class="btn sm" data-plan-id="${esc(p.id)}" data-plan-mode="approve" ${bad || writing ? 'disabled' : ''}>Approve</button><button class="sec sm" data-plan-id="${esc(p.id)}" data-plan-mode="request-change">Change</button></div>`;
+  return needRow('list', body, action, p.id);
+}
+function jobRow(j) {
+  if (j.status === 'verified') return needRow('check', `<b class="mono">${esc(j.id)}</b><div class="row">${riskTag(j.risk)}<span class="muted">Checked and ready to merge</span></div>`, `<div class="need-act"><button class="btn sm" disabled title="Part C">Merge</button></div>`);
+  return needRow('list', `<b class="mono">${esc(j.id)}</b><div class="row">${statusTag(j.status)}<span class="muted">${esc(j.note || (j.status === 'paused' ? 'Paused until its limit resets' : 'Set aside'))}</span></div>`, `<div class="need-act"><button class="sec sm" data-job-id="${esc(j.id)}">Look</button><button class="btn sm" data-ready-id="${esc(j.id)}">Resume</button></div>`);
+}
 function renderPlans(plansData) {
   const plans = plansData.plans || [];
   const asks = plansData.asks || [];
-  $('asksCard').hidden = !asks.length;
-  $('asksBody').innerHTML = asks.map(a => `<div class="need"><span class="need-icon">${svg('doc', 16)}</span><div class="need-text"><b>${esc(a.text)}</b><div class="row">${a.reading?.risk ? riskTag(a.reading.risk) : ''}<span class="muted">${esc(a.reading?.why || '')}</span><span class="mono muted">${esc(a.id)}</span></div></div></div>`).join('');
   const posts = (plansData.posts || []).filter(q => !q.approved);
-  $('postsCard').hidden = !posts.length;
-  $('postsBody').innerHTML = posts.map(q => `<div class="need"><div class="need-text"><b>${esc(t('Post To'))} ${esc(q.to)}</b><span class="mono muted">${esc(t('Item'))}: ${esc(q.item)}</span><pre style="max-height:24rem">${esc(q.text)}</pre><span class="mono muted">${esc(q.hash)}</span></div><button class="btn sm" data-post-hash="${esc(q.hash)}">${esc(t('Approve Post'))}</button></div>`).join('');
   const planText = (ask, risk, areas) => `<p>${md(ask)}</p><p class="why">${md(riskWhy(risk))}</p><p class="mono muted">${esc(String(areas || '').replace(/`/g, ''))}</p>`;
-  const planBody = p => p.translation ? `<div class="side"><div lang="en"><h3>${esc(planName(p))}</h3>${planText(p.ask, p.risk, p.areas)}</div><div lang="${esc(p.translation.lang)}"><h3>${esc(p.translation.title || planName(p))}</h3>${planText(p.translation.ask, p.translation.risk, p.translation.areas)}</div></div>` : planText(p.ask, p.risk, p.areas);
-  const planCard = p => `<div class="card plan-card">${p.translation ? '' : `<h3>${esc(planName(p))}</h3>`}<div class="meta">${riskTag(p.risk)}<span class="mono">plans/${esc(p.id)}/plan.md</span></div>${planBody(p)}${p.has_svg ? `<div class="diagram-img"><img src="/api/plans/${encodeURIComponent(p.id)}/svg${project.demo || project.launch || !project.name ? '' : '?project=' + encodeURIComponent(project.name)}" alt="TLA+ picture"></div>` : ''}<div class="actions"><button class="btn" data-plan-id="${esc(p.id)}" data-plan-mode="approve">${esc(t('Approve'))}</button><button class="sec" data-plan-id="${esc(p.id)}" data-plan-mode="request-change">${esc(t('Request Change'))}</button></div></div>`;
+  const planBody = p => p.translation ? `<div class="side"><div lang="en">${planText(p.ask, p.risk, p.areas)}</div><div lang="${esc(p.translation.lang)}"><h3>${esc(p.translation.title || planName(p))}</h3>${planText(p.translation.ask, p.translation.risk, p.translation.areas)}</div></div>` : planText(p.ask, p.risk, p.areas);
   const waiting = plans.filter(p => p.decision === 'pending');
-  $('plansWaiting').innerHTML = waiting.map(planCard).join('') || `<div class="card empty">${esc(t('Nothing Needs Your Yes'))}</div>`;
-  $('countPlans').textContent = waiting.length || '';
+  const postRows = posts.map(q => needRow('doc', `<b>${esc(t('Post To'))} ${esc(q.to)}</b><span class="mono muted">${esc(t('Item'))}: ${esc(q.item)}</span><pre style="max-height:24rem">${esc(q.text)}</pre><span class="mono muted">${esc(q.hash)}</span>`, `<div class="need-act"><button class="btn sm" data-post-hash="${esc(q.hash)}">Approve post</button></div>`));
+  const jobRows = (plansData.jobs || []).filter(j => ['verified', 'paused', 'parked'].includes(j.status)).map(jobRow);
+  const rows = [...asks.map(askRow), ...waiting.map(p => planRow(p, planBody)), ...jobRows, ...postRows];
+  $('needsList').innerHTML = rows.join('') || `<div class="empty-need">Nothing is waiting on you. Describe a change above to start one.</div>`;
+  $('countPlans').textContent = rows.length || '';
   $('plansBody').innerHTML = plans.map(p => `<tr><td class="what"><b>${esc(planName(p))}</b><span class="mono muted">plans/${esc(p.id)}/plan.md</span></td><td>${riskTag(p.risk)}</td><td><span class="tag ${DECISION_TONE[p.decision] || ''}">${esc(t(label(p.decision)))}</span></td><td class="num">${p.decision === 'pending' ? `<button class="btn sm" data-plan-id="${esc(p.id)}" data-plan-mode="approve">${esc(t('Approve'))}</button>` : ''}</td></tr>`).join('') || emptyRow(4, 'No Plans Yet');
 }
 function renderHealth(h) {
@@ -1457,12 +1510,12 @@ async function refreshAll(forceAll = true) {
     if (project.demo) {
       if (activeTab === 'jobs') renderDemoJobsList();
       if (activeTab === 'job') renderDemoJob();
-      renderPlans({ plans: [], asks: [], posts: [] });
+      renderPlans({ plans: [], asks: [], posts: [], jobs: [] });
       $('needsBox').hidden = true;
-      $('plansWaiting').innerHTML = ''; $('needsTitle').hidden = true;
+
       renderSideJobs();
     } else {
-      $('needsBox').hidden = false; $('needsTitle').hidden = false;
+      $('needsBox').hidden = false;
     }
     const real = !project.demo;
     const needJobs = real && (forceAll || activeTab === 'jobs' || true);
@@ -1493,7 +1546,7 @@ async function refreshAll(forceAll = true) {
     }
     if (healthData) renderHealth(healthData);
     if (plansData) {
-      const plansSig = JSON.stringify([plansData.plans || [], plansData.asks, plansData.posts]);
+      plansData.jobs = realJobs; const plansSig = JSON.stringify([plansData.plans || [], plansData.asks, plansData.posts, realJobs.map(j => [j.id, j.status, j.note])]);
       if (plansSig !== lastPlansSig) { lastPlansSig = plansSig; renderPlans(plansData); }
     }
     if (briefData) {
