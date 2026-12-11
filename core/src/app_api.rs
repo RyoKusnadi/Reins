@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use crate::ask::{
     ask_id_base, check_ask_text, read_ask, recipe, resolve, Options, Reading, RecipeStep,
-    WAITING_FOR_PLAN,
+    OPTION_CHOICES, WAITING_FOR_PLAN,
 };
 use crate::board::{
     add_ask_job, add_job, atomic_write, init_board, load_board, load_speeds, now_epoch, promote_jobs,
@@ -1138,6 +1138,51 @@ fn handle_read_ask(repo: &Path, body: &[u8]) -> (u16, String, String, Vec<u8>) {
     }
 }
 
+fn percent_decode(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => out.push(b' '),
+            b'%' => {
+                let hex = raw.get(i + 1..i + 3)?;
+                out.push(u8::from_str_radix(hex, 16).ok()?);
+                i += 2;
+            }
+            b => out.push(b),
+        }
+        i += 1;
+    }
+    String::from_utf8(out).ok()
+}
+
+fn handle_get_recipe(repo: &Path, query: Option<&str>) -> (u16, String, String, Vec<u8>) {
+    let bad = |msg: &str| json_error(400, "Bad Request", msg);
+    let Some(ask) = query_param(query, "ask").and_then(percent_decode) else {
+        return bad("the ask is empty");
+    };
+    let text = match check_ask_text(&ask) {
+        Ok(t) => t,
+        Err(e) => return bad(&e),
+    };
+    let mut chosen = BTreeMap::new();
+    for (key, _) in OPTION_CHOICES {
+        if let Some(raw) = query_param(query, key) {
+            let Some(val) = percent_decode(raw) else { return bad(&format!("option '{key}' is not valid text")) };
+            chosen.insert(key.to_string(), Value::Str(val));
+        }
+    }
+    let opts = match Options::from_value(Some(&Value::Object(chosen))) {
+        Ok(o) => o,
+        Err(e) => return bad(&e),
+    };
+    let reading = read_ask(text, load_board(repo).ok().as_ref());
+    let mut root = ask_payload(&reading, &opts);
+    root.insert("options".to_string(), opts.to_value());
+    json_ok(200, "OK", Value::Object(root))
+}
+
 const MAX_ASK_ID_TRIES: usize = 100;
 
 fn claim_ask_dir(repo: &Path, text: &str) -> Result<(String, PathBuf), String> {
@@ -2093,6 +2138,7 @@ fn handle_client(mut stream: TcpStream, config: Arc<AppConfig>, bound_port: u16)
         }
         ("POST", ["api", "ask"]) => handle_post_ask(&repo, &req.body),
         ("POST", ["api", "ask", "read"]) => handle_read_ask(&repo, &req.body),
+        ("GET", ["api", "recipe"]) => handle_get_recipe(&repo, query),
         ("GET", ["api", "brief"]) => handle_get_brief(&repo),
         ("GET", ["api", "usage"]) => {
             let mut scoped = (*config).clone();

@@ -137,6 +137,42 @@ pub struct RecipeStep {
     pub stage: String,
     pub name: String,
     pub why: String,
+    pub ai: Option<AiSeat>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AiSeat {
+    pub role: &'static str,
+    pub tool: &'static str,
+    pub model: String,
+    pub model_top: String,
+    pub effort: &'static str,
+}
+
+const EFFORT_MATRIX: &[(&str, [&str; 4])] = &[
+    ("large", ["high", "high", "high", "medium"]),
+    ("medium", ["medium", "medium", "medium", "low"]),
+    ("small", ["low", "low", "low", "low"]),
+];
+const SEAT_ROLES: [&str; 4] = ["captain", "researcher", "builder", "reviewer"];
+
+fn model_name(env_key: &str, fallback: &str) -> String {
+    std::env::var(env_key).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| fallback.to_string())
+}
+
+fn seat(role: &'static str, tool: &'static str, dial: &str) -> AiSeat {
+    let slot = SEAT_ROLES.iter().position(|r| *r == role).unwrap_or(2);
+    let effort = EFFORT_MATRIX
+        .iter()
+        .find(|(d, _)| *d == dial)
+        .map(|(_, row)| row[slot])
+        .unwrap_or("medium");
+    let (model, model_top) = if tool == "claude" {
+        (model_name("REINS_MODEL_STANDARD_CLAUDE", "sonnet"), model_name("REINS_MODEL_TOP_CLAUDE", "opus"))
+    } else {
+        (model_name("REINS_MODEL_STANDARD_AGY", "Gemini 4 Neon"), model_name("REINS_MODEL_TOP_AGY", "Gemini 4 Hydrogen"))
+    };
+    AiSeat { role, tool, model, model_top, effort }
 }
 
 fn spaced_words(text: &str) -> String {
@@ -267,12 +303,19 @@ fn step(kind: &'static str, stage: &str, name: &str, why: &str) -> RecipeStep {
         stage: stage.to_string(),
         name: name.to_string(),
         why: why.to_string(),
+        ai: None,
     }
+}
+
+fn ai_step(mut base: RecipeStep, seat: AiSeat) -> RecipeStep {
+    base.ai = Some(seat);
+    base
 }
 
 pub fn recipe(reading: &Reading, opts: &Options) -> Vec<RecipeStep> {
     let v = resolve(reading, opts);
     let reviewer = if opts.builder == "antigravity" { "claude-code" } else { "antigravity" };
+    let (builder_tool, reviewer_tool) = if opts.builder == "antigravity" { ("agy", "claude") } else { ("claude", "agy") };
     let mut steps = Vec::new();
     if opts.when == "tonight" {
         steps.push(step("step", "Tonight", "Night Run", "Waits for tonight's run"));
@@ -280,8 +323,10 @@ pub fn recipe(reading: &Reading, opts: &Options) -> Vec<RecipeStep> {
     if v.tiny {
         steps.push(step("off", "Tiny · Skipped", "Research + Plan", "Tiny jobs skip research and the plan"));
     } else {
-        steps.push(step("step", "Research", "Researcher", "Notes go in research/"));
-        steps.push(step("step", "Plan", "Captain", &format!("Risk floor: {}", reading.risk)));
+        let research = step("step", "Research", "Researcher", "Notes go in research/");
+        steps.push(ai_step(research, seat("researcher", builder_tool, &v.effort)));
+        let plan = step("step", "Plan", "Captain", &format!("Risk floor: {}", reading.risk));
+        steps.push(ai_step(plan, seat("captain", builder_tool, &v.effort)));
         if v.formal {
             let why = match (&reading.formal_word, opts.formal.as_str()) {
                 (_, "always") => "You asked for it".to_string(),
@@ -299,19 +344,21 @@ pub fn recipe(reading: &Reading, opts: &Options) -> Vec<RecipeStep> {
         .first()
         .map(|b| format!("Starts after {b}"))
         .unwrap_or_else(|| "Own job copy".to_string());
-    steps.push(step(
+    let build = step(
         "step",
         &format!("Build · {}", title_case(&v.effort)),
         &format!("{} · Autopilot", tool_name(&opts.builder)),
         &build_why,
-    ));
+    );
+    steps.push(ai_step(build, seat("builder", builder_tool, &v.effort)));
     steps.push(step("step", "Check", "Gates", "checks/run after every edit"));
-    steps.push(step(
+    let review = step(
         "step",
         "Review",
         &format!("{} · Reviewer", tool_name(reviewer)),
         "A different AI than the builder",
-    ));
+    );
+    steps.push(ai_step(review, seat("reviewer", reviewer_tool, &v.effort)));
     steps.push(step("yes", "", "Your Yes", "You merge"));
     steps.push(step("step", "Learn", "Memory", "memory/lessons.md"));
     steps
@@ -396,6 +443,13 @@ impl RecipeStep {
         map.insert("stage".into(), Value::Str(self.stage.clone()));
         map.insert("name".into(), Value::Str(self.name.clone()));
         map.insert("why".into(), Value::Str(self.why.clone()));
+        if let Some(ai) = &self.ai {
+            map.insert("role".into(), Value::Str(ai.role.to_string()));
+            map.insert("tool".into(), Value::Str(ai.tool.to_string()));
+            map.insert("model".into(), Value::Str(ai.model.clone()));
+            map.insert("model_top".into(), Value::Str(ai.model_top.clone()));
+            map.insert("effort".into(), Value::Str(ai.effort.to_string()));
+        }
         Value::Object(map)
     }
 }
