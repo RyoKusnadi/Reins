@@ -55,7 +55,11 @@ def check(cond, why):
 
 st, page = call("GET", "/")
 check(st == 200, f"GET / returned {st}")
-for needle in ('<small>Work</small>', '<small>Workshop</small>', '<small>System</small>', 'id="askInput"',
+for needle in ('<h6>Work</h6>', '<h6>Workshop</h6>', '<h6>System</h6>', 'id="askInput"',
+               'id="gsBtn"', 'id="tab-start"', 'id="projBtn"', 'id="projMenu"', 'id="demoBar"', 'id="demoTag"',
+               "const DEMO_NAME = 'sample-shop'", '/api/setup', '/api/setup/checks', '/api/projects/preview', '/api/projects/add',
+               '/api/recipe?', 'data-opt=', 'role="dialog"', 'aria-modal="true"', "e.key === 'Escape'", 'prefers-reduced-motion',
+               'DEMO_BLOCK', 'Check again', 'Try the demo', 'Add your project', 'Run your first real job', 'Get an AI helper',
                'id="askRead"', 'id="askOpts"', 'id="askRecipe"', 'Humans Only',
                'Asks Waiting For A Plan', 'Needs Your Yes', 'All Plans',
                'id="tab-job"', 'id="jobBack"', 'data-job-id', 'data-tab="playbook"', 'data-tab="lessons"',
