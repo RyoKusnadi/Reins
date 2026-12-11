@@ -740,7 +740,7 @@ document.addEventListener('keydown', e => {
 
 /* ---------- navigation ---------- */
 const WORKSHOP_TABS = ['playbook', 'lessons', 'checks', 'rules'];
-const VIEW_TITLE = { plans: 'Home', jobs: 'Jobs', job: 'Job', brief: 'Brief', playbook: 'Playbook', lessons: 'Lessons', checks: 'Checks', rules: 'Rules', health: 'Health', usage: 'Usage', projects: 'Projects', start: 'Getting Started' };
+const VIEW_TITLE = { plans: 'Home', jobs: 'Jobs', job: 'Job', brief: 'Brief', playbook: 'Playbook', lessons: 'Lessons', checks: 'Checks', rules: 'Rules', health: 'Health', usage: 'Usage', projects: 'Projects', start: 'Getting started' };
 const STATUS_TONE = { ready: 'primary', claimed: 'info', building: 'info', checking: 'info', review: 'info', verified: 'success', merge_queue: 'success', done: 'success', paused: 'warning', parked: 'danger', stopped: 'danger' };
 const statusTag = s => `<span class="tag ${STATUS_TONE[s] || ''}">${esc(t(label(s)))}</span>`;
 const riskLevel = s => ((String(s || '').match(/^\W*(low|medium|high)\b/i) || [])[1] || '').toLowerCase();
@@ -828,7 +828,7 @@ const askOpts = { size: 'auto', formal: 'auto', builder: 'claude-code', effort: 
 let askTimer = null, askSeq = 0, lastRecipe = null;
 const askText = () => $('askInput').value.trim();
 const sel = k => `<label class="opt"><span>${esc(ASK_OPTS[k][0])}</span><select data-opt="${k}" aria-label="${esc(ASK_OPTS[k][0])}">${ASK_OPTS[k][1].map(([v, l]) => `<option value="${v}" ${askOpts[k] === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>`;
-const STEP_ICON = { 'Night Run': 'moon', 'Research + Plan': 'doc', Researcher: 'search', Captain: 'list', 'Formal Check': 'sigma', 'Your Yes': 'user', Gates: 'shield', Memory: 'book' };
+const STEP_ICON = { 'Night Run': 'moon', 'Research + Plan': 'doc', Researcher: 'search', Captain: 'list', 'Math check': 'sigma', 'Your Yes': 'user', Gates: 'shield', Memory: 'book' };
 const stepIcon = s => s.role === 'builder' ? 'spark' : s.role === 'reviewer' ? 'eye' : STEP_ICON[s.name] || 'list';
 function renderRecipe(res) {
   const r = res.reading, v = res.resolved;
@@ -844,7 +844,7 @@ function renderRecipe(res) {
   $('askOpts').style.display = warns.length ? '' : 'none';
   $('askRecipe').innerHTML = res.recipe.map(s => {
     const yes = s.kind === 'yes', off = s.kind === 'off' || s.kind === 'maybe';
-    const ctl = s.role === 'builder' ? sel('builder') + sel('effort') : /Formal Check/.test(s.name) ? sel('formal') : '';
+    const ctl = s.role === 'builder' ? sel('builder') + sel('effort') : /Math check/.test(s.name) ? sel('formal') : '';
     const chip = s.model ? `<span class="mdl" title="Moves up to ${esc(cap(s.model_top))} after 2 failed tries">${esc(cap(s.model))}<em>${esc(s.effort)}</em></span>` : '';
     const title = yes ? 'Your yes' : s.role ? s.stage.replace(/ ·.*/, '') : s.name;
     const sub = s.role ? `${s.name.replace(/ · .*/, '')} · ${s.why}` : yes ? s.why : `${s.stage ? s.stage + ' · ' : ''}${s.why}`;
@@ -1216,10 +1216,10 @@ function renderHealth(h) {
   const chip = $('healthChip');
   const idle = !workers.length && !stale.length;
   chip.className = 'tag ' + (idle ? '' : h.ok ? 'success' : 'danger');
-  chip.textContent = idle ? t('Nothing Running Yet') : h.ok ? t('All Workers Healthy') : `${stale.length} ${t(stale.length === 1 ? 'Worker Needs Attention' : 'Workers Need Attention')}`;
+  chip.textContent = idle ? t('Nothing running yet') : h.ok ? t('All Workers Healthy') : `${stale.length} ${t(stale.length === 1 ? 'Worker Needs Attention' : 'Workers Need Attention')}`;
   const sum = $('healthSummary');
   sum.className = chip.className;
-  sum.textContent = idle ? t('Nothing Running Yet') : h.ok ? t('All Workers Healthy') : t('Attention Needed');
+  sum.textContent = idle ? t('Nothing running yet') : h.ok ? t('All Workers Healthy') : t('Attention Needed');
   $('healthBody').innerHTML = workers.map(w => `<tr><td class="mono">${esc(w.id)}</td><td>${statusTag(w.status)}</td><td>${esc(t(label(w.stage)) || '-')}</td><td>${esc(w.owner || '-')}</td><td><span class="tag ${w.alive ? 'success' : 'danger'}">${esc(t(w.alive ? 'Running' : 'Gone'))}</span></td><td><span class="tag ${w.stale ? 'danger' : 'success'}">${esc(t(w.stale ? 'Stale' : 'Fresh'))}</span></td></tr>`).join('') || emptyRow(6, 'No Workers Running');
 }
 const pct = v => (v === null || v === undefined || v === 'unknown' || Number.isNaN(Number(v))) ? '—' : `${Number(v)}%`;
@@ -1233,7 +1233,7 @@ function renderUsage(u) {
   const jobs = u.jobs || [];
   box.innerHTML = `<div class="stats">${statTile('Weekly Left', pct(u.weekly_remaining_pct), left(u.weekly_remaining_pct))}${statTile('5-Hour Left', pct(u.five_hour_remaining_pct), left(u.five_hour_remaining_pct))}${statTile('Est. Cost', '$' + (u.total_cost_usd ?? 0), 'info')}${statTile('Cache Reuse', pct(u.overall_reuse_pct ?? 0), 'info')}</div>
     <div class="card"><div class="card-head"><h3>${esc(t('Peak Memory'))}</h3><span class="spacer"></span><span class="tag ${zoneTone}">${esc(titleCase(zone))} · ${esc(pct(mem))}</span></div><div class="meter ${meterTone}"><span style="width:${Math.min(100, Math.max(0, mem))}%"></span></div><div class="meter-legend"><span>0%</span><span>Sharp &lt; 50%</span><span>Soft 50–75%</span><span>Dull &gt; 75%</span><span>100%</span></div></div>
-    <div class="card flush"><div class="card-head"><h3>${esc(t('By Job'))}</h3></div><div class="tablewrap"><table><thead><tr><th>Job</th><th class="num">Tokens</th><th class="num">Memory</th><th class="num">Cache Reuse</th><th class="num">Est. Cost</th></tr></thead><tbody>${jobs.map(j => `<tr><td class="mono">${esc(j.id)}</td><td class="num">${esc(j.total_tokens)}</td><td class="num">${esc(pct(j.memory_pct))}</td><td class="num">${esc(pct(j.reuse_pct))}</td><td class="num">$${esc(j.cost_usd)}</td></tr>`).join('') || emptyRow(5, 'Nothing Running Yet')}</tbody></table></div></div>`;
+    <div class="card flush"><div class="card-head"><h3>${esc(t('By Job'))}</h3></div><div class="tablewrap"><table><thead><tr><th>Job</th><th class="num">Tokens</th><th class="num">Memory</th><th class="num">Cache Reuse</th><th class="num">Est. Cost</th></tr></thead><tbody>${jobs.map(j => `<tr><td class="mono">${esc(j.id)}</td><td class="num">${esc(j.total_tokens)}</td><td class="num">${esc(pct(j.memory_pct))}</td><td class="num">${esc(pct(j.reuse_pct))}</td><td class="num">$${esc(j.cost_usd)}</td></tr>`).join('') || emptyRow(5, 'Nothing running yet')}</tbody></table></div></div>`;
 }
 async function loadProjects() {
   let res;

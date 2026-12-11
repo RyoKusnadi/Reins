@@ -28,7 +28,7 @@ const ALWAYS_ASK: &[(&[&str], &str)] = &[
     ),
     (
         &["log in", "login", "logins", "password", "passwords", "permission", "permissions", "auth"],
-        "Logins Or Permissions",
+        "Logins or permissions",
     ),
     (
         &["library", "libraries", "package", "packages", "add-on", "add-ons", "addon", "addons", "dependency", "dependencies", "crate", "crates"],
@@ -333,9 +333,9 @@ pub fn recipe(reading: &Reading, opts: &Options) -> Vec<RecipeStep> {
                 (Some(w), _) => format!("Mentions \u{201c}{w}\u{201d}"),
                 (None, _) => "You asked for it".to_string(),
             };
-            steps.push(step("step", "Plan", "Formal Check", &why));
+            steps.push(step("step", "Plan", "Math check", &why));
         } else {
-            steps.push(step("maybe", "Not Needed", "Formal Check", "No timing, money or two things at once"));
+            steps.push(step("maybe", "Not needed", "Math check", "No timing, money or two things at once"));
         }
         steps.push(step("yes", "", "Your Yes", "You approve the plan"));
     }
@@ -484,7 +484,7 @@ mod tests {
     fn always_ask_item_is_high() {
         let r = read_ask("Let me log in with a password", None);
         assert_eq!(r.risk, "high");
-        assert_eq!(r.why, "Logins Or Permissions");
+        assert_eq!(r.why, "Logins or permissions");
         assert_eq!(r.areas, vec!["core/src/app_api.rs"]);
         assert!(!r.humans_only);
     }
@@ -579,7 +579,7 @@ mod tests {
         let full = Options { size: "full".into(), formal: "always".into(), when: "tonight".into(), ..Options::default() };
         let steps = recipe(&r, &full);
         assert_eq!(steps[0].name, "Night Run");
-        assert!(steps.iter().any(|s| s.name == "Formal Check" && s.kind == "step"));
+        assert!(steps.iter().any(|s| s.name == "Math check" && s.kind == "step"));
         assert!(steps.iter().any(|s| s.name == "Antigravity · Reviewer"));
         assert_eq!(steps.iter().filter(|s| s.kind == "yes").count(), 2);
     }
