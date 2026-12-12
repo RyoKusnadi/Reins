@@ -2331,6 +2331,9 @@ pub fn run_server(config: AppConfig) -> Result<(), String> {
     validate_bind_host(&config.host)?;
     crate::captain::set_trusted(&config.repo);
     crate::captain::take_hands_on();
+    for row in crate::projects::rows(&config.repo, config.projects_home.as_deref()) {
+        crate::captain::clean_leftover_copies(&row.path);
+    }
     let listener = TcpListener::bind(format!("{}:{}", config.host, config.port))
         .map_err(|e| format!("bind {}:{}: {e}", config.host, config.port))?;
     let bound_port = listener

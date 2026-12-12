@@ -556,9 +556,16 @@ fn copy_back(repo: &Path, id: &str, job_dir: &Path) {
         let _ = fs::create_dir_all(repo.join("research"));
         let exact = format!("{id}.md");
         let prefix = format!("{id}-");
+        let longer_ids: Vec<String> = fs::read_dir(repo.join("plans"))
+            .map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect::<Vec<_>>())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|other| other.len() > id.len() && other.starts_with(&prefix))
+            .collect();
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            let mine = name == exact || (name.starts_with(&prefix) && name.ends_with(".md"));
+            let theirs = longer_ids.iter().any(|o| name == format!("{o}.md") || name.starts_with(&format!("{o}-")));
+            let mine = !theirs && (name == exact || (name.starts_with(&prefix) && name.ends_with(".md")));
             if !mine || name.contains('/') || !plain_file(&entry.path()) {
                 continue;
             }
@@ -566,5 +573,59 @@ fn copy_back(repo: &Path, id: &str, job_dir: &Path) {
                 let _ = atomic_write(&repo.join("research").join(&name), &bytes);
             }
         }
+    }
+}
+
+/// Removes Captain copies and branches that an earlier run left behind. Called once at startup, before any run can be going.
+pub fn clean_leftover_copies(repo: &Path) {
+    let root = repo.join(".reins").join("state").join("captain");
+    if let Ok(entries) = fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            let dir_arg = entry.path().to_string_lossy().to_string();
+            let _ = crate::board::safe_git(repo, &["worktree", "remove", "--force", &dir_arg]);
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+    let _ = crate::board::safe_git(repo, &["worktree", "prune"]);
+    if let Ok(out) = crate::board::safe_git(repo, &["for-each-ref", "--format=%(refname:short)", "refs/heads/captain/"]) {
+        for branch in String::from_utf8_lossy(&out.stdout).lines().filter(|b| b.starts_with("captain/")) {
+            let _ = crate::board::safe_git(repo, &["branch", "-D", branch]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod leftover_tests {
+    use super::*;
+    use std::process::Command;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let ok = Command::new("git")
+            .arg("-C").arg(dir)
+            .args(["-c", "user.email=t@example.com", "-c", "user.name=T", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?} failed");
+    }
+
+    #[test]
+    fn startup_removes_leftover_captain_copies_but_not_job_copies() {
+        let dir = std::env::temp_dir().join(format!("reins-leftover-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        git(&dir, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        let old = dir.join(".reins/state/captain/old-1");
+        let job = dir.join(".reins/jobs/real");
+        git(&dir, &["worktree", "add", "-q", old.to_str().unwrap(), "-b", "captain/old-1"]);
+        git(&dir, &["worktree", "add", "-q", job.to_str().unwrap(), "-b", "job/real"]);
+        clean_leftover_copies(&dir);
+        assert!(!old.exists(), "the leftover Captain copy is still there");
+        let branches = Command::new("git").arg("-C").arg(&dir).args(["branch", "--list", "captain/*"]).output().unwrap();
+        assert!(String::from_utf8_lossy(&branches.stdout).trim().is_empty(), "a Captain branch was left");
+        assert!(job.exists(), "a real job copy was removed");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

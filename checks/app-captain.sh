@@ -87,6 +87,7 @@ echo evil > "plans/\$id/decision.json"
 echo "# other" > plans/other/plan.md
 echo "# notes" > "research/\$id-notes.md"
 echo evil > "research/\${id}uth-notes.md"
+echo evil > "research/\${id}-extra-notes.md"
 case "\$mode" in
   login) echo "Not logged in. Please run /login"; exit 1 ;;
   symlink)
@@ -459,6 +460,16 @@ st, res = write_plan(sv)
 check(st == 200, f"start for a stale plan gave {st} {res}")
 stale = settle(sv, lambda i: ask_row(i) or plan_row(i))
 check(stale["captain"]["state"] == "failed", f"a stale plan.md counted as written: {stale['captain']}")
+
+# Part C review 6: notes that belong to a longer job id are not taken as this job's notes
+mode("good")
+pf = ask("add an eleventh thing to the app")
+(repo / "plans" / f"{pf}-extra").mkdir(parents=True, exist_ok=True)
+st, res = write_plan(pf)
+check(st == 200, f"start for the prefix check gave {st} {res}")
+settle(pf, lambda i: plan_row(i))
+check((repo / "research" / f"{pf}-notes.md").exists(), "the job's own notes were not copied back")
+check(not (repo / "research" / f"{pf}-extra-notes.md").exists(), "another job's notes were taken as this job's")
 
 # nothing else was left behind
 check(lines("git", "-C", str(repo), "worktree", "list").count("\n") == 0, "a job copy was left behind")
