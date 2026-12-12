@@ -54,6 +54,24 @@ rawplan bodyonly '# Plan\n\n## Areas it touches\n\napp\n\n## Steps\n\nEdit the h
 expect_safe bodyonly "a marker only in the body"
 rawplan agentsenv '# Plan\n\n## Areas it touches\n\napp\n\n## Steps\n\nSet REINS_HANDS_ON before the run.\n'
 expect_safe agentsenv "REINS_HANDS_ON in the body"
+body() { rawplan "$1" "# Plan\\n\\n## Areas it touches\\n\\napp\\n\\n## Steps\\n\\n$2\\n"; }
+body okbase 'build the screens'; expect_plain okbase "a plain plan with a body"
+body nonascii $'build the tr\xe2\x80\x8bipwires'; expect_safe nonascii "a zero-width space"
+body cyrillic $'edit tr\xd1\x96pwires'; expect_safe cyrillic "a Cyrillic look-alike"
+body fullwidth $'edit the screens \xe2\x80\x94 quickly'; expect_safe fullwidth "any non-ASCII character"
+body entnum '&#116;ripwires'; expect_safe entnum "a numeric entity"
+body entname 'the screens &amp; more'; expect_safe entname "a named entity"
+body dash 'edit the trip-wires'; expect_safe dash "trip-wires"
+body under 'edit the trip_wires'; expect_safe under "trip_wires"
+body brk 'edit the trip\nwires'; expect_safe brk "a line break inside tripwires"
+rawplan nohead2 '# Plan\n\n## Areas\n\napp\n\n## Steps\n\nbuild\n'; expect_safe nohead2 "no areas heading and no safety word"
+rawplan empty2 '# Plan\n\n## Areas it touches\n\n## Steps\n\nbuild\n'; expect_safe empty2 "an empty areas section and no safety word"
+for m in '.agents/skills/gates/job-state' 'AGENTS.md' '.reins/locks' '.reins/state/x.json' 'guard.py' 'locks.py' '.mcp.json'; do
+  body "mk$(printf '%s' "$m" | tr -c 'a-z' '_')" "edit $m"; expect_safe "mk$(printf '%s' "$m" | tr -c 'a-z' '_')" "marker $m"
+done
+# checks/ is a safety path only when the plan edits it (the areas section), not when it only runs a check.
+plan chk "checks/run and the screens"; expect_safe chk "checks/ in the areas section"
+body chkdone 'run checks/ok.sh when done'; expect_plain chkdone "a plan that only runs a check"
 rawplan emptyfile ''
 expect_safe emptyfile "an empty plan"
 

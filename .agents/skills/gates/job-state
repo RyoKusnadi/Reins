@@ -5,6 +5,7 @@ from contextlib import contextmanager
 import fcntl
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -94,7 +95,7 @@ def plan_touches_safety_files(main_dir: Path, job: str) -> bool:
     return any(m in areas for m in SAFETY_MARKERS)
 
 
-SAFETY_WORDS = ("tripwire", "trip wire", "hook", ".claude", "settings.json", "hooks.json", "reins_hands_on", ".git/")
+SAFETY_WORDS = ("tripwire", "trip wire", "hook", ".claude", "settings.json", "hooks.json", "reins_hands_on", ".git/", ".agents/skills/gates", "agents.md", ".reins/locks", ".reins/state", "guard.py", "locks.py", ".mcp.json")
 
 
 def touches_safety_answer(main_dir: Path, job: str) -> str:
@@ -106,10 +107,24 @@ def touches_safety_answer(main_dir: Path, job: str) -> str:
         text = plan.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return "safety"
-    lowered = text.lower()
-    if not lowered.strip():
+    if not text.strip() or not text.isascii() or re.search(r"&#?\w*;", text):
         return "safety"
-    if any(m in lowered for m in SAFETY_MARKERS) or any(w in lowered for w in SAFETY_WORDS):
+    headings = list(re.finditer(r"(?im)^#{2,6}[ \t]+areas it touches\b.*$", text))
+    if not headings:
+        return "safety"
+    areas = ""
+    for h in headings:
+        nxt = re.search(r"(?m)^#{1,6}[ \t]", text[h.end():])
+        section = text[h.end():h.end() + nxt.start() if nxt else None]
+        if not section.strip():
+            return "safety"
+        areas += section.lower()
+    if "checks/" in areas:
+        return "safety"
+    lowered = text.lower()
+    squeezed = re.sub(r"[\s_-]+", "", lowered)
+    terms = SAFETY_MARKERS + SAFETY_WORDS
+    if any(t in lowered or re.sub(r"[\s_-]+", "", t) in squeezed for t in terms):
         return "safety"
     return "plain"
 
