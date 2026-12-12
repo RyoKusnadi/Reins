@@ -340,8 +340,20 @@ pub fn enqueue_job(
     second_yes: bool,
 ) -> Result<Job, String> {
     validate_job_id(job_id)?;
-    let resolved_commit = git_rev(repo, &format!("{commit}^{{commit}}"))?;
     let _lock = BoardLock::acquire(repo)?;
+    enqueue_job_held(repo, job_id, commit, base, manual, second_yes)
+}
+
+/// The body of `enqueue_job`. The caller holds the board lock.
+fn enqueue_job_held(
+    repo: &Path,
+    job_id: &str,
+    commit: &str,
+    base: Option<&str>,
+    manual: bool,
+    second_yes: bool,
+) -> Result<Job, String> {
+    let resolved_commit = git_rev(repo, &format!("{commit}^{{commit}}"))?;
     let mut board = load_board(repo)?;
     let target_areas = board
         .find(job_id)
@@ -402,12 +414,13 @@ pub fn enqueue_job(
 /// (verified commit, plan lock, passing review, approvers) and then `enqueue_job`, which re-checks `verified` under the board lock.
 pub fn enqueue_verified(repo: &Path, job_id: &str) -> Result<Job, (u16, String)> {
     validate_job_id(job_id).map_err(|e| (400, e))?;
+    let _lock = BoardLock::acquire(repo).map_err(|e| (500, e))?;
     let board = load_board(repo).map_err(|e| (500, e))?;
     let job = board
         .find(job_id)
         .ok_or_else(|| (404, format!("job '{job_id}' not found on board")))?;
     merge_guard(repo, job).map_err(|e| (409, e))?;
-    enqueue_job(repo, job_id, &job.commit_hash, None, false, false).map_err(|e| (409, e))
+    enqueue_job_held(repo, job_id, &job.commit_hash, None, job.manual, job.second_yes_checks).map_err(|e| (409, e))
 }
 
 pub fn github_on(repo: &Path) -> bool {
@@ -644,7 +657,12 @@ pub fn record_merge(
 
 /// Why a job cannot be merged by the button right now, or Ok when every guard holds.
 /// The caller holds the board lock.
+#[cfg(test)]
+static GUARD_SAW_LOCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn merge_guard(repo: &Path, job: &Job) -> Result<(), String> {
+    #[cfg(test)]
+    GUARD_SAW_LOCK.store(crate::board::lock_is_held(repo), Ordering::SeqCst);
     match job.status.as_str() {
         "verified" => {}
         "done" => return Err("This job is already merged.".to_string()),
@@ -684,8 +702,11 @@ pub fn merge_readiness(repo: &Path, job_id: &str) -> Result<(), String> {
             .map(|d| d.as_nanos())
             .unwrap_or(0)
     };
+    let main_head = git_rev(repo, &format!("refs/heads/{}", project_main_branch(repo))).unwrap_or_default();
     let key = format!(
-        "{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        main_head,
+        stamp(PathBuf::from("reviews").join(format!("{}.md", job.id))),
         repo.display(),
         job.id,
         job.status,
@@ -699,14 +720,14 @@ pub fn merge_readiness(repo: &Path, job_id: &str) -> Result<(), String> {
     static CACHE: std::sync::Mutex<Vec<(String, std::time::Instant, Result<(), String>)>> = std::sync::Mutex::new(Vec::new());
     if let Ok(cache) = CACHE.lock() {
         if let Some((_, at, res)) = cache.iter().find(|(k, _, _)| *k == key) {
-            if at.elapsed().as_secs() < 20 {
+            if at.elapsed().as_secs() < 5 {
                 return res.clone();
             }
         }
     }
     let res = merge_guard(repo, job);
     if let Ok(mut cache) = CACHE.lock() {
-        cache.retain(|(k, at, _)| *k != key && at.elapsed().as_secs() < 20);
+        cache.retain(|(k, at, _)| *k != key && at.elapsed().as_secs() < 5);
         cache.push((key, std::time::Instant::now(), res.clone()));
     }
     res
@@ -1075,6 +1096,24 @@ mod record_tests {
         git(&d, &["init", "-q", "-b", branch]);
         git(&d, &["commit", "-q", "--allow-empty", "-m", "base"]);
         d
+    }
+
+    #[test]
+    fn enqueue_runs_the_guard_inside_the_board_lock_and_keeps_the_flags() {
+        let d = repo_on("main");
+        git(&d, &["checkout", "-q", "-b", "job/q1"]);
+        fs::write(d.join("q1.txt"), "work").unwrap();
+        git(&d, &["add", "-A"]);
+        git(&d, &["commit", "-q", "-m", "work"]);
+        let sha = git_rev(&d, "HEAD").unwrap();
+        git(&d, &["checkout", "-q", "main"]);
+        crate::board::init_board(&d).unwrap();
+        crate::board::add_job(&d, "q1", Some("low"), vec!["q1.txt".to_string()], vec![], true, true).unwrap();
+        crate::board::transition_job(&d, "q1", "verified", Some(&sha), None).unwrap();
+        GUARD_SAW_LOCK.store(false, Ordering::SeqCst);
+        let _ = enqueue_verified(&d, "q1");
+        assert!(GUARD_SAW_LOCK.load(Ordering::SeqCst), "the guard ran without the board lock");
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

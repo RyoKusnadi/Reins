@@ -1506,9 +1506,9 @@ fn handle_job_reset(repo: &Path, raw_id: &str) -> (u16, String, String, Vec<u8>)
         cmd.arg(&job_state)
             .args(["reset", &id])
             .env("REINS_MAIN", repo);
-        match run_command_with_timeout(&mut cmd, 20) {
-            Ok((0, _)) => Ok(()),
-            Ok(_) => Err("The job's round count could not be reset, so it was not moved.".to_string()),
+        match run_command_capture(&mut cmd, 20) {
+            Ok((0, _, _)) => Ok(()),
+            Ok((_, _, why)) => Err(format!("The job's round count could not be reset, so it was not moved. {}", why.trim())),
             Err(e) => Err(format!("The job's round count could not be reset ({e}), so it was not moved.")),
         }
     };
@@ -1911,22 +1911,48 @@ fn handle_brief_video(
 }
 
 pub(crate) fn run_command_with_timeout(cmd: &mut Command, timeout_secs: u64) -> Result<(i32, String), String> {
+    run_command_capture(cmd, timeout_secs).map(|(code, out, _)| (code, out))
+}
+
+/// Runs a command in its own process group with a time limit. Returns (exit code, stdout, first 4 KB of stderr).
+/// The whole group is killed when the command ends too, so a helper it left running cannot keep the pipes open.
+/// A helper that starts its own session escapes the kill; its reader thread then ends only when that helper exits.
+pub(crate) fn run_command_capture(cmd: &mut Command, timeout_secs: u64) -> Result<(i32, String, String), String> {
     use std::os::unix::process::CommandExt;
-    cmd.stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0);
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
     let mut child = cmd.spawn().map_err(|e| format!("spawn command: {e}"))?;
     let group = child.id() as i32;
     let mut out_pipe = child.stdout.take().ok_or("missing stdout pipe")?;
+    let mut err_pipe = child.stderr.take().ok_or("missing stderr pipe")?;
     let reader = thread::spawn(move || {
         let mut s = String::new();
         let _ = out_pipe.read_to_string(&mut s);
         s
     });
+    let err_reader = thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 1024];
+        while let Ok(n) = err_pipe.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            if buf.len() < 4096 {
+                let room = 4096 - buf.len();
+                buf.extend_from_slice(&chunk[..n.min(room)]);
+            }
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    });
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
+                unsafe {
+                    kill(-group, 9);
+                }
                 let text = reader.join().map_err(|_| "stdout reader panicked".to_string())?;
-                return Ok((status.code().unwrap_or(1), text));
+                let err = err_reader.join().unwrap_or_default();
+                return Ok((status.code().unwrap_or(1), text, err));
             }
             Ok(None) => {
                 if Instant::now() >= deadline {
@@ -2715,5 +2741,24 @@ mod tests {
         assert!(body.contains("BAD-TAIL-END"), "the tail past 2000 chars was cut");
         assert!(body.contains("long.txt"));
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_grandchild_holding_stdout_cannot_hang_a_finished_command() {
+        let started = Instant::now();
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 20 & echo done"]);
+        let (code, out) = run_command_with_timeout(&mut cmd, 10).unwrap();
+        assert_eq!((code, out.trim()), (0, "done"));
+        assert!(started.elapsed().as_secs() < 8, "the command hung for {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_failed_command_keeps_the_first_4k_of_stderr() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "head -c 9000 /dev/zero | tr '\\0' e >&2; exit 3"]);
+        let (code, out, err) = run_command_capture(&mut cmd, 10).unwrap();
+        assert_eq!((code, out.as_str()), (3, ""));
+        assert_eq!(err.len(), 4096);
     }
 }

@@ -53,6 +53,23 @@ impl BoardLock {
     }
 }
 
+/// Test helper: true when another handle holds the board lock right now.
+#[cfg(test)]
+pub fn lock_is_held(repo: &Path) -> bool {
+    const LOCK_NB: i32 = 4;
+    let Ok(file) = OpenOptions::new().create(true).read(true).write(true).open(repo.join(".reins").join("board").join("board.lock")) else {
+        return false;
+    };
+    let fd = file.as_raw_fd();
+    let got = unsafe { flock(fd, LOCK_EX | LOCK_NB) } == 0;
+    if got {
+        unsafe {
+            let _ = flock(fd, LOCK_UN);
+        }
+    }
+    !got
+}
+
 impl Drop for BoardLock {
     fn drop(&mut self) {
         let fd = self.file.as_raw_fd();
