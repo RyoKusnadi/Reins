@@ -240,6 +240,21 @@ fn next_step(status: &str, has_plan: bool, decision: &str) -> Value {
     Value::Object(m)
 }
 
+/// The one rule for "the app may restart this stopped job", shared by the job page and the routes. It fails closed: only a state the autopilot wrote with stop_kind 1 or 2 and humans_only false passes. A missing state, a legacy state with no stop_kind, or text that says sign 3 is refused.
+pub fn retry_allowed(state: Option<&Value>) -> bool {
+    let Some(state) = state else { return false };
+    let kind = state.get("stop_kind").and_then(|v| v.as_i64());
+    let humans_only = state.get("humans_only").and_then(|v| v.as_bool());
+    let text_says_sign_3 = state.get("status").and_then(|v| v.as_str()).is_some_and(|s| s.contains("sign 3"));
+    matches!(kind, Some(1) | Some(2)) && humans_only == Some(false) && !text_says_sign_3
+}
+
+/// Reads `.reins/state/<id>.json` and applies `retry_allowed`. An unreadable file counts as not allowed.
+pub fn retry_allowed_for(repo: &Path, id: &str) -> bool {
+    let text = fs::read_to_string(repo.join(".reins").join("state").join(format!("{id}.json"))).ok();
+    retry_allowed(text.and_then(|t| json::parse(&t).ok()).as_ref())
+}
+
 /// Why a parked job stopped, read from the files the autopilot writes:
 /// `.reins/state/<job>.json` (status "stopped (sign N)" and a reason) and `plans/<job>/report.md`.
 /// Null for a job that is not parked. Asks that touch the tripwires are marked humans-only with the command a human runs; the app never runs it.
@@ -262,7 +277,7 @@ pub fn stop_info(canon_repo: &Path, job: &Job) -> Value {
     let kind = state.as_ref().and_then(|s| s.get("stop_kind")).and_then(|v| v.as_i64()).map(|k| k.to_string());
     let sign = kind.unwrap_or(sign);
     let humans_only = state.as_ref().and_then(|s| s.get("humans_only")).and_then(|v| v.as_bool()).unwrap_or(false);
-    let can_retry = !humans_only && sign != "3";
+    let can_retry = retry_allowed(state.as_ref());
     let builder = read_json(canon_repo, &Path::new("plans").join(&job.id).join("ask.json"))
         .and_then(|a| a.get("options").and_then(|o| o.get("builder")).and_then(|b| b.as_str()).map(|b| b.to_string()))
         .unwrap_or_default();
@@ -511,10 +526,14 @@ mod tests {
 
     #[test]
     fn stop_info_reads_the_sign_and_humans_only_from_the_state_file() {
-        let (repo, job) = parked_with_state("stop-a", r#"{"status":"stopped (sign 2)","reason":"stuck","humans_only":false}"#);
+        let (repo, job) = parked_with_state("stop-a", r#"{"status":"stopped (sign 2)","reason":"stuck","stop_kind":2,"humans_only":false}"#);
         let s = stop_info(&repo, &job);
         assert_eq!(s.get("sign").unwrap().as_str(), Some("2"));
         assert_eq!(s.get("can_retry").unwrap().as_bool(), Some(true));
+        let (repo_l, job_l) = parked_with_state("stop-legacy", r#"{"status":"stopped (sign 2)","reason":"old","humans_only":false}"#);
+        assert_eq!(stop_info(&repo_l, &job_l).get("can_retry").unwrap().as_bool(), Some(false));
+        assert!(!retry_allowed(None));
+        assert!(!retry_allowed(json::parse(r#"{"status":"stopped (sign 3)","stop_kind":2,"humans_only":false}"#).ok().as_ref()));
         assert_eq!(s.get("command").unwrap().as_str(), Some(""));
         let (repo3, job3) = parked_with_state("stop-b", r#"{"status":"stopped (sign 3)","reason":"r"}"#);
         let s3 = stop_info(&repo3, &job3);

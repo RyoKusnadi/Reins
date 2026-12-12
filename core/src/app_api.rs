@@ -707,12 +707,25 @@ fn handle_post_jobs(repo: &Path, body: &[u8]) -> (u16, String, String, Vec<u8>) 
     }
 }
 
+/// The generic transition route and voice: a parked job never goes to ready here. It restarts only through Try again, which checks the stop sign.
 fn app_transition_job(
     repo: &Path,
     id: &str,
     new_status: &str,
     commit: Option<&str>,
     note: Option<&str>,
+) -> Result<Value, (u16, String)> {
+    app_transition_job_from(repo, id, new_status, commit, note, false)
+}
+
+/// `after_approval` is true only for Approve: a parked job may go ready then, unless the autopilot stopped it and the stop is not one the app may restart.
+fn app_transition_job_from(
+    repo: &Path,
+    id: &str,
+    new_status: &str,
+    commit: Option<&str>,
+    note: Option<&str>,
+    after_approval: bool,
 ) -> Result<Value, (u16, String)> {
     if !matches!(new_status, "ready" | "parked") {
         return Err((
@@ -731,6 +744,16 @@ fn app_transition_job(
         && !repo.join("plans").join(id).join("plan.md").is_file()
     {
         return Err((409, format!("job '{id}' is waiting for its plan")));
+    }
+    if cur.status == "parked" && new_status == "ready" {
+        let state_file = repo.join(".reins").join("state").join(format!("{id}.json"));
+        let stopped_by_autopilot = state_file.exists();
+        if !after_approval {
+            return Err((409, format!("job '{id}' is parked. Use Try again on its page to restart it.")));
+        }
+        if stopped_by_autopilot && !crate::job_page::retry_allowed_for(repo, id) {
+            return Err((409, ONLY_YOU_MESSAGE.to_string()));
+        }
     }
     let legal = match cur.status.as_str() {
         "inbox" => matches!(new_status, "ready" | "parked"),
@@ -1061,7 +1084,9 @@ pub fn record_plan_decision(
         }
         {
             let mut cmd = Command::new("python3");
-            human_yes_env(&mut cmd, HumanYes::ApprovePlan);
+            if !human_yes_env(&mut cmd, HumanYes::ApprovePlan { plan_is_plain: plan_is_plain(repo, id) }) {
+                return Err(ONLY_YOU_PREFIX.to_string());
+            }
             cmd.arg(&lock_job)
                 .env("REINS_MAIN", repo)
                 .args(["--job", id, "--repo"])
@@ -1106,7 +1131,7 @@ pub fn record_plan_decision(
     if decision == "approved" {
         let waiting = load_board(repo).ok().and_then(|b| b.find(id).map(|j| matches!(j.status.as_str(), "inbox" | "parked" | "paused")));
         if waiting == Some(true) {
-            if let Err((_, e)) = app_transition_job(repo, id, "ready", None, Some("plan approved")) {
+            if let Err((_, e)) = app_transition_job_from(repo, id, "ready", None, Some("plan approved"), true) {
                 undo(&dec_path);
                 return Err(e);
             }
@@ -1478,22 +1503,48 @@ fn route_job_id(raw_id: &str) -> Result<String, (u16, String, String, Vec<u8>)> 
 
 /// The only two things a human click in the app may do with the hands-on switch. Never sign 3, never a job that touches the safety files, never anything else.
 enum HumanYes {
-    ApprovePlan,
-    ResetSignOneOrTwo,
+    ApprovePlan { plan_is_plain: bool },
+    ResetSignOneOrTwo { retry_allowed: bool },
 }
 
-/// The single place the app hands REINS_HANDS_ON to a child. Neither child runs an AI.
-fn human_yes_env(cmd: &mut Command, _why: HumanYes) {
-    cmd.env("REINS_HANDS_ON", "1");
+/// The single place the app hands REINS_HANDS_ON to a child. Neither child runs an AI. It sets the switch only when the case's own proof is true, and says whether it did.
+fn human_yes_env(cmd: &mut Command, why: HumanYes) -> bool {
+    let allowed = match why {
+        HumanYes::ApprovePlan { plan_is_plain } => plan_is_plain,
+        HumanYes::ResetSignOneOrTwo { retry_allowed } => retry_allowed,
+    };
+    if allowed {
+        cmd.env("REINS_HANDS_ON", "1");
+    }
+    allowed
 }
 
-/// What the autopilot wrote when it stopped the job: (stop_kind, humans_only). Missing fields mean the job can't be retried from the app.
-fn stop_fields(repo: &Path, id: &str) -> Option<(i64, bool)> {
-    let text = fs::read_to_string(repo.join(".reins").join("state").join(format!("{id}.json"))).ok()?;
-    let v = json::parse(&text).ok()?;
-    let kind = v.get("stop_kind").and_then(|k| k.as_i64()).unwrap_or(0);
-    let only = v.get("humans_only").and_then(|k| k.as_bool()).unwrap_or(false);
-    Some((kind, only))
+const ONLY_YOU_PREFIX: &str = "only you can approve this plan";
+const ONLY_YOU_MESSAGE: &str = "Only you can do this one. The app will not restart a job that needs your own yes or touches the safety scripts.";
+
+/// Asks the real job-state whether the plan's areas name the safety files. Anything but a clean "plain" answer counts as touching them.
+fn plan_is_plain(repo: &Path, id: &str) -> bool {
+    let Ok(job_state) = crate::captain::trusted_script(&["gates", "job-state"]) else { return false };
+    let mut cmd = Command::new("python3");
+    cmd.arg(&job_state).args(["touches-safety", id]).env("REINS_MAIN", repo);
+    matches!(run_command_capture(&mut cmd, 20), Ok((0, out, _)) if out.trim() == "plain")
+}
+
+/// The command a human runs to approve a plan that touches the safety files.
+fn only_you_reply(repo: &Path, id: &str) -> (u16, String, String, Vec<u8>) {
+    let canon = fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
+    let builder = fs::read_to_string(repo.join("plans").join(id).join("ask.json"))
+        .ok()
+        .and_then(|t| json::parse(&t).ok())
+        .and_then(|a| a.get("options").and_then(|o| o.get("builder")).and_then(|b| b.as_str()).map(String::from))
+        .unwrap_or_default();
+    let tool = if builder == "antigravity" { "agy" } else { "claude" };
+    let mut map = BTreeMap::new();
+    map.insert("ok".to_string(), Value::Bool(false));
+    map.insert("error".to_string(), Value::Str("This plan touches the safety scripts, so only you can approve it. The app will not do it.".to_string()));
+    map.insert("humans_only".to_string(), Value::Bool(true));
+    map.insert("command".to_string(), Value::Str(format!("cd {} && REINS_HANDS_ON=1 {}", canon.display(), tool)));
+    (409, "Conflict".to_string(), "application/json; charset=utf-8".to_string(), Value::Object(map).to_pretty_string().into_bytes())
 }
 
 /// Try again: the job-state reset (fresh round caps), then the job goes back to ready. One board-lock section.
@@ -1502,18 +1553,17 @@ fn handle_job_reset(repo: &Path, raw_id: &str) -> (u16, String, String, Vec<u8>)
         Ok(id) => id,
         Err(reply) => return reply,
     };
-    if let Some((kind, humans_only)) = stop_fields(repo, &id) {
-        if kind == 3 || humans_only {
-            return json_error(409, "Conflict", "Only you can do this one. The app will not restart a job that needs your own yes or touches the safety scripts.");
-        }
+    let retry_allowed = crate::job_page::retry_allowed_for(repo, &id);
+    if !retry_allowed {
+        return json_error(409, "Conflict", ONLY_YOU_MESSAGE);
     }
     let reset_state = || -> Result<(), String> {
-        if !repo.join(".reins").join("state").join(format!("{id}.json")).is_file() {
-            return Ok(());
-        }
         let job_state = crate::captain::trusted_script(&["gates", "job-state"])?;
         let mut cmd = Command::new("python3");
-        human_yes_env(&mut cmd, HumanYes::ResetSignOneOrTwo);
+        let still_allowed = crate::job_page::retry_allowed_for(repo, &id);
+        if !human_yes_env(&mut cmd, HumanYes::ResetSignOneOrTwo { retry_allowed: still_allowed }) {
+            return Err("The app will not restart this job.".to_string());
+        }
         cmd.arg(&job_state)
             .args(["reset", &id])
             .env("REINS_MAIN", repo);
@@ -1720,6 +1770,7 @@ fn handle_plan_decision(
         Err(e) if e.contains("not found") || e.contains("unknown plan") => {
             json_error(404, "Not Found", &e)
         }
+        Err(e) if e == ONLY_YOU_PREFIX => only_you_reply(repo, &id),
         Err(e) if e.contains("being written") => json_error(409, "Conflict", &e),
         Err(e) if e.starts_with("plan check failed: ") => {
             json_error(409, "Conflict", e.trim_start_matches("plan check failed: "))
@@ -2132,6 +2183,7 @@ fn handle_post_voice(repo: &Path, body: &[u8]) -> (u16, String, String, Vec<u8>)
                 Err(e) if e.contains("not found") || e.contains("unknown plan") => {
                     json_error(404, "Not Found", &e)
                 }
+                Err(e) if e == ONLY_YOU_PREFIX => only_you_reply(repo, &id),
                 Err(e) => json_error(400, "Bad Request", &e),
             }
         }

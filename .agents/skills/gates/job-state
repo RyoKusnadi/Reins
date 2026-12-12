@@ -158,6 +158,9 @@ def main():
         p = sub.add_parser(cmd_name)
         p.add_argument("job")
 
+    p_safety = sub.add_parser("touches-safety", help="print 'safety' when the plan's areas name the safety files, else 'plain'")
+    p_safety.add_argument("job")
+
     p_park = sub.add_parser("park")
     p_park.add_argument("job")
     p_park.add_argument("--reason", required=True)
@@ -172,6 +175,13 @@ def main():
 
     args = parser.parse_args()
     main_dir = resolve_main()
+    if args.action == "touches-safety":
+        plan = main_dir / "plans" / args.job / "plan.md"
+        if not plan.is_file():
+            print(f"job-state: no plan for {args.job}", file=sys.stderr)
+            sys.exit(2)
+        print("safety" if plan_touches_safety_files(main_dir, args.job) else "plain")
+        return
     sp = state_path(main_dir, args.job)
     hands_on = os.environ.get("REINS_HANDS_ON") == "1"
 

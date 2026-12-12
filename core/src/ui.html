@@ -1268,6 +1268,13 @@ $('tab-job').addEventListener('click', async e => {
     const res = what === 'dispatch' ? await post('/api/jobs/dispatch', { max_workers: 1, job: id })
       : what === 'approve' ? await post('/api/plans/' + encodeURIComponent(id) + '/approve')
       : await post('/api/asks/' + encodeURIComponent(id) + '/plan', { tool: 'claude' });
+    if (res && res.humans_only) {
+      nextBtn.disabled = false;
+      const host = nextBtn.parentElement;
+      host.querySelectorAll('.only-you').forEach(n => n.remove());
+      host.insertAdjacentHTML('beforeend', `<div class="only-you" data-only-you="approve"><b>${esc(t('Only you can do this'))}</b><span class="muted">${esc(t('This plan changes the safety scripts. Only you can approve it.'))} ${esc(t('Open a terminal and run this yourself:'))}</span><code>${esc(res.command || '')}</code></div>`);
+      return;
+    }
     if (!res || !res.ok) toast((res && res.error) || 'That did not work');
     return refreshAll();
   }

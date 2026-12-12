@@ -39,9 +39,6 @@ pid=$!
 for _ in $(seq 50); do [ -s "$tmp/port" ] && break; sleep 0.1; done
 [ -s "$tmp/port" ] || fail "reins-app didn't start: $(tail -n 1 "$tmp/err")"
 
-hands_on_uses=$(rg -c 'env\("REINS_HANDS_ON"' "$root/core/src/app_api.rs" || true)
-[ "$hands_on_uses" = "1" ] || fail "app_api.rs sets REINS_HANDS_ON in $hands_on_uses places; it must be one helper (approve and reset of sign 1/2 only)"
-rg -q 'fn human_yes_env\(.*HumanYes' "$root/core/src/app_api.rs" || fail "the one REINS_HANDS_ON helper (human_yes_env) is missing"
 python3 - "$(cat "$tmp/port")" "$repo" "$board" <<'PY' || exit 1
 import http.client, json, os, pathlib, subprocess, sys, threading
 
@@ -225,6 +222,104 @@ check(st == 200, f"reset of a plain sign 2 got {st} {res}")
 park_with_stop("sign1", sign="1")
 st, res = call("POST", "/api/jobs/sign1/reset")
 check(st == 200, f"reset of sign 1 got {st} {res}")
+
+# Fail closed: an old state with no stop_kind, a sign 3 in the text, and a missing state file are all refused.
+env_log = repo.parent / "hands-on.log"
+for name in ("job-state", "lock-job"):
+    real = skills / "gates" / name
+    real.rename(skills / "gates" / f"{name}.real")
+    real.write_text(
+        "#!/usr/bin/env python3\n"
+        "import os, sys\n"
+        f"open({str(env_log)!r}, 'a').write('{name} ' + ' '.join(sys.argv[1:3]) + ' HANDS_ON=' + os.environ.get('REINS_HANDS_ON', 'unset') + '\\n')\n"
+        f"real = os.path.join(os.path.dirname(os.path.abspath(__file__)), '{name}.real')\n"
+        "os.execv(sys.executable, [sys.executable, real] + sys.argv[1:])\n"
+    )
+    real.chmod(0o755)
+
+def hands_on_log():
+    return env_log.read_text() if env_log.exists() else ""
+
+for job, state in (
+    ("legacy3", {"status": "stopped (sign 3)", "rounds": 2}),
+    ("legacy2", {"status": "stopped (sign 2)", "rounds": 2}),
+    ("textsign3", {"status": "stopped (sign 3)", "stop_kind": 2, "humans_only": False}),
+    ("nokind", {"status": "stopped", "humans_only": False}),
+):
+    park_with_stop(job, sign="2")
+    state_file(job).write_text(json.dumps(state))
+    env_log.write_text("")
+    st, res = call("POST", f"/api/jobs/{job}/reset")
+    check(st == 409 and board_job(job)["status"] == "parked", f"reset of {job} got {st} {res}")
+    check(json.loads(state_file(job).read_text()) == state and hands_on_log() == "", f"reset of {job} ran something: {hands_on_log()}")
+park_with_stop("nostate", sign="2")
+state_file("nostate").unlink()
+st, res = call("POST", "/api/jobs/nostate/reset")
+check(st == 409 and board_job("nostate")["status"] == "parked", f"reset with no state file got {st} {res}")
+st, res = call("GET", "/api/jobs")
+check({j["id"]: j for j in res["jobs"]}["legacy2"]["stop"]["can_retry"] is False, "the page offers Try again for a state with no stop_kind")
+
+# No app route can make a sign 3 (or any unreadable) parked job ready.
+for job in ("sign3", "legacy3", "legacy2", "nostate"):
+    st, res = call("POST", f"/api/jobs/{job}/transition", {"status": "ready"})
+    check(st == 409 and board_job(job)["status"] == "parked", f"transition of parked {job} to ready got {st} {res}")
+    st, res = call("POST", "/api/voice", {"text": f"ready job {job}"})
+    check(board_job(job)["status"] == "parked", f"voice made parked {job} ready: {st} {res}")
+
+# REINS_HANDS_ON: only reset of sign 1/2 and approve of a plan outside the safety files see "1".
+park_with_stop("env2", sign="2")
+env_log.write_text("")
+st, res = call("POST", "/api/jobs/env2/reset")
+check(st == 200, f"reset of env2 got {st} {res}")
+check("job-state reset env2 HANDS_ON=1" in hands_on_log(), f"reset did not run with the human's yes: {hands_on_log()}")
+check(all(l.endswith("HANDS_ON=1") for l in hands_on_log().splitlines() if l.startswith("job-state reset")), "a reset ran without it")
+
+def plan_text(job, area):
+    return f"""# Plan: {job}
+Approved.
+## Ask
+Change {job}.
+## Done
+| # | Done when | How it's checked |
+| --- | --- | --- |
+| 1 | Passes | `checks/demo.sh` |
+## Rules that always hold
+- Scope.
+## TLA+ check
+Not needed.
+## Steps
+1. Change.
+## Risk
+Low. Demo.
+## Areas it touches
+`{area}`
+## Needs your yes
+- Zero add-ons.
+"""
+
+for job, area, allowed in (("ap-plain", "docs.txt", True), ("ap-trip", "tripwires/gate.py", False), ("ap-settings", ".reins/settings.json", False)):
+    (repo / "plans" / job).mkdir(parents=True, exist_ok=True)
+    (repo / "plans" / job / "plan.md").write_text(plan_text(job, area))
+    r = run(board, "--repo", str(repo), "add", job, "--risk", "low", "--areas", area)
+    check(r.returncode == 0, f"board add {job}: {r.stderr}")
+    env_log.write_text("")
+    st, res = call("POST", f"/api/plans/{job}/approve", {})
+    log = hands_on_log()
+    if allowed:
+        check(st == 200, f"approve of {job} got {st} {res}")
+        check("lock-job" in log and "lock-job --job ap-plain HANDS_ON=1" in log, f"approve did not lock with the human's yes: {log}")
+    else:
+        check(st == 409, f"approve of {job} got {st} {res}")
+        check(res.get("humans_only") is True and res.get("command", "").startswith("cd ") and "REINS_HANDS_ON=1" in res.get("command", ""), f"no Only-you card data for {job}: {res}")
+        check("HANDS_ON=1" not in "".join(l for l in log.splitlines() if l.startswith("lock-job")), f"lock-job saw the switch for {job}: {log}")
+        check(not (repo / ".reins" / "locks" / f"{job}.json").exists(), f"{job} was locked")
+# Every call that ran without the human's own click must not see the switch.
+for line in hands_on_log().splitlines():
+    check(line.endswith("HANDS_ON=unset") or line.startswith("job-state reset") or line.startswith("lock-job"), f"unexpected hands-on line: {line}")
+# Approve fails closed when the plan is unreadable by the safety check.
+(repo / "plans" / "ap-plain" / "plan.md").unlink()
+st, res = call("POST", "/api/plans/ap-plain/approve", {})
+check(st != 200, "approve with a missing plan passed")
 
 # Drop: only parked, paused, ready or inbox jobs. Never verified, queued or merged.
 park_with_stop("stuck2", sign="1")
