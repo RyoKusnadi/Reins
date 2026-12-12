@@ -26,7 +26,7 @@ fn parse_and_run() -> Result<(), String> {
         match args[i].as_str() {
             "--help" | "-h" => {
                 println!(
-                    "usage: reins-app [--repo DIR] [--host 127.0.0.1] [--port N] [--port-file FILE] [--nonce HEX] [--quota-file FILE] [--projects]"
+                    "usage: reins-app [--repo DIR] [--host 127.0.0.1] [--port N] [--port-file FILE] [--nonce-file FILE] [--quota-file FILE] [--projects]"
                 );
                 return Ok(());
             }
@@ -42,6 +42,11 @@ fn parse_and_run() -> Result<(), String> {
                 port_file = Some(PathBuf::from(take_opt(&args, &mut i, "--port-file")?))
             }
             "--nonce" => nonce = Some(take_opt(&args, &mut i, "--nonce")?),
+            "--nonce-file" => {
+                let path = take_opt(&args, &mut i, "--nonce-file")?;
+                let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read --nonce-file {path}: {e}"))?;
+                nonce = Some(text.trim().to_string());
+            }
             "--quota-file" => {
                 quota_file = Some(PathBuf::from(take_opt(&args, &mut i, "--quota-file")?))
             }
