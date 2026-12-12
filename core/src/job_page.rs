@@ -259,16 +259,23 @@ pub fn stop_info(canon_repo: &Path, job: &Job) -> Value {
         .map(|c| c.to_string())
         .unwrap_or_default();
     let report = read_inside(canon_repo, &Path::new("plans").join(&job.id).join("report.md")).map(|t| excerpt(&t)).unwrap_or_default();
-    let lower = reason.to_lowercase();
-    let humans_only = ["tripwire", "hooks.json", ".claude", "settings.json", "hands_on"].iter().any(|k| lower.contains(k));
+    let kind = state.as_ref().and_then(|s| s.get("stop_kind")).and_then(|v| v.as_i64()).map(|k| k.to_string());
+    let sign = kind.unwrap_or(sign);
+    let humans_only = state.as_ref().and_then(|s| s.get("humans_only")).and_then(|v| v.as_bool()).unwrap_or(false);
+    let can_retry = !humans_only && sign != "3";
+    let builder = read_json(canon_repo, &Path::new("plans").join(&job.id).join("ask.json"))
+        .and_then(|a| a.get("options").and_then(|o| o.get("builder")).and_then(|b| b.as_str()).map(|b| b.to_string()))
+        .unwrap_or_default();
+    let tool = if builder == "antigravity" { "agy" } else { "claude" };
     let mut m = BTreeMap::new();
     m.insert("sign".to_string(), Value::Str(sign));
     m.insert("reason".to_string(), Value::Str(reason));
     m.insert("report".to_string(), Value::Str(report));
     m.insert("humans_only".to_string(), Value::Bool(humans_only));
+    m.insert("can_retry".to_string(), Value::Bool(can_retry));
     m.insert(
         "command".to_string(),
-        Value::Str(if humans_only { "REINS_HANDS_ON=1 claude".to_string() } else { String::new() }),
+        Value::Str(if humans_only { format!("cd {} && REINS_HANDS_ON=1 {}", canon_repo.display(), tool) } else { String::new() }),
     );
     Value::Object(m)
 }

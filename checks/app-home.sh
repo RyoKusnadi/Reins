@@ -123,7 +123,7 @@ async function e1Screens(browser, tmp, shots) {
     b('add', id, '--risk', 'low', '--areas', id + '.txt');
     b('transition', id, 'parked');
     fs.mkdirSync(repo + '/.reins/state', { recursive: true });
-    fs.writeFileSync(`${repo}/.reins/state/${id}.json`, JSON.stringify({ status: `stopped (sign ${sign})`, reason }));
+    fs.writeFileSync(`${repo}/.reins/state/${id}.json`, JSON.stringify({ status: `stopped (sign ${sign})`, reason, stop_kind: Number(sign), humans_only: sign === '3' }));
     fs.mkdirSync(`${repo}/plans/${id}`, { recursive: true });
     fs.writeFileSync(`${repo}/plans/${id}/report.md`, `# Report\n\nRound 3 still failed on ${id}.\n`);
   };
@@ -153,9 +153,11 @@ async function e1Screens(browser, tmp, shots) {
     for (const [id, sign] of [['stuck-two', '2'], ['plan-broke', '1'], ['wants-hooks', '3']]) {
       const c = card(id);
       must(await c.count() === 1, `${name}: Home has no stop card for ${id}`);
-      must(await c.locator(`[data-stop-sign="${sign}"]`).innerText().then(t => t.trim() === 'Stop sign ' + sign), `${name}: ${id} shows the wrong stop sign number`);
+      must(await c.locator(`[data-stop-sign="${sign}"]`).innerText().then(t => t.trim() === { '1': 'Plan changed (sign 1)', '2': 'Stuck (sign 2)', '3': 'Needs you (sign 3)' }[sign]), `${name}: ${id} shows the wrong stop sign number`);
       const acts = (await c.locator('button[data-stop-act]').allInnerTexts()).join('|');
-      must(acts === 'Change the plan|Try again|Drop job', `${name}: ${id} stop actions are "${acts}"`);
+      const want = sign === '3' ? 'Change the plan (starts the planner)|Drop job' : 'Change the plan (starts the planner)|Try again|Drop job';
+      must(acts === want, `${name}: ${id} stop actions are "${acts}"`);
+      must((await c.locator('button.btn[data-stop-act]').allInnerTexts()).join() === 'Change the plan (starts the planner)', `${name}: the primary button on ${id} is not the safe one`);
       must(await c.locator('.need-act button', { hasText: 'Look' }).count() === 0, `${name}: ${id} still has a Look button that wraps`);
       const tops = await c.locator('button[data-stop-act]').evaluateAll(els => els.map(e => Math.round(e.getBoundingClientRect().top)));
       must(name === '390' || new Set(tops).size === 1, `${name}: the stop actions of ${id} are not in one row`);
@@ -164,14 +166,14 @@ async function e1Screens(browser, tmp, shots) {
     must((await card('stuck-two').innerText()).includes('Round 3 still failed'), name + ': the stop report is not shown');
     must(await card('stuck-two').locator('.only-you').count() === 0, name + ': sign 2 shows "Only you can do this"');
     const only = card('wants-hooks').locator('.only-you');
-    must(await only.count() === 1 && (await only.innerText()).includes('Only you can do this') && (await only.innerText()).includes('REINS_HANDS_ON=1'), name + ': sign 3 lacks the "Only you can do this" card');
+    must(await only.count() === 1 && (await only.innerText()).includes('Only you can do this') && (await only.innerText()).includes('This changes the safety scripts. Only you can approve it.') && (await only.innerText()).includes('cd ') && (await only.innerText()).includes('REINS_HANDS_ON=1 claude'), name + ': sign 3 lacks the "Only you can do this" card');
     await snap('stop-cards');
 
     await page.locator('#needsList .need[data-need="stuck-two"] button.linkbtn[data-job-id]').click();
     await page.waitForSelector('#jobStop', { timeout: 10000 });
     const banner = page.locator('#jobStop');
-    must((await banner.locator('[data-stop-sign]').innerText()).trim() === 'Stop sign 2', name + ': the parked banner has the wrong sign');
-    must((await banner.locator('button[data-stop-act]').allInnerTexts()).join('|') === 'Change the plan|Try again|Drop job', name + ': the parked banner actions are wrong');
+    must((await banner.locator('[data-stop-sign]').innerText()).trim() === 'Stuck (sign 2)', name + ': the parked banner has the wrong sign');
+    must((await banner.locator('button[data-stop-act]').allInnerTexts()).join('|') === 'Change the plan (starts the planner)|Try again|Drop job', name + ': the parked banner actions are wrong');
     await snap('parked-banner');
 
     await page.evaluate(() => showView('jobs'));

@@ -1049,8 +1049,8 @@ pub fn record_plan_decision(
         }
         {
             let mut cmd = Command::new("python3");
+            human_yes_env(&mut cmd, HumanYes::ApprovePlan);
             cmd.arg(&lock_job)
-                .env("REINS_HANDS_ON", "1")
                 .env("REINS_MAIN", repo)
                 .args(["--job", id, "--repo"])
                 .arg(repo)
@@ -1465,21 +1465,46 @@ fn route_job_id(raw_id: &str) -> Result<String, (u16, String, String, Vec<u8>)> 
     Ok(id)
 }
 
+/// The only two things a human click in the app may do with the hands-on switch. Never sign 3, never a job that touches the safety files, never anything else.
+enum HumanYes {
+    ApprovePlan,
+    ResetSignOneOrTwo,
+}
+
+/// The single place the app hands REINS_HANDS_ON to a child. Neither child runs an AI.
+fn human_yes_env(cmd: &mut Command, _why: HumanYes) {
+    cmd.env("REINS_HANDS_ON", "1");
+}
+
+/// What the autopilot wrote when it stopped the job: (stop_kind, humans_only). Missing fields mean the job can't be retried from the app.
+fn stop_fields(repo: &Path, id: &str) -> Option<(i64, bool)> {
+    let text = fs::read_to_string(repo.join(".reins").join("state").join(format!("{id}.json"))).ok()?;
+    let v = json::parse(&text).ok()?;
+    let kind = v.get("stop_kind").and_then(|k| k.as_i64()).unwrap_or(0);
+    let only = v.get("humans_only").and_then(|k| k.as_bool()).unwrap_or(false);
+    Some((kind, only))
+}
+
 /// Try again: the job-state reset (fresh round caps), then the job goes back to ready. One board-lock section.
 fn handle_job_reset(repo: &Path, raw_id: &str) -> (u16, String, String, Vec<u8>) {
     let id = match route_job_id(raw_id) {
         Ok(id) => id,
         Err(reply) => return reply,
     };
+    if let Some((kind, humans_only)) = stop_fields(repo, &id) {
+        if kind == 3 || humans_only {
+            return json_error(409, "Conflict", "Only you can do this one. The app will not restart a job that needs your own yes or touches the safety scripts.");
+        }
+    }
     let reset_state = || -> Result<(), String> {
         if !repo.join(".reins").join("state").join(format!("{id}.json")).is_file() {
             return Ok(());
         }
         let job_state = crate::captain::trusted_script(&["gates", "job-state"])?;
         let mut cmd = Command::new("python3");
+        human_yes_env(&mut cmd, HumanYes::ResetSignOneOrTwo);
         cmd.arg(&job_state)
             .args(["reset", &id])
-            .env("REINS_HANDS_ON", "1")
             .env("REINS_MAIN", repo);
         match run_command_with_timeout(&mut cmd, 20) {
             Ok((0, _)) => Ok(()),

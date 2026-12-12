@@ -39,6 +39,9 @@ pid=$!
 for _ in $(seq 50); do [ -s "$tmp/port" ] && break; sleep 0.1; done
 [ -s "$tmp/port" ] || fail "reins-app didn't start: $(tail -n 1 "$tmp/err")"
 
+hands_on_uses=$(rg -c 'env\("REINS_HANDS_ON"' "$root/core/src/app_api.rs" || true)
+[ "$hands_on_uses" = "1" ] || fail "app_api.rs sets REINS_HANDS_ON in $hands_on_uses places; it must be one helper (approve and reset of sign 1/2 only)"
+rg -q 'fn human_yes_env\(.*HumanYes' "$root/core/src/app_api.rs" || fail "the one REINS_HANDS_ON helper (human_yes_env) is missing"
 python3 - "$(cat "$tmp/port")" "$repo" "$board" <<'PY' || exit 1
 import http.client, json, os, pathlib, subprocess, sys, threading
 
@@ -77,8 +80,8 @@ def board_job(job):
 def state_file(job):
     return repo / ".reins" / "state" / f"{job}.json"
 
-def make_job(job, status="verified", review="pass"):
-    file = f"{job}.txt"
+def make_job(job, status="verified", review="pass", file=None):
+    file = file or f"{job}.txt"
     plan = repo / "plans" / job
     plan.mkdir(parents=True, exist_ok=True)
     (plan / "plan.md").write_text(f"""# Plan: {job}
@@ -109,6 +112,7 @@ Low. Demo.
     git("commit", "-q", "-m", f"plan {job}")
     wt = repo / ".reins" / "jobs" / job
     git("worktree", "add", "-q", str(wt), "-b", f"job/{job}")
+    (wt / file).parent.mkdir(parents=True, exist_ok=True)
     (wt / file).write_text(f"{job} work\n")
     git("add", "-A", cwd=wt)
     git("commit", "-q", "-m", f"work {job}", cwd=wt)
@@ -122,8 +126,10 @@ Low. Demo.
     check(r.returncode == 0, f"board transition {job}: {r.stderr}")
     return sha
 
-def park_with_stop(job, sign="2"):
-    make_job(job, status="ready", review=None)
+def park_with_stop(job, sign="2", file=None, builder=None):
+    make_job(job, status="ready", review=None, file=file)
+    if builder:
+        (repo / "plans" / job / "ask.json").write_text(json.dumps({"text": "x", "options": {"builder": builder}}))
     env = {**os.environ, "REINS_MAIN": str(repo), "REINS_HANDS_ON": "1"}
     r = run(str(skills / "gates" / "job-state"), "init", job, env=env)
     check(r.returncode == 0, f"job-state init {job}: {r.stderr}")
@@ -185,6 +191,38 @@ for job, status in (("rv", "verified"), ("rq", "merge_queue")):
     check(st == 409 and board_job(job)["status"] == status, f"reset of a {status} job got {st} {res}")
 st, res = call("POST", "/api/jobs/stuck1/reset")
 check(st == 409, f"reset of a ready job got {st}")
+
+# Try again never resets a sign 3 job or a humans-only job. The autopilot writes stop_kind and humans_only; the app reads them.
+park_with_stop("sign3", sign="3", builder="antigravity")
+s3 = json.loads(state_file("sign3").read_text())
+check(s3.get("stop_kind") == 3 and s3.get("humans_only") is False, f"job-state stop wrote stop_kind/humans_only wrong: {s3}")
+park_with_stop("trip2", sign="2", file="tripwires/gate.py", builder="antigravity")
+t2 = json.loads(state_file("trip2").read_text())
+check(t2.get("stop_kind") == 2 and t2.get("humans_only") is True, f"a job that touches tripwires/ is not humans_only: {t2}")
+park_with_stop("calm2", sign="2", file="docs.txt")
+check(json.loads(state_file("calm2").read_text()).get("humans_only") is False, "a plain job is humans_only")
+park_with_stop("wordy", sign="2", file="note.txt")
+st_w = json.loads(state_file("wordy").read_text())
+st_w["reason"] = "mentions tripwires and settings.json in words only"
+state_file("wordy").write_text(json.dumps(st_w))
+st, res = call("GET", "/api/jobs")
+jobs_by = {j["id"]: j for j in res["jobs"]}
+check(jobs_by["wordy"]["stop"]["humans_only"] is False, "the app guessed humans_only from the reason words")
+check(jobs_by["sign3"]["stop"]["sign"] == "3" and jobs_by["sign3"]["stop"]["can_retry"] is False, f"sign 3 can be retried: {jobs_by['sign3']['stop']}")
+check(jobs_by["trip2"]["stop"]["humans_only"] is True and jobs_by["trip2"]["stop"]["can_retry"] is False, f"trip2 stop is {jobs_by['trip2']['stop']}")
+check(jobs_by["calm2"]["stop"]["can_retry"] is True, "a plain sign 2 cannot be retried")
+cmd = jobs_by["trip2"]["stop"]["command"]
+check(cmd.startswith("cd ") and str(repo) in cmd and cmd.endswith("REINS_HANDS_ON=1 agy"), f"the humans-only command is {cmd!r}")
+for job in ("sign3", "trip2"):
+    before = state_file(job).read_text()
+    st, res = call("POST", f"/api/jobs/{job}/reset")
+    check(st == 409, f"reset of {job} got {st} {res}")
+    check(state_file(job).read_text() == before and board_job(job)["status"] == "parked", f"reset of {job} changed something")
+st, res = call("POST", "/api/jobs/calm2/reset")
+check(st == 200, f"reset of a plain sign 2 got {st} {res}")
+park_with_stop("sign1", sign="1")
+st, res = call("POST", "/api/jobs/sign1/reset")
+check(st == 200, f"reset of sign 1 got {st} {res}")
 
 # Drop: only parked, paused, ready or inbox jobs. Never verified, queued or merged.
 park_with_stop("stuck2", sign="1")
