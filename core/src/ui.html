@@ -600,6 +600,8 @@ video{width:100%;border-radius:10px;background:var(--surface-2)}
           <label class="field">Job id<input id="jobId" required></label>
           <label class="field">Risk<select id="jobRisk"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
           <label class="field" style="flex:1;min-width:200px">Areas<input id="jobAreas" value="web/"></label>
+          <label class="field" style="flex:1;min-width:160px">Waits for<input id="jobDepends" placeholder="job ids, comma separated"></label>
+          <label class="field" style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" id="jobManual">A human must merge it</label>
           <button class="btn" type="submit">Add job</button>
           <span class="spacer"></span>
           <button id="promoteBtn" class="sec" type="button">Promote inbox</button>
@@ -1173,9 +1175,10 @@ document.addEventListener('click', e => {
 $('addJobForm').addEventListener('submit', async e => {
   e.preventDefault();
   const areas = $('jobAreas').value.split(',').map(s => s.trim()).filter(Boolean);
-  const res = await post('/api/jobs', { id: $('jobId').value, risk: $('jobRisk').value, areas });
+  const depends_on = $('jobDepends').value.split(',').map(s => s.trim()).filter(Boolean);
+  const res = await post('/api/jobs', { id: $('jobId').value, risk: $('jobRisk').value, areas, depends_on, manual: $('jobManual').checked });
   if (!res.ok) toast(res.error || 'Could not add the job');
-  $('jobId').value = ''; refreshAll();
+  $('jobId').value = ''; $('jobDepends').value = ''; $('jobManual').checked = false; refreshAll();
 });
 $('runChecksBtn').addEventListener('click', runChecksNow);
 $('promoteBtn').addEventListener('click', async () => { await post('/api/jobs/promote'); refreshAll(); });
@@ -1184,6 +1187,14 @@ $('repairBtn').addEventListener('click', async () => { await post('/api/health',
 $('jobsBody').addEventListener('click', async e => {
   const open = e.target.closest('button[data-job-id]');
   if (open) return openJob(open.dataset.jobId);
+  const park = e.target.closest('button[data-park-id]');
+  if (park) {
+    const reason = await askDialog(t('Park this job'), t('Say why it is set aside. The reason is kept on the job.'), '', t('Park'));
+    if (!reason) return;
+    const pr = await post('/api/jobs/' + encodeURIComponent(park.dataset.parkId) + '/transition', { status: 'parked', note: reason });
+    if (!pr.ok) toast(pr.error || 'Could not park the job');
+    return refreshAll();
+  }
   const btn = e.target.closest('button[data-ready-id]');
   if (!btn) return;
   const res = await post('/api/jobs/' + encodeURIComponent(btn.dataset.readyId) + '/transition', { status: 'ready' });
@@ -1763,7 +1774,7 @@ async function refreshAll(forceAll = true) {
       const jobs = jobsData.jobs || [];
       realJobs = jobs; projectJobCount = jobs.length;
       $('countJobs').textContent = project.demo ? '' : jobs.length || '';
-      $('jobsBody').innerHTML = jobs.map(j => `<tr><td><button class="linkbtn mono" data-job-id="${esc(j.id)}">${esc(j.id)}</button>${j.note ? `<div class="muted">${esc(j.note)}</div>` : ''}${(j.waiting || []).map(w => `<div class="muted" data-waiting>${esc(w)}</div>`).join('')}</td><td>${statusTag(j.status)}</td><td>${riskTag(j.shown_risk || j.risk)}</td><td class="mono">${esc((j.areas || []).join(', '))}</td><td>${esc(j.owner || '-')}</td><td class="num">${j.status === 'parked' ? `<button class="sec sm" data-job-id="${esc(j.id)}">${esc(t('Look'))}</button>` : (j.status === 'inbox' || j.status === 'paused') ? `<button class="sec sm" data-ready-id="${esc(j.id)}">${esc(t('Ready'))}</button>` : ''}</td></tr>`).join('') || emptyRow(6, 'No jobs yet. Describe a change on Home to start one.');
+      $('jobsBody').innerHTML = jobs.map(j => `<tr><td><button class="linkbtn mono" data-job-id="${esc(j.id)}">${esc(j.id)}</button>${j.note ? `<div class="muted">${esc(j.note)}</div>` : ''}${(j.waiting || []).map(w => `<div class="muted" data-waiting>${esc(w)}</div>`).join('')}</td><td>${statusTag(j.status)}</td><td>${riskTag(j.shown_risk || j.risk)}</td><td class="mono">${esc((j.areas || []).join(', '))}</td><td>${esc(j.owner || '-')}</td><td class="num">${j.status === 'parked' ? `<button class="sec sm" data-job-id="${esc(j.id)}">${esc(t('Look'))}</button>` : (j.status === 'inbox' || j.status === 'paused') ? `<button class="sec sm" data-ready-id="${esc(j.id)}">${esc(t('Ready'))}</button><button class="sec sm" data-park-id="${esc(j.id)}">${esc(t('Park'))}</button>` : j.status === 'ready' ? `<button class="sec sm" data-park-id="${esc(j.id)}">${esc(t('Park'))}</button>` : ''}</td></tr>`).join('') || emptyRow(6, 'No jobs yet. Describe a change on Home to start one.');
       renderSideJobs();
       renderMerging(jobs);
     }
