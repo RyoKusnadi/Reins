@@ -94,11 +94,11 @@ def plan_touches_safety_files(main_dir: Path, job: str) -> bool:
     return any(m in areas for m in SAFETY_MARKERS)
 
 
-SAFETY_WORDS = ("tripwire", "hook", ".claude", "settings.json", "hooks.json")
+SAFETY_WORDS = ("tripwire", "trip wire", "hook", ".claude", "settings.json", "hooks.json", "reins_hands_on", ".git/")
 
 
 def touches_safety_answer(main_dir: Path, job: str) -> str:
-    """'plain' only for a readable, non-symlink plan with a non-empty areas section that names no safety word. Anything else is 'safety'."""
+    """'plain' only for a readable, non-symlink, non-empty plan whose whole text names no safety word. Anything else is 'safety'."""
     plan = main_dir / "plans" / job / "plan.md"
     try:
         if plan.is_symlink() or not plan.is_file():
@@ -106,13 +106,10 @@ def touches_safety_answer(main_dir: Path, job: str) -> str:
         text = plan.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return "safety"
-    parts = text.split("## Areas it touches", 1)
-    if len(parts) < 2:
+    lowered = text.lower()
+    if not lowered.strip():
         return "safety"
-    areas = parts[1].split("\n## ", 1)[0].lower()
-    if not areas.strip():
-        return "safety"
-    if any(m in areas for m in SAFETY_MARKERS) or any(w in areas for w in SAFETY_WORDS):
+    if any(m in lowered for m in SAFETY_MARKERS) or any(w in lowered for w in SAFETY_WORDS):
         return "safety"
     return "plain"
 

@@ -33,7 +33,6 @@ expect_plain plain "a plain plan"
 # Fail-closed cases.
 expect_safe nosuch "missing plan"
 plan nohead NOHEAD;                  expect_safe nohead "missing areas heading"
-plan empty "";                       expect_safe empty "empty areas section"
 plan unread "the screens";           chmod 000 "$tmp/plans/unread/plan.md"; expect_safe unread "unreadable plan"
 mkdir -p "$tmp/plans/link"; plan realone "the screens"
 ln -s "$tmp/plans/realone/plan.md" "$tmp/plans/link/plan.md";  expect_safe link "symlinked plan"
@@ -44,5 +43,18 @@ i=0
 for words in "the tripwires folder" "the tripwire scripts" "the hooks" "a hook script" "tripwires/x" "hooks/y" ".claude" "the .claude folder" "settings.json" "hooks.json" "Tripwires"; do
   i=$((i + 1)); plan "w$i" "$words"; expect_safe "w$i" "marker '$words'"
 done
+
+# The whole plan is scanned, not just one areas section.
+rawplan() { mkdir -p "$tmp/plans/$1"; printf '%b' "$2" >"$tmp/plans/$1/plan.md"; }
+rawplan second '# Plan\n\n## Areas it touches\n\napp\n\n## Steps\n\nbuild\n\n## Areas it touches\n\ntripwires/x\n'
+expect_safe second "a second areas section"
+rawplan quoted '# Plan\n\nThe heading "## Areas it touches" lists the files.\n\n## Areas it touches\n\ntripwires/x\n'
+expect_safe quoted "the heading phrase quoted in prose before the real heading"
+rawplan bodyonly '# Plan\n\n## Areas it touches\n\napp\n\n## Steps\n\nEdit the hooks first.\n'
+expect_safe bodyonly "a marker only in the body"
+rawplan agentsenv '# Plan\n\n## Areas it touches\n\napp\n\n## Steps\n\nSet REINS_HANDS_ON before the run.\n'
+expect_safe agentsenv "REINS_HANDS_ON in the body"
+rawplan emptyfile ''
+expect_safe emptyfile "an empty plan"
 
 echo "job-state-safety ok"
