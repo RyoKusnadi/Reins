@@ -240,6 +240,39 @@ fn next_step(status: &str, has_plan: bool, decision: &str) -> Value {
     Value::Object(m)
 }
 
+/// Why a parked job stopped, read from the files the autopilot writes:
+/// `.reins/state/<job>.json` (status "stopped (sign N)" and a reason) and `plans/<job>/report.md`.
+/// Null for a job that is not parked. Asks that touch the tripwires are marked humans-only with the command a human runs; the app never runs it.
+pub fn stop_info(canon_repo: &Path, job: &Job) -> Value {
+    if job.status != "parked" {
+        return Value::Null;
+    }
+    let state = read_json(canon_repo, &Path::new(".reins").join("state").join(format!("{}.json", job.id)));
+    let status = state.as_ref().and_then(|s| s.get("status")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let reason = state.as_ref().and_then(|s| s.get("reason")).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let reason = if reason.is_empty() { job.note.clone() } else { reason };
+    let sign = status
+        .split("sign ")
+        .nth(1)
+        .and_then(|rest| rest.chars().next())
+        .filter(|c| matches!(c, '1' | '2' | '3'))
+        .map(|c| c.to_string())
+        .unwrap_or_default();
+    let report = read_inside(canon_repo, &Path::new("plans").join(&job.id).join("report.md")).map(|t| excerpt(&t)).unwrap_or_default();
+    let lower = reason.to_lowercase();
+    let humans_only = ["tripwire", "hooks.json", ".claude", "settings.json", "hands_on"].iter().any(|k| lower.contains(k));
+    let mut m = BTreeMap::new();
+    m.insert("sign".to_string(), Value::Str(sign));
+    m.insert("reason".to_string(), Value::Str(reason));
+    m.insert("report".to_string(), Value::Str(report));
+    m.insert("humans_only".to_string(), Value::Bool(humans_only));
+    m.insert(
+        "command".to_string(),
+        Value::Str(if humans_only { "REINS_HANDS_ON=1 claude".to_string() } else { String::new() }),
+    );
+    Value::Object(m)
+}
+
 pub fn job_page(repo: &Path, id: &str) -> Result<Value, (u16, String)> {
     validate_job_id(id).map_err(|e| (400, e))?;
     let canon_repo: PathBuf = fs::canonicalize(repo).map_err(|e| (500, format!("can't read the repo: {e}")))?;
@@ -334,6 +367,7 @@ pub fn job_page(repo: &Path, id: &str) -> Result<Value, (u16, String)> {
     root.insert("state".to_string(), state.unwrap_or(Value::Null));
     root.insert("legs".to_string(), Value::Array(leg_values));
     root.insert("next".to_string(), next_step(&job.status, plan_md.is_some(), &decision));
+    root.insert("stop".to_string(), stop_info(&canon_repo, job));
     let (ready, why) = match crate::merge_queue::merge_readiness(repo, id) {
         Ok(()) => (true, String::new()),
         Err(why) => (false, why),

@@ -196,6 +196,15 @@ td.empty{text-align:center}
 .need-act select{height:30px;border-radius:8px;border:1px solid var(--border-2);background:var(--surface-2);color:var(--text-2);font:13px var(--font);padding:0 6px}
 .need .row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .problem{color:var(--red);font-size:13px;line-height:1.45;overflow-wrap:anywhere}
+.stopbox{display:flex;flex-direction:column;gap:6px;margin-top:6px}
+.stopbox .why-stopped{font-size:13px;line-height:1.45;color:var(--text-2);overflow-wrap:anywhere}
+.stopbox pre{max-height:9rem;overflow:auto;margin:2px 0 0}
+.only-you{border:1px solid var(--amber);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:4px;font-size:13px}
+.only-you code{font:13px var(--mono);color:var(--text);overflow-wrap:anywhere}
+.stop-card{margin-bottom:16px;padding:18px 20px;border-color:var(--red)}
+.stop-card .need-act{margin-top:12px;flex-wrap:wrap}
+.lane-note{font-size:13px;color:var(--text-2);margin:2px 0 10px}
+.dropdone{opacity:.7}
 .plan-ask p{margin:4px 0}
 .empty-need{padding:22px 20px;color:var(--text-2)}
 @media (max-width:640px){.need{flex-wrap:wrap}.need-act{width:100%;justify-content:flex-end;padding-left:52px}}
@@ -569,6 +578,10 @@ video{width:100%;border-radius:10px;background:var(--surface-2)}
   <section id="tab-jobs" class="view">
     <div id="jobsDemo" class="card empty" hidden></div>
     <div id="jobsReal">
+      <div class="card flush" id="mergingLane" style="margin-bottom:14px">
+        <div class="card-head"><h3>Merging</h3></div>
+        <div id="mergingBody"></div>
+      </div>
       <div class="card flush">
         <div class="card-head"><h3>Board</h3><span class="spacer"></span><div id="speedsSummary" class="row"></div></div>
         <div class="tablewrap"><table><thead><tr><th>Job</th><th>Status</th><th>Risk</th><th>Areas</th><th>Owner</th><th></th></tr></thead><tbody id="jobsBody"></tbody></table></div>
@@ -769,7 +782,7 @@ document.addEventListener('keydown', e => {
 /* ---------- navigation ---------- */
 const WORKSHOP_TABS = ['howworks', 'lessons', 'checks', 'rules'];
 const VIEW_TITLE = { plans: 'Home', jobs: 'Jobs', job: 'Job', brief: 'Brief', recipes: 'Recipes', howworks: 'How Reins works', lessons: 'Lessons', checks: 'Checks', rules: 'Rules', health: 'Health', usage: 'Usage', projects: 'Projects', start: 'Getting started' };
-const STATUS_TONE = { ready: 'primary', claimed: 'info', building: 'info', checking: 'info', review: 'info', verified: 'success', merge_queue: 'success', done: 'success', paused: 'warning', parked: 'danger', stopped: 'danger' };
+const STATUS_TONE = { ready: 'primary', claimed: 'info', building: 'info', checking: 'info', review: 'info', verified: 'success', merge_queue: 'success', done: 'success', paused: 'warning', parked: 'danger', stopped: 'danger', dropped: '' };
 const statusTag = s => `<span class="tag ${STATUS_TONE[s] || ''}">${esc(t(label(s)))}</span>`;
 const riskLevel = s => ((String(s || '').match(/^\W*(low|medium|high)\b/i) || [])[1] || '').toLowerCase();
 const riskTag = s => { const lv = riskLevel(s); return `<span class="tag ${lv}">${esc(t('Risk'))} ${esc(lv ? titleCase(lv) : '?')}</span>`; };
@@ -813,6 +826,7 @@ const projMenu = $('projMenu');
 function projLabel() { return `${svg(project.demo ? 'play' : 'folder', 14)}<span class="nm">${esc(project.name)}</span>${project.demo ? '<span class="demo-tag">Demo</span>' : ''}${svg('down', 12, 2)}`; }
 function renderSwitcher() {
   if (lastHealth) renderHealth(lastHealth);
+  try { renderSideJobs(); } catch (e) { /* the lists are not set up yet at first paint */ }
   $('projBtn').innerHTML = projLabel();
   const real = (projectsData && projectsData.projects) || [];
   projMenu.innerHTML = `<h6>Projects</h6>${real.map(p => `<button role="menuitem" data-pick="${esc(p.name)}" aria-current="${!project.demo && project.name === p.name}">${svg('folder', 14)}<span class="nm">${esc(p.name)}</span></button>`).join('')}<h6>Try it</h6><button role="menuitem" data-pick="${DEMO_NAME}" data-demo="1" aria-current="${project.demo}">${svg('play', 14)}<span class="nm">${DEMO_NAME}</span><span class="demo-tag">Demo</span></button><h6></h6><button role="menuitem" data-tab="start" data-goto-add="1">${svg('plus', 14)}<span class="nm">Add project</span></button>`;
@@ -1261,7 +1275,8 @@ function renderJobPage(d) {
   const undo = mg.undo ? `<button class="sec" data-undo-job="${esc(j.id)}">${esc(t('Undo'))}</button><span class="muted">${esc(t('Added to your project. You can still take it back.'))}</span>` : '';
   const whyNot = next.action === 'merge' && !mg.ready && mg.why ? `<span class="why">${esc(mg.why)}</span>` : '';
   const where = `<div class="card where" id="jobNext"><span class="kicker">${esc(t('Where it is'))}</span><span class="at">${esc(t(here))}</span><div class="say">${quiet}${undo}${whyNot}</div></div>`;
-  body.innerHTML = strip + where + legs.map((l, i) => {
+  const stopCard = j.status === 'parked' ? `<div class="card stop-card" id="jobStop">${stopBlock(j.id, d.stop)}</div>` : '';
+  body.innerHTML = strip + stopCard + where + legs.map((l, i) => {
     const st = Object.hasOwn(LEG_WORD, l.state) ? l.state : '';
     return `<div class="leg ${st || 'wait'}"><div class="dotc"><b>${i + 1}</b><i></i></div><div class="card">
       <div class="card-head"><h3>${esc(l.name)}</h3><span class="who">${esc(l.who)}</span><span class="tag ${LEG_TONE[st]}">${esc(t(LEG_WORD[st]))}</span></div>
@@ -1290,17 +1305,22 @@ $('recipesBody').addEventListener('click', e => {
   $('askInput').focus();
 });
 renderRecipes();
+const DEMO_CHECKS = [
+  { name: 'cart-total', proves: 'The cart adds up prices and tax correctly.', result: 'pass', detail: 'ok' },
+  { name: 'checkout-page', proves: 'The checkout page opens and takes an order.', result: 'pass', detail: 'ok' },
+  { name: 'spelling', proves: 'No product name is misspelled.', result: 'pass', detail: 'ok' }
+];
 const RESULT_TONE = { pass: 'success', fail: 'danger' };
 const statTile = (l, v, tone) => `<div class="stat tone-${tone}"><span class="label">${esc(t(l))}</span><span class="value">${esc(v)}</span></div>`;
 function renderWorkshop(w) {
   if (!w || !w.ok) return;
   $('howworksBody').innerHTML = (w.playbook || []).map(s => `<div class="card recipe"><h3>${esc(label(String(s.name).replace(/-/g, ' ')))}</h3>${s.description ? `<p>${esc(s.description)}</p>` : ''}<span class="mono muted">${esc(s.folder)}</span></div>`).join('') || '<div class="card empty">This project has no skills yet.</div>';
   $('lessonsBody').innerHTML = (w.lessons || []).map(l => `<tr><td class="muted">${esc(l.date)}</td><td class="mono">${esc(l.job)}</td><td>${esc(l.text)}</td></tr>`).join('') || emptyRow(3, 'No lessons yet. They appear here after a job teaches Reins something.');
-  const checks = (w.checks || []).filter(c => c.proves);
+  const checks = project.demo ? DEMO_CHECKS : (w.checks || []);
   const failed = checks.filter(c => c.result === 'fail').length;
   const notRun = checks.filter(c => c.result === 'not run').length;
   $('checksSummary').innerHTML = statTile('Checks', checks.length, 'info') + statTile('Pass', checks.length - failed - notRun, 'success') + statTile('Fail', failed, failed ? 'danger' : 'muted') + statTile('Not run', notRun, notRun ? 'warning' : 'muted');
-  $('checksBody').innerHTML = checks.map(c => `<tr><td class="mono">${esc(c.name)}</td><td class="proves">${esc(c.proves)}</td><td><span class="tag ${RESULT_TONE[c.result] || ''}">${esc(t(label(c.result)))}</span></td><td class="muted">${esc(c.detail)}</td></tr>`).join('') || emptyRow(4, 'No checks yet. Add checks/name.sh. It exits 0 on pass.');
+  $('checksBody').innerHTML = checks.map(c => `<tr><td class="mono">${esc(c.name)}</td><td class="proves">${c.proves ? esc(c.proves) : `<span class="mono muted">checks/${esc(c.name)}.sh</span>`}</td><td><span class="tag ${RESULT_TONE[c.result] || ''}">${esc(t(label(c.result)))}</span></td><td class="muted">${esc(c.detail)}</td></tr>`).join('') || emptyRow(4, 'No checks yet. Add checks/name.sh. It exits 0 on pass.');
   const ruleCards = [];
   for (const g of w.rules || []) {
     let card = ruleCards.find(c => c.heading === g.heading);
@@ -1342,7 +1362,46 @@ function planRow(p, planBody) {
   const action = `<div class="need-act"><button class="btn sm" data-plan-id="${esc(p.id)}" data-plan-mode="approve" ${bad || writing ? 'disabled' : ''}>Approve</button><button class="sec sm" data-plan-id="${esc(p.id)}" data-plan-mode="request-change">Change</button></div>`;
   return needRow('list', body, action, p.id);
 }
+const SIGN_WORD = { '1': 'The plan changed after it was approved', '2': 'It got stuck', '3': 'It needs a yes that cannot be undone' };
+function stopBlock(id, s) {
+  const sign = s && s.sign ? s.sign : '';
+  const head = `<div class="row"><span class="tag danger" data-stop-sign="${esc(sign)}">${esc(t('Stop sign'))}${sign ? ' ' + esc(sign) : ''}</span><b>${esc(t(SIGN_WORD[sign] || 'Stopped'))}</b></div>`;
+  const why = s && s.reason ? `<div class="why-stopped">${esc(s.reason)}</div>` : '';
+  const rep = s && s.report ? `<pre class="stop-report">${esc(s.report)}</pre>` : '';
+  const only = s && s.humans_only ? `<div class="only-you"><b>${esc(t('Only you can do this'))}</b><span class="muted">${esc(t('This touches the safety scripts, so the app will not do it. Run this yourself:'))}</span><code>${esc(s.command || 'REINS_HANDS_ON=1 claude')}</code></div>` : '';
+  const acts = `<div class="need-act"><button class="sec sm" data-stop-act="change" data-stop-id="${esc(id)}">${esc(t('Change the plan'))}</button><button class="btn sm" data-stop-act="reset" data-stop-id="${esc(id)}">${esc(t('Try again'))}</button><button class="sec sm" data-stop-act="drop" data-stop-id="${esc(id)}">${esc(t('Drop job'))}</button></div>`;
+  return `<div class="stopbox">${head}${why}${rep}${only}${acts}</div>`;
+}
+async function stopAction(btn) {
+  const id = btn.dataset.stopId, what = btn.dataset.stopAct;
+  try {
+    let res;
+    if (what === 'change') {
+      const note = await askDialog('Change the plan', 'What should change?', '', 'Send'); if (!note) return;
+      btn.disabled = true;
+      res = await post('/api/plans/' + encodeURIComponent(id) + '/request-change', { note });
+      if (res && res.ok) {
+        const again = await post('/api/asks/' + encodeURIComponent(id) + '/plan', { note });
+        if (!again.ok && !/no ask called/.test(again.error || '')) toast(again.error || 'Could not start the plan');
+      }
+    } else if (what === 'drop') {
+      const yes = await askDialog('Drop ' + id + '?', 'It leaves the board and its work is not added to your project. Type the job name to confirm.', '', 'Drop job');
+      if (yes !== id) { if (yes) toast('The name did not match. Nothing was dropped.'); return; }
+      btn.disabled = true;
+      res = await post('/api/jobs/' + encodeURIComponent(id) + '/drop');
+    } else {
+      btn.disabled = true;
+      res = await post('/api/jobs/' + encodeURIComponent(id) + '/reset');
+    }
+    if (!res || !res.ok) toast((res && res.error) || 'That did not work');
+  } catch (err) { toast(err.message || 'That did not work'); }
+  lastPlansSig = ''; refreshAll();
+}
+document.addEventListener('click', e => { const b = e.target.closest('button[data-stop-act]'); if (b) stopAction(b); });
 function jobRow(j) {
+  if (j.status === 'parked') {
+    return needRow('list', `<b class="mono">${esc(j.id)}</b>${stopBlock(j.id, j.stop)}`, `<div class="need-act"><button class="sec sm" data-job-id="${esc(j.id)}">${esc(t('Look'))}</button></div>`, j.id);
+  }
   if (j.status === 'verified') {
     const ok = j.can_merge !== false;
     const say = ok ? 'Checked and ready to merge' : (j.merge_why || 'Not ready to merge yet');
@@ -1350,6 +1409,25 @@ function jobRow(j) {
   }
   return needRow('list', `<b class="mono">${esc(j.id)}</b><div class="row">${statusTag(j.status)}<span class="muted">${esc(j.note || (j.status === 'paused' ? 'Paused until its limit resets' : 'Set aside'))}</span></div>`, `<div class="need-act"><button class="sec sm" data-job-id="${esc(j.id)}">Look</button><button class="btn sm" data-ready-id="${esc(j.id)}">Resume</button></div>`);
 }
+function renderMerging(jobs) {
+  const queued = jobs.filter(j => j.status === 'merge_queue');
+  const verified = jobs.filter(j => j.status === 'verified');
+  const row = (j, held, action) => `<div class="need" data-merge-row="${esc(j.id)}"><div class="need-text"><b class="mono">${esc(j.id)}</b><div class="row">${statusTag(j.status)}${riskTag(j.risk)}<span class="muted">${esc(held)}</span></div></div>${action}</div>`;
+  const rows = [
+    ...queued.map((j, i) => row(j, i === 0 ? t('Next in line') : t('Waiting its turn') + ' (' + (i + 1) + ')', '')),
+    ...verified.map(j => { const ok = j.can_merge !== false; return row(j, ok ? t('Checked. Ready to join the line.') : (j.merge_why || t('Held')), `<div class="need-act"><button class="sec sm" data-enqueue-job="${esc(j.id)}"${ok ? '' : ` disabled title="${esc(j.merge_why || '')}"`}>${esc(t('Add to the line'))}</button></div>`); })
+  ];
+  $('mergingBody').innerHTML = rows.join('') || `<div class="empty-need">${esc(t('Nothing is waiting to merge.'))}</div>`;
+}
+document.addEventListener('click', async e => {
+  const b = e.target.closest('button[data-enqueue-job]'); if (!b) return;
+  b.disabled = true;
+  try {
+    const res = await post('/api/jobs/' + encodeURIComponent(b.dataset.enqueueJob) + '/enqueue');
+    if (!res || !res.ok) toast((res && res.error) || 'Could not add it to the line');
+  } catch (err) { toast(err.message); }
+  refreshAll();
+});
 function renderPlans(plansData) {
   const plans = plansData.plans || [];
   const asks = plansData.asks || [];
@@ -1372,10 +1450,10 @@ function renderHealth(h) {
   chip.hidden = project.demo || !project.launch;
   const idle = !workers.length && !stale.length;
   chip.className = 'tag ' + (idle ? '' : h.ok ? 'success' : 'danger');
-  chip.textContent = idle ? t('Nothing running yet') : h.ok ? t('All workers healthy') : `${stale.length} ${t(stale.length === 1 ? 'worker needs attention' : 'workers need attention')}`;
+  chip.textContent = idle ? t('Idle') : h.ok ? t('All workers healthy') : `${stale.length} ${t(stale.length === 1 ? 'worker needs attention' : 'workers need attention')}`;
   const sum = $('healthSummary');
   sum.className = chip.className;
-  sum.textContent = idle ? t('Nothing running yet') : h.ok ? t('All workers healthy') : t('Needs attention');
+  sum.textContent = idle ? t('Idle') : h.ok ? t('All workers healthy') : t('Needs attention');
   $('healthBody').innerHTML = workers.map(w => `<tr><td class="mono">${esc(w.id)}</td><td>${statusTag(w.status)}</td><td>${esc(t(label(w.stage)) || '-')}</td><td>${esc(w.owner || '-')}</td><td><span class="tag ${w.alive ? 'success' : 'danger'}">${esc(t(w.alive ? 'Running' : 'Gone'))}</span></td><td><span class="tag ${w.stale ? 'danger' : 'success'}">${esc(t(w.stale ? 'Stale' : 'Fresh'))}</span></td></tr>`).join('') || emptyRow(6, 'Nothing running yet');
 }
 const pct = v => (v === null || v === undefined || v === 'unknown' || Number.isNaN(Number(v))) ? '—' : `${Number(v)}%`;
@@ -1653,6 +1731,7 @@ async function refreshAll(forceAll = true) {
       $('countJobs').textContent = jobs.filter(j => j.status === 'parked' || j.status === 'paused').length || '';
       $('jobsBody').innerHTML = jobs.map(j => `<tr><td><button class="linkbtn mono" data-job-id="${esc(j.id)}">${esc(j.id)}</button>${j.note ? `<div class="muted">${esc(j.note)}</div>` : ''}</td><td>${statusTag(j.status)}</td><td>${riskTag(j.risk)}</td><td class="mono">${esc((j.areas || []).join(', '))}</td><td>${esc(j.owner || '-')}</td><td class="num">${(j.status === 'inbox' || j.status === 'parked' || j.status === 'paused') ? `<button class="sec sm" data-ready-id="${esc(j.id)}">${esc(t('Ready'))}</button>` : ''}</td></tr>`).join('') || emptyRow(6, 'No jobs yet. Describe a change on Home to start one.');
       renderSideJobs();
+      renderMerging(jobs);
     }
     if (healthData) renderHealth(healthData);
     if (plansData) {

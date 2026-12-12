@@ -263,7 +263,12 @@ const KINDS = ['Code change', 'Design', 'Writing', 'Research', 'Posting', 'Video
     must(h['x-reins-nonce'] === 'screensnonce' && h['origin'] === base, name + ': the Run checks POST lacks the nonce or Origin');
 
     await sweep('real');
-    must(/Nothing running yet/.test(await text('#healthChip')) && await page.locator('#healthChip').isVisible(), name + ': the chip is wrong for the real project');
+    must(/Idle/.test(await text('#healthChip')) && await page.locator('#healthChip').isVisible(), name + ': the chip is wrong for the real project');
+    for (const view of ['health', 'usage']) {
+      await go(view);
+      const said = ((await page.evaluate(() => document.body.innerText)).match(/Nothing running yet/g) || []).length;
+      must(said === 1, name + ': ' + view + ' says Nothing running yet ' + said + ' times, not once');
+    }
     await page.evaluate(id => openJob(id), 'fix-the-typo-in-the-brief');
     await page.waitForSelector('#jobSteps', { timeout: 10000 });
     await page.waitForTimeout(300);
@@ -281,6 +286,10 @@ const KINDS = ['Code change', 'Design', 'Writing', 'Research', 'Posting', 'Video
     must(await page.locator('#healthChip').isHidden(), name + ': the demo shows the Nothing running yet chip');
     await go('checks');
     must(await page.locator('#runChecksRow').isHidden(), name + ': the demo shows a Run button');
+    must(await page.locator('#checksBody tr').count() >= 3 && !/No checks yet/.test(await text('#tab-checks')), name + ': the demo Checks page has no demo checks');
+    must(await page.locator('#sideJobs [data-job-id]').count() === 0, name + ': the demo sidebar still lists real jobs');
+    await page.evaluate(() => { demoJobs.push({ id: 'demo-9', ask: 'Fix the cart total', i: 0, stage: 0, wait: 'approve', log: [], added: false, notes: [], recipe: [], asks: [] }); renderSideJobs(); });
+    must(/Fix the cart total/.test(await text('#sideJobs')), name + ': the demo sidebar does not list the demo jobs');
     const demoBefore = posts.length;
     await page.evaluate(() => runChecksNow());
     must(posts.length === demoBefore, name + ': the demo sent a POST for Run checks');

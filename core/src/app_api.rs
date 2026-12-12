@@ -622,11 +622,13 @@ fn read_state_files(repo: &Path) -> BTreeMap<String, Value> {
 }
 
 fn handle_get_jobs(repo: &Path) -> (u16, String, String, Vec<u8>) {
+    let canon_repo = fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
     let jobs = match load_board(repo) {
         Ok(b) => b
             .jobs
             .into_iter()
             .map(|j| {
+                let stop = crate::job_page::stop_info(&canon_repo, &j);
                 let readiness = if j.status == "verified" { Some(crate::merge_queue::merge_readiness(repo, &j.id)) } else { None };
                 let can_merge = matches!(readiness, Some(Ok(())));
                 let merge_why = match readiness {
@@ -637,6 +639,7 @@ fn handle_get_jobs(repo: &Path) -> (u16, String, String, Vec<u8>) {
                     Value::Object(mut m) => {
                         m.insert("can_merge".to_string(), Value::Bool(can_merge));
                         m.insert("merge_why".to_string(), Value::Str(merge_why));
+                        m.insert("stop".to_string(), stop);
                         Value::Object(m)
                     }
                     other => other,
