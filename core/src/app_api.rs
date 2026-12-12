@@ -1430,7 +1430,7 @@ fn handle_get_asks(repo: &Path) -> (u16, String, String, Vec<u8>) {
             };
             let mut m = BTreeMap::new();
             m.insert("id".to_string(), Value::Str(id.to_string()));
-            for key in ["text", "reading", "options", "asked_at"] {
+            for key in ["text", "reading", "options", "asked_at", "source"] {
                 m.insert(key.to_string(), val.get(key).cloned().unwrap_or(Value::Null));
             }
             m.insert("captain".to_string(), crate::captain::status(repo, id));
@@ -2673,6 +2673,22 @@ mod tests {
         std::os::unix::fs::symlink(&outside, repo.join("plans")).expect("symlink plans");
         assert!(claim_ask_dir(&repo, "fix the typo in a label").is_err());
         assert_eq!(fs::read_dir(&outside).expect("read outside").count(), 0);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_asks_list_shows_where_each_ask_came_from() {
+        let base = std::env::temp_dir().join(format!("reins_api_asks_source_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let repo = base.join("repo");
+        fs::create_dir_all(&repo).expect("mkdir repo");
+        let opts = Options::default();
+        let got = record_ask(&repo, "fix the typo in the footer", &opts, "phone").expect("phone ask");
+        let (_, _, _, body) = handle_get_asks(&repo);
+        let parsed = json::parse(&String::from_utf8_lossy(&body)).expect("json");
+        let asks = parsed.get("asks").and_then(|v| v.as_array()).expect("asks");
+        let mine = asks.iter().find(|a| a.get("id").and_then(|v| v.as_str()) == Some(got.id.as_str())).expect("ask listed");
+        assert_eq!(mine.get("source").and_then(|v| v.as_str()), Some("phone"));
         let _ = fs::remove_dir_all(&base);
     }
 

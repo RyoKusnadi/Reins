@@ -1395,11 +1395,12 @@ function captainNote(c) {
   return '';
 }
 const needRow = (icon, body, action, id) => `<div class="need" data-need="${esc(id || '')}"><span class="need-icon">${svg(icon, 16)}</span><div class="need-text">${body}</div>${action || ''}</div>`;
+const ASK_SOURCE_LABEL = { phone: 'From your phone', bug: 'From a bug report', upkeep: 'From upkeep' };
 function askRow(a) {
   const c = a.captain, writing = c && c.state === 'writing', used = c ? c.tries || 0 : 0;
   const tool = BUILDER_TOOL[a.options?.builder] || 'claude';
   const kind = KIND_LABEL[a.options?.kind] || '';
-  const body = `<b>${esc(a.text)}</b><div class="row">${a.reading?.risk ? riskTag(a.reading.risk) : ''}${kind ? `<span class="tag">${esc(kind)}</span>` : ''}${writing ? '' : '<span class="muted">Waiting for a plan</span>'}</div>${captainNote(c)}`;
+  const body = `<b>${esc(a.text)}</b><div class="row">${a.reading?.risk ? riskTag(a.reading.risk) : ''}${kind ? `<span class="tag">${esc(kind)}</span>` : ''}${ASK_SOURCE_LABEL[a.source] ? `<span class="tag" data-ask-source="${esc(a.source)}">${esc(t(ASK_SOURCE_LABEL[a.source]))}</span>` : ''}${writing ? '' : '<span class="muted">Waiting for a plan</span>'}</div>${captainNote(c)}`;
   const action = `<div class="need-act"><select data-captain-tool="${esc(a.id)}" aria-label="Who writes the plan"><option value="claude" ${tool === 'claude' ? 'selected' : ''}>Claude</option><option value="agy" ${tool === 'agy' ? 'selected' : ''}>Antigravity</option></select><button class="btn sm" data-write-plan="${esc(a.id)}" ${writing || used >= 3 ? 'disabled' : ''}>${writing ? 'Writing…' : c && c.state === 'failed' ? 'Try again' : 'Write the plan'}</button></div>`;
   return needRow('doc', body, action, a.id);
 }
