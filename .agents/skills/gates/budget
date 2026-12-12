@@ -16,14 +16,21 @@ EFFORT_MATRIX = {
 }
 
 
+MODELS = {
+    "claude": {"standard": "sonnet", "top": "opus"},
+    "agy": {"standard": "Gemini 4 Neon", "top": "Gemini 4 Hydrogen"},
+}
+
+
 def resolve_model(tool: str, tier: str) -> str | None:
-    if tool == "claude":
-        if tier == "top":
-            return os.environ.get("REINS_MODEL_TOP_CLAUDE", "opus")
-        return os.environ.get("REINS_MODEL_STANDARD_CLAUDE", "sonnet")
-    if tier == "top":
-        return os.environ.get("REINS_MODEL_TOP_AGY") or None
-    return os.environ.get("REINS_MODEL_STANDARD_AGY") or None
+    """The model name shown to people (the app reads this table too)."""
+    env_key = f"REINS_MODEL_{tier.upper()}_{tool.upper()}"
+    return os.environ.get(env_key) or MODELS[tool][tier]
+
+
+def model_flag(model: str | None) -> str | None:
+    """The same name as one command-line word."""
+    return model.lower().replace(" ", "-") if model else None
 
 
 def main():
@@ -57,12 +64,12 @@ def main():
     elif args.format == "flags":
         parts = ["--effort", effort]
         if model:
-            parts.extend(["--model", model])
+            parts.extend(["--model", model_flag(model)])
         print(" ".join(parts))
     else:
         print(f"REINS_EFFORT={effort}")
         print(f"REINS_TIER={tier}")
-        print(f"REINS_MODEL={model or ''}")
+        print(f"REINS_MODEL={model_flag(model) or ''}")
 
 
 if __name__ == "__main__":
