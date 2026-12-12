@@ -79,15 +79,37 @@ fn mask_userinfo(text: &str) -> String {
     out
 }
 
-const SECRET_WORDS: [&str; 7] = ["token", "secret", "password", "passwd", "key", "sig", "auth"];
+const SECRET_WORDS: [&str; 11] = ["token", "secret", "password", "passwd", "key", "sig", "auth", "passphrase", "pwd", "credential", "signature"];
 
 fn has_aws_key_id(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    bytes.windows(20).enumerate().any(|(i, w)| {
-        w.starts_with(b"AKIA")
-            && w[4..].iter().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-            && !(i > 0 && bytes[i - 1].is_ascii_alphanumeric())
+    text.as_bytes().windows(20).any(|w| {
+        (w.starts_with(b"AKIA") || w.starts_with(b"ASIA")) && w[4..].iter().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
     })
+}
+
+/// `password: x`, `--password x`, `pwd:x` and `Basic <base64>` inside loose text.
+fn has_secret_phrase(text: &str) -> bool {
+    let low = text.to_ascii_lowercase();
+    for word in ["password", "passwd", "passphrase", "pwd", "secret", "token"] {
+        let mut from = 0;
+        while let Some(i) = low[from..].find(word) {
+            let after = low[from + i + word.len()..].trim_start_matches([' ', '\t']);
+            let flag = low[..from + i].ends_with("--");
+            let sep = after.starts_with(':') || after.starts_with('=');
+            let given = if sep { after[1..].trim_start().chars().next().is_some() } else { flag && low[from + i + word.len()..].starts_with([' ', '\t']) && after.chars().next().is_some() };
+            if given {
+                return true;
+            }
+            from += i + word.len();
+        }
+    }
+    let mut parts = low.split_whitespace();
+    while let Some(p) = parts.next() {
+        if p == "basic" && parts.clone().next().is_some_and(|v| v.len() >= 8 && v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))) {
+            return true;
+        }
+    }
+    false
 }
 
 /// A `name=value` piece, in a URL query or loose text, whose name holds a secret word and whose value is not empty.
@@ -101,7 +123,7 @@ fn has_secret_assignment(text: &str) -> bool {
 }
 
 fn has_secret_inside(text: &str) -> bool {
-    if text.to_ascii_lowercase().contains("bearer ") || has_aws_key_id(text) || has_secret_assignment(text) {
+    if text.to_ascii_lowercase().contains("bearer ") || has_aws_key_id(text) || has_secret_assignment(text) || has_secret_phrase(text) {
         return true;
     }
     for marker in ["ghp_", "gho_", "ghs_", "github_pat_", "sk-", "xoxb-", "xoxp-", "xoxa-", "xoxs-", "xoxr-"] {
@@ -385,12 +407,12 @@ mod tests {
         let d = repo("short");
         fs::write(
             d.join(".reins/settings.json"),
-            r#"{"odd":{"a":"Authorization: Bearer abc123def","b":"bearer zz9","c":"id AKIAIOSFODNN7EXAMPLE end","d":"https://x.example/y?token=abc12345","e":"https://x.example/y?a=1&key=short9","f":"https://x.example/y?secret=s3cr3tval","g":"https://x.example/y?password=hunter2","h":"https://x.example/y?sig=sigval77","i":"https://x.example/y?auth=authval88","j":"run with password=hunter3 now","k":"https://u:pa/ss9word@host.example/x","m":"harmless","session_token":"tok11","client_secret":"sec22","db_password":"pw33","signing_key":"key44","auth_header":"auth55","apiKEY":"key66"}}"#,
+            r#"{"odd":{"a":"Authorization: Bearer abc123def","b":"bearer zz9","c":"id AKIAIOSFODNN7EXAMPLE end","d":"https://x.example/y?token=abc12345","e":"https://x.example/y?a=1&key=short9","f":"https://x.example/y?secret=s3cr3tval","g":"https://x.example/y?password=hunter2","h":"https://x.example/y?sig=sigval77","i":"https://x.example/y?auth=authval88","j":"run with password=hunter3 now","k":"https://u:pa/ss9word@host.example/x","m":"harmless","session_token":"tok11","client_secret":"sec22","db_password":"pw33","signing_key":"key44","auth_header":"auth55","apiKEY":"key66","n":"password: hunter4","o":"run --password hunter5 now","p":"Authorization: Basic dXNlcjpwYXNz","q":"id ASIAIOSFODNN7EXAMPLE end","passphrase":"pp77","my_pwd":"pw88","user_credential":"cr99","request_signature":"sg00","r":"login pwd:hunter6"}}"#,
         )
         .unwrap();
         let text = settings_view(&d, &d, (0, 0)).to_pretty_string();
         for secret in [
-            "abc123def", "zz9", "AKIAIOSFODNN7EXAMPLE", "abc12345", "short9", "s3cr3tval", "hunter2", "sigval77", "authval88", "hunter3", "ss9word", "pa/", "tok11", "sec22", "pw33", "key44", "auth55", "key66",
+            "abc123def", "zz9", "AKIAIOSFODNN7EXAMPLE", "abc12345", "short9", "s3cr3tval", "hunter2", "sigval77", "authval88", "hunter3", "ss9word", "pa/", "tok11", "sec22", "pw33", "key44", "auth55", "key66", "hunter4", "hunter5", "dXNlcjpwYXNz", "ASIAIOSFODNN7EXAMPLE", "pp77", "pw88", "cr99", "sg00", "hunter6",
         ] {
             assert!(!text.contains(secret), "{secret} leaked: {text}");
         }
