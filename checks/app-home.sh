@@ -181,7 +181,15 @@ async function e1Screens(browser, tmp, shots) {
     const lane = page.locator('#mergingLane');
     must(await lane.locator('[data-merge-row="in-line"]').innerText().then(t => t.includes('Next in line')), name + ': the Merging lane does not show the queued job');
     must(await lane.locator('[data-merge-row="held-one"] button[data-enqueue-job]').count() === 1, name + ': the Merging lane has no Add to the line button');
+    must((await lane.locator('[data-merge-row="held-one"] button[data-enqueue-job]').innerText()).trim() === 'Add to the merge queue', name + ': the Merging lane button is not plain');
+    must(!(await lane.innerText()).includes('join the line'), name + ': the Merging lane still says "join the line"');
     await snap('merging-lane');
+    const chip = (await page.locator('#healthChip').innerText()).trim();
+    must(!/Idle/.test(chip) && /need you/.test(chip), name + ': the header chip says "' + chip + '" while jobs are stopped');
+    const jobCards = await page.evaluate(() => document.querySelectorAll('#needsList .need').length);
+    must(Number((await page.locator('#countPlans').innerText()).trim()) === jobCards, name + ': the Home badge does not match the cards');
+    const listedJobs = await page.evaluate(() => document.querySelectorAll('#jobsBody tr:not(:has(.empty))').length);
+    must(Number((await page.locator('#countJobs').innerText()).trim()) === listedJobs, name + ': the Jobs badge does not match the jobs listed');
 
     await page.evaluate(() => { project = { demo: true, name: DEMO_NAME, launch: false }; renderSwitcher(); showView('jobs'); });
     await page.waitForTimeout(700);

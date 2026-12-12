@@ -624,10 +624,10 @@ fn read_state_files(repo: &Path) -> BTreeMap<String, Value> {
 fn handle_get_jobs(repo: &Path) -> (u16, String, String, Vec<u8>) {
     let canon_repo = fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
     let jobs = match load_board(repo) {
-        Ok(b) => b
-            .jobs
-            .into_iter()
-            .map(|j| {
+        Ok(b) => {
+            let waits: Vec<Vec<String>> = b.jobs.iter().map(|j| b.waiting_reasons(j)).collect();
+            b.jobs.into_iter().zip(waits)
+            .map(|(j, waiting)| {
                 let stop = crate::job_page::stop_info(&canon_repo, &j);
                 let readiness = if j.status == "verified" { Some(crate::merge_queue::merge_readiness(repo, &j.id)) } else { None };
                 let can_merge = matches!(readiness, Some(Ok(())));
@@ -640,12 +640,16 @@ fn handle_get_jobs(repo: &Path) -> (u16, String, String, Vec<u8>) {
                         m.insert("can_merge".to_string(), Value::Bool(can_merge));
                         m.insert("merge_why".to_string(), Value::Str(merge_why));
                         m.insert("stop".to_string(), stop);
+                        let shown = if j.areas.iter().any(|a| crate::merge_queue::is_safety_path(a)) { "high".to_string() } else { j.risk.clone() };
+                        m.insert("shown_risk".to_string(), Value::Str(shown));
+                        m.insert("waiting".to_string(), Value::Array(waiting.into_iter().map(Value::Str).collect()));
                         Value::Object(m)
                     }
                     other => other,
                 }
             })
-            .collect(),
+            .collect()
+        }
         Err(_) => Vec::new(),
     };
     let speeds = load_speeds(repo).unwrap_or_default().to_value();
@@ -1525,7 +1529,7 @@ fn handle_job_drop(repo: &Path, raw_id: &str) -> (u16, String, String, Vec<u8>) 
         repo,
         &id,
         &["parked", "paused", "ready", "inbox"],
-        "dropped",
+        crate::board::DROPPED,
         "Dropped by you",
         || Ok(()),
     ))

@@ -49,7 +49,7 @@ fn temp_dir(prefix: &str) -> Result<PathBuf, String> {
     Ok(p)
 }
 
-fn is_safety_path(path: &str) -> bool {
+pub(crate) fn is_safety_path(path: &str) -> bool {
     let p = path.trim();
     p.starts_with("checks/")
         || p.starts_with("tripwires/")

@@ -211,6 +211,8 @@ check(jobs_by["wordy"]["stop"]["humans_only"] is False, "the app guessed humans_
 check(jobs_by["sign3"]["stop"]["sign"] == "3" and jobs_by["sign3"]["stop"]["can_retry"] is False, f"sign 3 can be retried: {jobs_by['sign3']['stop']}")
 check(jobs_by["trip2"]["stop"]["humans_only"] is True and jobs_by["trip2"]["stop"]["can_retry"] is False, f"trip2 stop is {jobs_by['trip2']['stop']}")
 check(jobs_by["calm2"]["stop"]["can_retry"] is True, "a plain sign 2 cannot be retried")
+check(jobs_by["trip2"].get("shown_risk") == "high", f"a tripwire job shows risk {jobs_by['trip2'].get('shown_risk')}, not high")
+check(jobs_by["sign3"].get("shown_risk") == jobs_by["sign3"]["risk"], "a plain job must keep its own risk")
 cmd = jobs_by["trip2"]["stop"]["command"]
 check(cmd.startswith("cd ") and str(repo) in cmd and cmd.endswith("REINS_HANDS_ON=1 agy"), f"the humans-only command is {cmd!r}")
 for job in ("sign3", "trip2"):
@@ -230,6 +232,11 @@ st, res = call("POST", "/api/jobs/stuck2/drop")
 check(st == 200 and board_job("stuck2")["status"] == "dropped", f"drop of a parked job got {st} {res}")
 st, res = call("POST", "/api/jobs/stuck2/reset")
 check(st == 409 and board_job("stuck2")["status"] == "dropped", f"reset of a dropped job got {st}")
+r = run(board, "--repo", str(repo), "add", "after-dropped", "--risk", "low", "--areas", "zzz.txt", "--depends-on", "stuck2")
+check(r.returncode == 0, f"board add after-dropped: {r.stderr}")
+st, res = call("GET", "/api/jobs")
+child = {j["id"]: j for j in res["jobs"]}["after-dropped"]
+check(child.get("waiting") == ["Waiting for stuck2, which was dropped"], f"a job after a dropped job says {child.get('waiting')}")
 for job in ("rv", "rq"):
     before = board_job(job)["status"]
     st, res = call("POST", f"/api/jobs/{job}/drop")

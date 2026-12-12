@@ -337,7 +337,31 @@ pub struct Board {
     pub jobs: Vec<Job>,
 }
 
+/// A job the human set aside for good. The branch and the job copy stay on disk; the board no longer waits on it.
+pub const DROPPED: &str = "dropped";
+
 impl Board {
+    /// Why a job that is not running yet is waiting, in plain words. Empty when nothing holds it.
+    pub fn waiting_reasons(&self, job: &Job) -> Vec<String> {
+        if !matches!(job.status.as_str(), "inbox" | "ready") {
+            return Vec::new();
+        }
+        let mut why = Vec::new();
+        for dep in &job.depends_on {
+            match self.find(dep) {
+                Some(d) if d.status == "done" => {}
+                Some(d) if d.status == DROPPED => why.push(format!("Waiting for {dep}, which was dropped")),
+                _ => why.push(format!("Waiting for {dep}")),
+            }
+        }
+        for other in &self.jobs {
+            if other.id != job.id && other.is_active() && job_areas_overlap(&job.areas, &other.areas) {
+                why.push(format!("Shares files with {}", other.id));
+            }
+        }
+        why
+    }
+
     pub fn to_value(&self) -> Value {
         let mut root = BTreeMap::new();
         root.insert("version".to_string(), Value::Int(1));
@@ -991,6 +1015,28 @@ mod tests {
         fs::write(repo.join("plans/ask-one/plan.md"), "# Plan\n").unwrap();
         let job = transition_job(&repo, "ask-one", "ready", None, Some("plan approved")).unwrap();
         assert_eq!(job.status, "ready");
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn dropped_is_a_retired_status_and_dependants_say_so() {
+        let repo = std::env::temp_dir().join(format!("reins-board-dropped-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&repo);
+        fs::create_dir_all(&repo).unwrap();
+        init_board(&repo).unwrap();
+        add_job(&repo, "base", Some("low"), vec!["a.txt".into()], vec![], false, false).unwrap();
+        add_job(&repo, "child", Some("low"), vec!["b.txt".into()], vec!["base".into()], false, false).unwrap();
+        add_job(&repo, "rival", Some("low"), vec!["a.txt".into()], vec![], false, false).unwrap();
+        let board = load_board(&repo).unwrap();
+        assert_eq!(board.waiting_reasons(board.find("child").unwrap()), vec!["Waiting for base".to_string()]);
+        transition_job(&repo, "base", "claimed", None, None).unwrap();
+        let board = load_board(&repo).unwrap();
+        assert_eq!(board.waiting_reasons(board.find("rival").unwrap()), vec!["Shares files with base".to_string()]);
+        transition_job(&repo, "base", DROPPED, None, Some("Dropped by you")).unwrap();
+        let board = load_board(&repo).unwrap();
+        assert!(!board.find("base").unwrap().is_active());
+        assert_eq!(board.waiting_reasons(board.find("child").unwrap()), vec!["Waiting for base, which was dropped".to_string()]);
+        assert!(board.waiting_reasons(board.find("rival").unwrap()).is_empty());
         let _ = fs::remove_dir_all(&repo);
     }
 

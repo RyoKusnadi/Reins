@@ -782,7 +782,7 @@ document.addEventListener('keydown', e => {
 /* ---------- navigation ---------- */
 const WORKSHOP_TABS = ['howworks', 'lessons', 'checks', 'rules'];
 const VIEW_TITLE = { plans: 'Home', jobs: 'Jobs', job: 'Job', brief: 'Brief', recipes: 'Recipes', howworks: 'How Reins works', lessons: 'Lessons', checks: 'Checks', rules: 'Rules', health: 'Health', usage: 'Usage', projects: 'Projects', start: 'Getting started' };
-const STATUS_TONE = { ready: 'primary', claimed: 'info', building: 'info', checking: 'info', review: 'info', verified: 'success', merge_queue: 'success', done: 'success', paused: 'warning', parked: 'danger', stopped: 'danger', dropped: '' };
+const STATUS_TONE = { ready: 'primary', claimed: 'info', building: 'info', checking: 'info', review: 'info', verified: 'success', merge_queue: 'success', done: 'success', paused: 'warning', parked: 'danger', stopped: 'danger', dropped: 'muted' };
 const statusTag = s => `<span class="tag ${STATUS_TONE[s] || ''}">${esc(t(label(s)))}</span>`;
 const riskLevel = s => ((String(s || '').match(/^\W*(low|medium|high)\b/i) || [])[1] || '').toLowerCase();
 const riskTag = s => { const lv = riskLevel(s); return `<span class="tag ${lv}">${esc(t('Risk'))} ${esc(lv ? titleCase(lv) : '?')}</span>`; };
@@ -1386,7 +1386,7 @@ async function stopAction(btn) {
         if (!again.ok && !/no ask called/.test(again.error || '')) toast(again.error || 'Could not start the plan');
       }
     } else if (what === 'drop') {
-      const yes = await askDialog('Drop ' + id + '?', 'It leaves the board and its work is not added to your project. Type the job name to confirm.', '', 'Drop job');
+      const yes = await askDialog('Drop ' + id + '?', 'The job is set aside and nothing is added to your project. Its branch and its folder stay on disk, and nothing is deleted. Type the job name to confirm.', '', 'Drop job');
       if (yes !== id) { if (yes) toast('The name did not match. Nothing was dropped.'); return; }
       btn.disabled = true;
       res = await post('/api/jobs/' + encodeURIComponent(id) + '/drop');
@@ -1413,10 +1413,10 @@ function jobRow(j) {
 function renderMerging(jobs) {
   const queued = jobs.filter(j => j.status === 'merge_queue');
   const verified = jobs.filter(j => j.status === 'verified');
-  const row = (j, held, action) => `<div class="need" data-merge-row="${esc(j.id)}"><div class="need-text"><b class="mono">${esc(j.id)}</b><div class="row">${statusTag(j.status)}${riskTag(j.risk)}<span class="muted">${esc(held)}</span></div></div>${action}</div>`;
+  const row = (j, held, action) => `<div class="need" data-merge-row="${esc(j.id)}"><div class="need-text"><b class="mono">${esc(j.id)}</b><div class="row">${statusTag(j.status)}${riskTag(j.shown_risk || j.risk)}<span class="muted">${esc(held)}</span></div></div>${action}</div>`;
   const rows = [
     ...queued.map((j, i) => row(j, i === 0 ? t('Next in line') : t('Waiting its turn') + ' (' + (i + 1) + ')', '')),
-    ...verified.map(j => { const ok = j.can_merge !== false; return row(j, ok ? t('Checked. Ready to join the line.') : (j.merge_why || t('Held')), `<div class="need-act"><button class="sec sm" data-enqueue-job="${esc(j.id)}"${ok ? '' : ` disabled title="${esc(j.merge_why || '')}"`}>${esc(t('Add to the line'))}</button></div>`); })
+    ...verified.map(j => { const ok = j.can_merge !== false; return row(j, ok ? '' : (j.merge_why || t('Held')), `<div class="need-act"><button class="sec sm" data-enqueue-job="${esc(j.id)}"${ok ? '' : ` disabled title="${esc(j.merge_why || '')}"`}>${esc(t('Add to the merge queue'))}</button></div>`); })
   ];
   $('mergingBody').innerHTML = rows.join('') || `<div class="empty-need">${esc(t('Nothing is waiting to merge.'))}</div>`;
 }
@@ -1425,7 +1425,7 @@ document.addEventListener('click', async e => {
   b.disabled = true;
   try {
     const res = await post('/api/jobs/' + encodeURIComponent(b.dataset.enqueueJob) + '/enqueue');
-    if (!res || !res.ok) toast((res && res.error) || 'Could not add it to the line');
+    if (!res || !res.ok) toast((res && res.error) || 'Could not add it to the merge queue');
   } catch (err) { toast(err.message); }
   refreshAll();
 });
@@ -1451,11 +1451,13 @@ function renderHealth(h) {
   const chip = $('healthChip');
   chip.hidden = project.demo || !project.launch;
   const idle = !workers.length && !stale.length;
-  chip.className = 'tag ' + (idle ? '' : h.ok ? 'success' : 'danger');
-  chip.textContent = idle ? t('Idle') : h.ok ? t('All workers healthy') : `${stale.length} ${t(stale.length === 1 ? 'worker needs attention' : 'workers need attention')}`;
+  const needYou = (realJobs || []).filter(j => j.status === 'parked').length;
+  const needText = `${needYou} ${t('need you')}`;
+  chip.className = 'tag ' + (needYou && idle ? 'warning' : idle ? '' : h.ok ? 'success' : 'danger');
+  chip.textContent = needYou && idle ? needText : idle ? t('Idle') : h.ok ? t('All workers healthy') : `${stale.length} ${t(stale.length === 1 ? 'worker needs attention' : 'workers need attention')}`;
   const sum = $('healthSummary');
   sum.className = chip.className;
-  sum.textContent = idle ? t('Idle') : h.ok ? t('All workers healthy') : t('Needs attention');
+  sum.textContent = needYou && idle ? needText : idle ? t('Idle') : h.ok ? t('All workers healthy') : t('Needs attention');
   $('healthBody').innerHTML = workers.map(w => `<tr><td class="mono">${esc(w.id)}</td><td>${statusTag(w.status)}</td><td>${esc(t(label(w.stage)) || '-')}</td><td>${esc(w.owner || '-')}</td><td><span class="tag ${w.alive ? 'success' : 'danger'}">${esc(t(w.alive ? 'Running' : 'Gone'))}</span></td><td><span class="tag ${w.stale ? 'danger' : 'success'}">${esc(t(w.stale ? 'Stale' : 'Fresh'))}</span></td></tr>`).join('') || emptyRow(6, 'Nothing running yet');
 }
 const pct = v => (v === null || v === undefined || v === 'unknown' || Number.isNaN(Number(v))) ? '—' : `${Number(v)}%`;
@@ -1730,8 +1732,8 @@ async function refreshAll(forceAll = true) {
       $('speedsSummary').innerHTML = ['low', 'medium', 'high'].map(r => `<span class="tag ${r}" title="${esc(t('Streak'))} ${esc(sp[r]?.streak ?? 0)}">${esc(t(titleCase(r)))} · ${esc(t('Speed'))} ${esc(sp[r]?.speed ?? 1)}</span>`).join('');
       const jobs = jobsData.jobs || [];
       realJobs = jobs; projectJobCount = jobs.length;
-      $('countJobs').textContent = project.demo ? '' : jobs.filter(j => j.status === 'parked' || j.status === 'paused').length || '';
-      $('jobsBody').innerHTML = jobs.map(j => `<tr><td><button class="linkbtn mono" data-job-id="${esc(j.id)}">${esc(j.id)}</button>${j.note ? `<div class="muted">${esc(j.note)}</div>` : ''}</td><td>${statusTag(j.status)}</td><td>${riskTag(j.risk)}</td><td class="mono">${esc((j.areas || []).join(', '))}</td><td>${esc(j.owner || '-')}</td><td class="num">${j.status === 'parked' ? `<button class="sec sm" data-job-id="${esc(j.id)}">${esc(t('Look'))}</button>` : (j.status === 'inbox' || j.status === 'paused') ? `<button class="sec sm" data-ready-id="${esc(j.id)}">${esc(t('Ready'))}</button>` : ''}</td></tr>`).join('') || emptyRow(6, 'No jobs yet. Describe a change on Home to start one.');
+      $('countJobs').textContent = project.demo ? '' : jobs.length || '';
+      $('jobsBody').innerHTML = jobs.map(j => `<tr><td><button class="linkbtn mono" data-job-id="${esc(j.id)}">${esc(j.id)}</button>${j.note ? `<div class="muted">${esc(j.note)}</div>` : ''}${(j.waiting || []).map(w => `<div class="muted" data-waiting>${esc(w)}</div>`).join('')}</td><td>${statusTag(j.status)}</td><td>${riskTag(j.shown_risk || j.risk)}</td><td class="mono">${esc((j.areas || []).join(', '))}</td><td>${esc(j.owner || '-')}</td><td class="num">${j.status === 'parked' ? `<button class="sec sm" data-job-id="${esc(j.id)}">${esc(t('Look'))}</button>` : (j.status === 'inbox' || j.status === 'paused') ? `<button class="sec sm" data-ready-id="${esc(j.id)}">${esc(t('Ready'))}</button>` : ''}</td></tr>`).join('') || emptyRow(6, 'No jobs yet. Describe a change on Home to start one.');
       renderSideJobs();
       renderMerging(jobs);
     }
