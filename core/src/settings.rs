@@ -84,28 +84,42 @@ const SECRET_WORDS: [&str; 11] = ["token", "secret", "password", "passwd", "key"
 fn has_aws_key_id(text: &str) -> bool {
     text.as_bytes().windows(20).any(|w| {
         (w.starts_with(b"AKIA") || w.starts_with(b"ASIA")) && w[4..].iter().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+    }) || ["AKIA", "ASIA"].iter().any(|p| {
+        text.match_indices(p).any(|(at, _)| {
+            let before_ok = !text[..at].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric());
+            before_ok && text[at + 4..].chars().take_while(|c| c.is_ascii_alphanumeric()).count() >= 4
+        })
     })
 }
 
 /// `password: x`, `--password x`, `pwd:x` and `Basic <base64>` inside loose text.
 fn has_secret_phrase(text: &str) -> bool {
     let low = text.to_ascii_lowercase();
-    for word in ["password", "passwd", "passphrase", "pwd", "secret", "token"] {
+    for word in SECRET_WORDS.iter().copied().chain(["authorization"]) {
         let mut from = 0;
         while let Some(i) = low[from..].find(word) {
-            let after = low[from + i + word.len()..].trim_start_matches([' ', '\t']);
-            let flag = low[..from + i].ends_with("--");
-            let sep = after.starts_with(':') || after.starts_with('=');
-            let given = if sep { after[1..].trim_start().chars().next().is_some() } else { flag && low[from + i + word.len()..].starts_with([' ', '\t']) && after.chars().next().is_some() };
-            if given {
+            let after = low[from + i + word.len()..].trim_start_matches(['"', '\'']).trim_start_matches([' ', '\t']);
+            if (after.starts_with(':') || after.starts_with('=')) && after[1..].trim_start().chars().next().is_some() {
                 return true;
             }
             from += i + word.len();
         }
     }
-    let mut parts = low.split_whitespace();
+    let mut parts = low.split_whitespace().peekable();
+    let mut previous = "";
     while let Some(p) = parts.next() {
-        if p == "basic" && parts.clone().next().is_some_and(|v| v.len() >= 8 && v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))) {
+        let next = parts.peek().copied();
+        if p.starts_with("--") && next.is_some() && SECRET_WORDS.iter().any(|w| p.contains(w)) && !p.contains('=') {
+            return true;
+        }
+        if next.is_some() && p == "-p" {
+            return true;
+        }
+        if previous.contains("mysql") && p.len() > 2 && p.starts_with("-p") {
+            return true;
+        }
+        previous = p;
+        if p == "basic" &&parts.clone().next().is_some_and(|v| v.len() >= 8 && v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))) {
             return true;
         }
     }
@@ -126,7 +140,7 @@ fn has_secret_inside(text: &str) -> bool {
     if text.to_ascii_lowercase().contains("bearer ") || has_aws_key_id(text) || has_secret_assignment(text) || has_secret_phrase(text) {
         return true;
     }
-    for marker in ["ghp_", "gho_", "ghs_", "github_pat_", "sk-", "xoxb-", "xoxp-", "xoxa-", "xoxs-", "xoxr-"] {
+    for marker in ["ghp_", "gho_", "ghs_", "github_pat_", "sk-", "glpat-", "xoxb-", "xoxp-", "xoxa-", "xoxs-", "xoxr-"] {
         let mut from = 0;
         while let Some(i) = text[from..].find(marker) {
             let at = from + i;
@@ -407,12 +421,12 @@ mod tests {
         let d = repo("short");
         fs::write(
             d.join(".reins/settings.json"),
-            r#"{"odd":{"a":"Authorization: Bearer abc123def","b":"bearer zz9","c":"id AKIAIOSFODNN7EXAMPLE end","d":"https://x.example/y?token=abc12345","e":"https://x.example/y?a=1&key=short9","f":"https://x.example/y?secret=s3cr3tval","g":"https://x.example/y?password=hunter2","h":"https://x.example/y?sig=sigval77","i":"https://x.example/y?auth=authval88","j":"run with password=hunter3 now","k":"https://u:pa/ss9word@host.example/x","m":"harmless","session_token":"tok11","client_secret":"sec22","db_password":"pw33","signing_key":"key44","auth_header":"auth55","apiKEY":"key66","n":"password: hunter4","o":"run --password hunter5 now","p":"Authorization: Basic dXNlcjpwYXNz","q":"id ASIAIOSFODNN7EXAMPLE end","passphrase":"pp77","my_pwd":"pw88","user_credential":"cr99","request_signature":"sg00","r":"login pwd:hunter6"}}"#,
+            r#"{"odd":{"a":"Authorization: Bearer abc123def","b":"bearer zz9","c":"id AKIAIOSFODNN7EXAMPLE end","d":"https://x.example/y?token=abc12345","e":"https://x.example/y?a=1&key=short9","f":"https://x.example/y?secret=s3cr3tval","g":"https://x.example/y?password=hunter2","h":"https://x.example/y?sig=sigval77","i":"https://x.example/y?auth=authval88","j":"run with password=hunter3 now","k":"https://u:pa/ss9word@host.example/x","m":"harmless","session_token":"tok11","client_secret":"sec22","db_password":"pw33","signing_key":"key44","auth_header":"auth55","apiKEY":"key66","n":"password: hunter4","o":"run --password hunter5 now","p":"Authorization: Basic dXNlcjpwYXNz","q":"id ASIAIOSFODNN7EXAMPLE end","passphrase":"pp77","my_pwd":"pw88","user_credential":"cr99","request_signature":"sg00","r":"login pwd:hunter6","s1":"curl x-api-key: kv11 now","s2":"apikey: kv12 end","s3":"auth: kv13 end","s4":"credential: kv14 end","s5":"{\"password\":\"kv15\"}","s6":"Authorization: Token kv16","s7":"run --api-key kv17 now","s8":"mysql -p kv18","s9":"id glpat-kv19 end","s10":"id ghp_kv20 end","s11":"id github_pat_kv21 end","s12":"id sk-kv22 end","s13":"id xoxb-kv23 end","s14":"id AKIAZ9kv24 end","s15":"id ASIAQ7kv25 end","s16":"signature: kv26 end"}}"#,
         )
         .unwrap();
         let text = settings_view(&d, &d, (0, 0)).to_pretty_string();
         for secret in [
-            "abc123def", "zz9", "AKIAIOSFODNN7EXAMPLE", "abc12345", "short9", "s3cr3tval", "hunter2", "sigval77", "authval88", "hunter3", "ss9word", "pa/", "tok11", "sec22", "pw33", "key44", "auth55", "key66", "hunter4", "hunter5", "dXNlcjpwYXNz", "ASIAIOSFODNN7EXAMPLE", "pp77", "pw88", "cr99", "sg00", "hunter6",
+            "abc123def", "zz9", "AKIAIOSFODNN7EXAMPLE", "abc12345", "short9", "s3cr3tval", "hunter2", "sigval77", "authval88", "hunter3", "ss9word", "pa/", "tok11", "sec22", "pw33", "key44", "auth55", "key66", "hunter4", "hunter5", "dXNlcjpwYXNz", "ASIAIOSFODNN7EXAMPLE", "pp77", "pw88", "cr99", "sg00", "hunter6", "kv11", "kv12", "kv13", "kv14", "kv15", "kv16", "kv17", "kv18", "kv19", "kv20", "kv21", "kv22", "kv23", "kv24", "kv25", "kv26",
         ] {
             assert!(!text.contains(secret), "{secret} leaked: {text}");
         }
