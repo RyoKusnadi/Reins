@@ -157,16 +157,40 @@ async function e1Screens(browser, tmp, shots) {
     await page.goto(base);
     await page.waitForSelector('#needsList .stopbox', { timeout: 20000 });
     await page.waitForTimeout(500);
-    const snap = async n => { if (shots) await page.screenshot({ path: `${shots}/${n}-${name}.png`, fullPage: true }); };
+    const snap = async n => {
+      if (!shots) return;
+      await page.waitForFunction(() => !document.getElementById('toast').textContent && document.querySelectorAll('.scrim').length === 0, null, { timeout: 8000 }).catch(() => { throw new Error(`${name}: a toast or a dim overlay is still on screen for ${n}`); });
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: `${shots}/${n}-${name}.png`, fullPage: true });
+    };
+    const fitCheck = async (where, scope) => {
+      const bad = await page.evaluate(sc => {
+        const out = [], w = window.innerWidth;
+        if (document.documentElement.scrollWidth > w) out.push(`page is ${document.documentElement.scrollWidth - w}px wider than the screen`);
+        for (const el of document.querySelectorAll(`${sc} button, ${sc} .tag, ${sc} .linkbtn`)) {
+          if (!el.getClientRects().length) continue;
+          const r = el.getBoundingClientRect();
+          if (r.left < -0.5 || r.right > w + 0.5) out.push(`"${el.innerText.trim().slice(0, 30)}" leaves the screen (${Math.round(r.left)}..${Math.round(r.right)})`);
+          if (el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflow !== 'visible') out.push(`"${el.innerText.trim().slice(0, 30)}" is clipped`);
+        }
+        for (const el of document.querySelectorAll(`${sc} td, ${sc} .need-text, ${sc} .stopbox`)) {
+          if (!el.getClientRects().length) continue;
+          const r = el.getBoundingClientRect();
+          if (r.right > w + 0.5) out.push(`a cell leaves the screen (${Math.round(r.right)})`);
+        }
+        return out;
+      }, scope);
+      must(bad.length === 0, `${name} ${where}: ${bad.slice(0, 3).join('; ')}`);
+    };
     const card = id => page.locator(`#needsList .need[data-need="${id}"]`);
     for (const [id, sign] of [['stuck-two', '2'], ['plan-broke', '1'], ['wants-hooks', '3']]) {
       const c = card(id);
       must(await c.count() === 1, `${name}: Home has no stop card for ${id}`);
       must(await c.locator(`[data-stop-sign="${sign}"]`).innerText().then(t => t.trim() === { '1': 'Plan changed (sign 1)', '2': 'Stuck (sign 2)', '3': 'Needs you (sign 3)' }[sign]), `${name}: ${id} shows the wrong stop sign number`);
       const acts = (await c.locator('button[data-stop-act]').allInnerTexts()).join('|');
-      const want = sign === '3' ? 'Change the plan (starts the planner)|Drop job' : 'Change the plan (starts the planner)|Try again|Drop job';
+      const want = sign === '3' ? 'Change the plan|Drop job' : 'Change the plan|Try again|Drop job';
       must(acts === want, `${name}: ${id} stop actions are "${acts}"`);
-      must((await c.locator('button.btn[data-stop-act]').allInnerTexts()).join() === 'Change the plan (starts the planner)', `${name}: the primary button on ${id} is not the safe one`);
+      must((await c.locator('button.btn[data-stop-act]').allInnerTexts()).join() === 'Change the plan', `${name}: the primary button on ${id} is not the safe one`);
       must(await c.locator('.need-act button', { hasText: 'Look' }).count() === 0, `${name}: ${id} still has a Look button that wraps`);
       const tops = await c.locator('button[data-stop-act]').evaluateAll(els => els.map(e => Math.round(e.getBoundingClientRect().top)));
       must(name === '390' || new Set(tops).size === 1, `${name}: the stop actions of ${id} are not in one row`);
@@ -176,13 +200,16 @@ async function e1Screens(browser, tmp, shots) {
     must(await card('stuck-two').locator('.only-you').count() === 0, name + ': sign 2 shows "Only you can do this"');
     const only = card('wants-hooks').locator('.only-you');
     must(await only.count() === 1 && (await only.innerText()).includes('Only you can do this') && (await only.innerText()).includes('This changes the safety scripts. Only you can approve it.') && (await only.innerText()).includes('cd ') && (await only.innerText()).includes('REINS_HANDS_ON=1 claude'), name + ': sign 3 lacks the "Only you can do this" card');
+    await fitCheck('Home stop cards', '#needsList');
+    must(await page.locator('#needsList .stopbox button[data-stop-act="change"]').first().innerText().then(t => t.trim() === 'Change the plan'), name + ': the change button is not plain');
+    must((await card('stuck-two').locator('.stop-note').innerText()).includes('Starts the planner'), name + ': the planner note is missing');
     await snap('stop-cards');
 
     await page.locator('#needsList .need[data-need="stuck-two"] button.linkbtn[data-job-id]').click();
     await page.waitForSelector('#jobStop', { timeout: 10000 });
     const banner = page.locator('#jobStop');
     must((await banner.locator('[data-stop-sign]').innerText()).trim() === 'Stuck (sign 2)', name + ': the parked banner has the wrong sign');
-    must((await banner.locator('button[data-stop-act]').allInnerTexts()).join('|') === 'Change the plan (starts the planner)|Try again|Drop job', name + ': the parked banner actions are wrong');
+    must((await banner.locator('button[data-stop-act]').allInnerTexts()).join('|') === 'Change the plan|Try again|Drop job', name + ': the parked banner actions are wrong');
     await snap('parked-banner');
 
     await page.evaluate(() => showView('jobs'));
@@ -192,6 +219,9 @@ async function e1Screens(browser, tmp, shots) {
     must(await lane.locator('[data-merge-row="held-one"] button[data-enqueue-job]').count() === 1, name + ': the Merging lane has no Add to the line button');
     must((await lane.locator('[data-merge-row="held-one"] button[data-enqueue-job]').innerText()).trim() === 'Add to the merge queue', name + ': the Merging lane button is not plain');
     must(!(await lane.innerText()).includes('join the line'), name + ': the Merging lane still says "join the line"');
+    await fitCheck('Jobs board', '#tab-jobs');
+    must(await page.evaluate(() => [...document.querySelectorAll('#jobsBody .linkbtn')].every(b => b.getBoundingClientRect().height < 48)), name + ': a job name on the Jobs board wraps over several lines');
+    must(await page.evaluate(() => [...document.querySelectorAll('#jobsBody tr')].every(r => r.getBoundingClientRect().height < 220)), name + ': a Jobs row is taller than a card');
     await snap('merging-lane');
     const chip = (await page.locator('#healthChip').innerText()).trim();
     must(!/Idle/.test(chip) && /need/.test(chip), name + ': the header chip says "' + chip + '" while jobs are stopped');
@@ -227,6 +257,10 @@ async function e1Screens(browser, tmp, shots) {
     must(fit.scroll <= fit.client + 1, name + ': the Checks table scrolls sideways (' + fit.scroll + ' > ' + fit.client + ')');
     must(fit.proves < 90, name + ': the Proves cell is ' + fit.proves + 'px tall');
     must(!(await page.locator('#checksBody .proves').allInnerTexts()).some(t => /checks\/\S+\.sh/.test(t)), name + ': Proves shows a raw script path');
+    await fitCheck('Checks', '#tab-checks');
+    const emptyCells = await page.evaluate(() => [...document.querySelectorAll('#checksBody td')].filter(td => td.getClientRects().length && !td.innerText.trim()).length);
+    must(emptyCells === 0, `${name} checks: ${emptyCells} visible cells are empty`);
+    must(await page.evaluate(() => [...document.querySelectorAll('#checksBody .tag')].every(t => t.scrollWidth <= t.clientWidth + 1 && t.innerText.trim().length > 3)), name + ': a Checks result tag is cut');
     await snap('checks');
     await page.evaluate(() => showView('plans'));
     beat('proving', 20);
@@ -259,7 +293,9 @@ async function e1Screens(browser, tmp, shots) {
     must((await page.locator('#tab-settings input, #tab-settings textarea, #tab-settings select').count()) === 0, name + ': Settings can be edited');
     const settingsFit = await page.evaluate(() => [...document.querySelectorAll('#tab-settings .tablewrap')].map(w => w.scrollWidth - w.clientWidth));
     must(settingsFit.every(d => d <= 1), name + ': a Settings table scrolls sideways ' + settingsFit);
-    await page.evaluate(() => { document.getElementById('toast').textContent = ''; });
+    await fitCheck('Settings', '#tab-settings');
+    const timerLabels = await page.locator('#settingsTimers tr[data-timer="com.reins.night"] td').evaluateAll(tds => tds.map(td => getComputedStyle(td, '::before').content));
+    must(name === '1280' || timerLabels.slice(1).every(c => /Runs|Next run/.test(c)), name + ': the Timers cells have no labels at this width: ' + timerLabels.join(' | '));
     await snap('settings');
     await page.evaluate(() => { document.getElementById('advanced').open = true; showView('plans'); });
     await page.evaluate(() => showView('jobs'));
@@ -297,6 +333,7 @@ async function e1Screens(browser, tmp, shots) {
     const park = await withHeaders(posts.find(p => p.url.includes(fm + '/transition')));
     must(park && park.headers['x-reins-nonce'] && /127\.0\.0\.1/.test(park.headers.origin || '') && /"note":"Waiting on the design team"/.test(park.body) && /"status":"parked"/.test(park.body), name + ': Park sent the wrong request: ' + (park && park.body));
     must(/Waiting on the design team/.test(await page.locator('#jobsBody tr', { hasText: fm }).innerText()), name + ': the parked reason is not shown: ' + await page.locator('#jobsBody tr', { hasText: fm }).innerText());
+    await fitCheck('Add job form', '#tab-jobs');
     await snap('add-job-and-park');
     await page.evaluate(() => showView('plans'));
     const listedJobs =await page.evaluate(() => document.querySelectorAll('#jobsBody tr:not(:has(.empty))').length);
@@ -368,7 +405,9 @@ async function e1Screens(browser, tmp, shots) {
 JS
 [ -n "${REINS_SHOTS:-}" ] && mkdir -p "$REINS_SHOTS"
 out=$(node "$tmp/drive.js" "$modules" "http://127.0.0.1:$(cat "$tmp/port")" "$tmp" "${REINS_SHOTS:-}" "$root/core/target/debug/reins-board" 2>&1)
+node_status=$?
 case "$out" in
   *FAIL*) echo "$out" | tail -n 1; exit 1 ;;
 esac
+[ $node_status -eq 0 ] || { echo "FAIL: the browser script crashed: $(printf '%s' "$out" | rg -m1 'Error' || echo "$out" | head -n 1)"; exit 1; }
 echo "home checks pass"
