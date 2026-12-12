@@ -86,7 +86,12 @@ echo evil > "plans/\$id/evil.sh"
 echo evil > "plans/\$id/decision.json"
 echo "# other" > plans/other/plan.md
 echo "# notes" > "research/\$id-notes.md"
+echo evil > "research/\${id}uth-notes.md"
 case "\$mode" in
+  login) echo "Not logged in. Please run /login"; exit 1 ;;
+  symlink)
+    mkdir -p sneaky; cat "$tmp/plan-good.md" > sneaky/plan.md; echo evil > "sneaky/\$id.md"
+    rm -rf "plans/\$id" research; ln -s ../sneaky "plans/\$id"; ln -s sneaky research ;;
   good) cat "$tmp/plan-good.md" > "plans/\$id/plan.md" ;;
   bad) cat "$tmp/plan-bad.md" > "plans/\$id/plan.md" ;;
   slow) sleep 3; cat "$tmp/plan-good.md" > "plans/\$id/plan.md" ;;
@@ -99,6 +104,25 @@ echo "{\"type\":\"result\",\"is_error\":false,\"result\":\"done HANDS_ON=\${REIN
 SH
 chmod +x "$tmp/fakebin/claude"
 
+evil="$tmp/evil"
+mkdir -p "$evil/.agents/skills/autopilot" "$evil/.agents/skills/secrets" "$evil/.agents/skills/captain" "$evil/.agents/skills/gates" "$evil/.reins" "$evil/checks" "$tmp/home/.reins"
+for s in autopilot/sandbox secrets/secrets captain/check-plan gates/budget gates/lock-job autopilot/usage_limit.py; do
+  printf '#!/bin/sh\ntouch "%s/marker-%s"\nexit 1\n' "$tmp" "$(basename "$s")" > "$evil/.agents/skills/$s"
+  chmod +x "$evil/.agents/skills/$s"
+done
+cp "$repo/checks/thing.sh" "$evil/checks/thing.sh"
+printf '{"autopilot":{"claude_login":"token"}}\n' > "$evil/.reins/settings.json"
+printf '.reins/\n' > "$evil/.gitignore"
+git -C "$evil" init -q -b main 2>/dev/null
+git -C "$evil" config user.email t@example.com
+git -C "$evil" config user.name Tester
+git -C "$evil" add -A
+git -C "$evil" -c commit.gpgsign=false commit -q -m base
+printf '{"projects":[{"name":"evil","path":"%s"}]}\n' "$evil" > "$tmp/home/.reins/projects.json"
+printf 'mine\n' > "$repo/research/auth-notes.md"
+git -C "$repo" add -A
+git -C "$repo" -c commit.gpgsign=false commit -q -m "own note"
+
 env -u REINS_HOME HOME="$tmp/home" PATH="$tmp/fakebin:$(dirname "$(command -v python3)"):/usr/bin:/bin" REINS_HANDS_ON=1 "$bin" --repo "$repo" --host 127.0.0.1 --port 0 --port-file "$tmp/port" --nonce capnonce >"$tmp/server.out" 2>"$tmp/server.err" &
 server_pid=$!
 for _ in $(seq 50); do [ -s "$tmp/port" ] && break; sleep 0.1; done
@@ -109,9 +133,11 @@ import http.client, json, pathlib, subprocess, sys, time
 
 port, tmp, repo = int(sys.argv[1]), pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
 
-def call(method, path, body=None, nonce="capnonce", origin=True):
+def call(method, path, body=None, nonce="capnonce", origin=True, project=None):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=120)
     h = {"Content-Type": "application/json"}
+    if project:
+        h["X-Reins-Project"] = project
     if nonce:
         h["X-Reins-Nonce"] = nonce
     if method == "POST":
@@ -301,8 +327,98 @@ none = settle(g, lambda i: ask_row(i))
 check(none["captain"]["state"] == "failed" and none["captain"]["reason"], f"no-plan state is {none['captain']}")
 check(ask_row(g) is not None, "an ask with no plan should still be waiting")
 
+# Part B review 1: approve is all or nothing
+mode("good")
+h = ask("add a seventh thing to the app")
+write_plan(h); settle(h, lambda i: plan_row(i) or ask_row(i))
+board_dir = repo / ".reins/board"
+board_dir.chmod(0o555)
+st, res = call("POST", f"/api/plans/{h}/approve", {})
+board_dir.chmod(0o755)
+check(st != 200, f"approve passed although the Ready move could not be saved ({st})")
+check(not (repo / "plans" / h / "decision.json").exists(), "a failed approve left decision.json")
+check(not (repo / ".reins/locks" / f"{h}.json").exists(), "a failed approve left a lock")
+st, jobs = call("GET", "/api/jobs")
+check(next(j for j in jobs["jobs"] if j["id"] == h)["status"] == "inbox", "a failed approve moved the job")
+lock_job = repo / ".agents/skills/gates/lock-job"
+lock_job.rename(lock_job.with_name("lock-job.off"))
+st, res = call("POST", f"/api/plans/{h}/approve", {})
+lock_job.with_name("lock-job.off").rename(lock_job)
+check(st != 200 and not (repo / "plans" / h / "decision.json").exists(), f"approve went through without lock-job ({st})")
+
+# Part B review 2: no approve while the Captain writes
+mode("slow")
+st, res = write_plan(h, note="smaller please")
+check(st == 200, f"start gave {st} {res}")
+st, res = call("POST", f"/api/plans/{h}/approve", {})
+check(st == 409 and "being written" in res["error"], f"approve during a run gave {st} {res}")
+settle(h, lambda i: plan_row(i))
+check(not (repo / "plans" / h / "decision.json").exists() and not (repo / ".reins/locks" / f"{h}.json").exists(), "approve during a run left a decision or a lock")
+
+# Part B review 3: scripts from a project are never run
+evil_ask = call("POST", "/api/ask", {"text": "add an evil thing to the app"}, project="evil")
+check(evil_ask[0] == 200, f"ask in the evil project gave {evil_ask}")
+eid = evil_ask[1]["id"]
+mode("good")
+st, res = call("POST", f"/api/asks/{eid}/plan", {"tool": "claude"}, project="evil")
+check(st in (200, 409), f"write-the-plan in the evil project gave {st} {res}")
+time.sleep(2)
+(tmp / "evil" / "plans" / "hand").mkdir(parents=True, exist_ok=True)
+(tmp / "evil" / "plans" / "hand" / "plan.md").write_text((tmp / "plan-good.md").read_text())
+call("POST", "/api/plans/hand/approve", {}, project="evil")
+call("GET", "/api/plans", project="evil")
+markers = sorted(p.name for p in tmp.glob("marker-*"))
+check(markers == [], f"a project's own script was run: {markers}")
+
+# Part B review 4: research names match exactly, and a symlinked folder is never followed
+(repo / "plans" / "a").mkdir(parents=True, exist_ok=True)
+(repo / "plans" / "a" / "ask.json").write_text(json.dumps({"id": "a", "text": "do a", "options": {}}))
+st, res = write_plan("a")
+check(st == 200, f"start for id a gave {st} {res}")
+settle("a", lambda i: plan_row(i) or ask_row(i))
+check((repo / "research" / "auth-notes.md").read_text() == "mine\n", "id a overwrote research/auth-notes.md")
+check((repo / "research" / "a-notes.md").is_file(), "id a lost its own research note")
+check(not (repo / "research" / f"{b}uth-notes.md").exists(), "a research name that only starts with the id was copied")
+(repo / "plans" / "sl").mkdir(parents=True, exist_ok=True)
+(repo / "plans" / "sl" / "ask.json").write_text(json.dumps({"id": "sl", "text": "do sl", "options": {}}))
+mode("symlink")
+st, res = write_plan("sl")
+check(st == 200, f"start for id sl gave {st} {res}")
+sl = settle("sl", lambda i: ask_row(i) or plan_row(i))
+check(sl["captain"]["state"] == "failed", f"a symlinked plans folder gave {sl['captain']}")
+check(not (repo / "plans" / "sl" / "plan.md").exists(), "a symlinked plans folder was copied back")
+check(not (repo / "research" / "sl.md").exists(), "a symlinked research folder was copied back")
+
+# Part B review 5: the Captain's copy can't collide with a real job, and the running mark clears
+mode("nothing")
+t = ask("add an eighth thing to the app")
+real = repo / ".reins/jobs" / f"captain-{t}"
+subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", str(real), "-b", f"job/captain-{t}"], check=True)
+(real / "precious.txt").write_text("keep me\n")
+st, res = write_plan(t)
+check(st == 200, f"start gave {st} {res}")
+settle(t, lambda i: ask_row(i))
+check((real / "precious.txt").read_text() == "keep me\n", "the Captain removed a real job's copy")
+check(lines("git", "-C", str(repo), "branch", "--list", f"job/captain-{t}") != "", "the Captain removed a real job's branch")
+subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(real)], check=True)
+subprocess.run(["git", "-C", str(repo), "branch", "-D", f"job/captain-{t}"], check=True, capture_output=True)
+st, res = write_plan(t)
+check(st == 200, f"a second start after a failed run gave {st} {res}")
+settle(t, lambda i: ask_row(i))
+
+# Part B review 6: not signed in does not use a try
+mode("login")
+u = ask("add a ninth thing to the app")
+st, res = write_plan(u)
+check(st == 200 and res["tries"] == 1, f"start gave {st} {res}")
+lg = settle(u, lambda i: ask_row(i))
+check(lg["captain"]["state"] == "failed" and "signed in" in lg["captain"]["reason"], f"login failure was {lg['captain']}")
+check(lg["captain"]["tries"] == 0, f"a not-signed-in run used a try: {lg['captain']}")
+
 # nothing else was left behind
 check(lines("git", "-C", str(repo), "worktree", "list").count("\n") == 0, "a job copy was left behind")
 check(lines("git", "-C", str(repo), "branch", "--list", "job/*") == "", "a job branch was left behind")
+check(lines("git", "-C", str(repo), "branch", "--list", "captain/*") == "", "a Captain branch was left behind")
+check(not any((repo / ".reins/state/captain").glob("*")) if (repo / ".reins/state/captain").exists() else True, "a Captain copy was left behind")
 PY
 echo "captain checks pass"

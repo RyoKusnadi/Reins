@@ -1002,10 +1002,22 @@ pub fn record_plan_decision(
         return Err("decision.json escapes plan dir".to_string());
     }
     let mut locked = false;
+    let lock_file = repo.join(".reins").join("locks").join(format!("{id}.json"));
+    let lock_existed = lock_file.exists();
+    let previous_decision = fs::read(&dec_path).ok();
     if decision == "approved" {
+        if crate::captain::is_running(id) {
+            return Err("The plan is still being written, so it can't be approved yet.".to_string());
+        }
         crate::captain::plan_check(repo, &plan_file).map_err(|reason| format!("plan check failed: {reason}"))?;
-        let lock_job = repo.join(".agents").join("skills").join("gates").join("lock-job");
-        if lock_job.is_file() {
+        let lock_job = crate::captain::trusted_skills()?.join("gates").join("lock-job");
+        if !lock_job.is_file() {
+            return Err("lock-job is missing, so the plan can't be locked. Nothing was approved.".to_string());
+        }
+        if load_board(repo).is_err() {
+            return Err("the board can't be read, so nothing was approved".to_string());
+        }
+        {
             let mut cmd = Command::new("python3");
             cmd.arg(&lock_job)
                 .env("REINS_HANDS_ON", "1")
@@ -1016,13 +1028,28 @@ pub fn record_plan_decision(
             let res = cmd.output().map_err(|e| format!("spawn lock-job: {e}"))?;
             let rc = res.status.code().unwrap_or(1);
             let out = format!("{}{}", String::from_utf8_lossy(&res.stdout), String::from_utf8_lossy(&res.stderr));
-            let lock_file = repo.join(".reins").join("locks").join(format!("{id}.json"));
             if rc != 0 || !lock_file.is_file() {
+                if !lock_existed {
+                    let _ = fs::remove_file(&lock_file);
+                }
                 return Err(format!("lock-job failed (exit {rc}): {}", out.trim()));
             }
             locked = true;
         }
     }
+    let undo = |dec_path: &Path| {
+        match &previous_decision {
+            Some(bytes) => {
+                let _ = atomic_write(dec_path, bytes);
+            }
+            None => {
+                let _ = fs::remove_file(dec_path);
+            }
+        }
+        if locked && !lock_existed {
+            let _ = fs::remove_file(&lock_file);
+        }
+    };
     let mut map = BTreeMap::new();
     map.insert("plan".to_string(), Value::Str(id.to_string()));
     map.insert("decision".to_string(), Value::Str(decision.to_string()));
@@ -1030,11 +1057,17 @@ pub fn record_plan_decision(
     map.insert("locked".to_string(), Value::Bool(locked));
     map.insert("updated_at".to_string(), Value::Int(now_epoch() as i64));
     let obj = Value::Object(map);
-    atomic_write(&dec_path, obj.to_pretty_string().as_bytes())?;
+    if let Err(e) = atomic_write(&dec_path, obj.to_pretty_string().as_bytes()) {
+        undo(&dec_path);
+        return Err(e);
+    }
     if decision == "approved" {
         let waiting = load_board(repo).ok().and_then(|b| b.find(id).map(|j| matches!(j.status.as_str(), "inbox" | "parked" | "paused")));
         if waiting == Some(true) {
-            app_transition_job(repo, id, "ready", None, Some("plan approved")).map_err(|(_, e)| e)?;
+            if let Err((_, e)) = app_transition_job(repo, id, "ready", None, Some("plan approved")) {
+                undo(&dec_path);
+                return Err(e);
+            }
         }
     }
     Ok(obj)
@@ -1507,6 +1540,7 @@ fn handle_plan_decision(
         Err(e) if e.contains("not found") || e.contains("unknown plan") => {
             json_error(404, "Not Found", &e)
         }
+        Err(e) if e.contains("being written") => json_error(409, "Conflict", &e),
         Err(e) if e.starts_with("plan check failed: ") => {
             json_error(409, "Conflict", e.trim_start_matches("plan check failed: "))
         }
@@ -2223,6 +2257,7 @@ fn handle_client(mut stream: TcpStream, config: Arc<AppConfig>, bound_port: u16)
 
 pub fn run_server(config: AppConfig) -> Result<(), String> {
     validate_bind_host(&config.host)?;
+    crate::captain::set_trusted(&config.repo);
     let listener = TcpListener::bind(format!("{}:{}", config.host, config.port))
         .map_err(|e| format!("bind {}:{}: {e}", config.host, config.port))?;
     let bound_port = listener
