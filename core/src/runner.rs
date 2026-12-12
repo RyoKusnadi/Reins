@@ -43,6 +43,11 @@ fn ensure_worktree(repo: &Path, job_id: &str) -> Result<PathBuf, String> {
 }
 
 pub fn dispatch(repo: &Path, max_workers: usize, tool: Option<&str>) -> Result<Value, String> {
+    dispatch_job(repo, max_workers, tool, None)
+}
+
+/// Like `dispatch`, but with `only_job` set, only that job is claimed and built.
+pub fn dispatch_job(repo: &Path, max_workers: usize, tool: Option<&str>, only_job: Option<&str>) -> Result<Value, String> {
     let workers = max_workers.max(1);
     let results = Arc::new(Mutex::new(Vec::<String>::new()));
     let parked = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -52,12 +57,13 @@ pub fn dispatch(repo: &Path, max_workers: usize, tool: Option<&str>) -> Result<V
     for idx in 0..workers {
         let repo_p = repo.to_path_buf();
         let tool_s = tool.map(str::to_string);
+        let only_s = only_job.map(str::to_string);
         let res_vec = Arc::clone(&results);
         let park_vec = Arc::clone(&parked);
         let pause_vec = Arc::clone(&paused);
         let h = thread::spawn(move || loop {
             let owner = format!("dispatcher-{}-{}", std::process::id(), idx);
-            let Ok(claimed) = claim_job(&repo_p, &owner, None) else {
+            let Ok(claimed) = claim_job(&repo_p, &owner, only_s.as_deref()) else {
                 break;
             };
             let Some(job_id) = claimed.get("job").and_then(|v| v.as_str()).map(str::to_string) else {
@@ -403,7 +409,33 @@ pub fn race(repo: &Path, job_id: &str, tries: usize, tool: Option<&str>) -> Resu
 
 #[cfg(test)]
 mod tests {
-    use super::pause_note;
+    use super::{dispatch_job, pause_note};
+    use crate::board::{add_job, init_board, load_board};
+    use std::process::Command;
+
+    #[test]
+    fn dispatching_one_job_leaves_the_other_ready_jobs_alone() {
+        let dir = std::env::temp_dir().join(format!("reins-dispatch-one-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["-c", "user.email=t@example.com", "-c", "user.name=T", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "base"],
+        ] {
+            assert!(Command::new("git").arg("-C").arg(&dir).args(&args).status().unwrap().success());
+        }
+        init_board(&dir).unwrap();
+        add_job(&dir, "one-a", Some("low"), vec!["a.txt".into()], vec![], false, false).unwrap();
+        add_job(&dir, "one-b", Some("low"), vec!["b.txt".into()], vec![], false, false).unwrap();
+        for id in ["one-a", "one-b"] {
+            crate::board::transition_job(&dir, id, "ready", None, None).unwrap();
+        }
+        dispatch_job(&dir, 1, None, Some("one-b")).unwrap();
+        let board = load_board(&dir).unwrap();
+        assert_eq!(board.find("one-a").unwrap().status, "ready");
+        assert_ne!(board.find("one-b").unwrap().status, "ready");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn pause_note_uses_run_jobs_last_pause_line() {

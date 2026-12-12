@@ -163,6 +163,13 @@ check(r.returncode == 0, f"enqueue failed: {r.stderr}")
 check(can_merge("good") is True, "a verified, locked, reviewed job has no Merge")
 for j, why in [("nolock", "no lock"), ("norev", "no review"), ("failrev", "a failing review"), ("building", "not verified"), ("queued", "held by the queue")]:
     check(can_merge(j) is False, f"{why}: Merge is offered")
+st, listing = call("GET", "/api/jobs", nonce=None)
+for j in ("nolock", "norev", "failrev"):
+    row = next(x for x in listing["jobs"] if x["id"] == j)
+    check(row.get("merge_why"), f"{j}: Merge is off but gives no reason: {row.get('merge_why')!r}")
+check(next(x for x in listing["jobs"] if x["id"] == "good").get("merge_why") == "", "a mergeable job has a merge_why")
+st, res = call("POST", "/api/jobs/dispatch", {"max_workers": 1, "job": "../etc"})
+check(st == 400, f"dispatch of a bad job id got {st} {res}")
 st, page = call("GET", "/api/jobs/good/page", nonce=None)
 check(page["merge"]["ready"] is True and page["merge"]["undo"] is False, f"the job page merge block is {page.get('merge')}")
 st, page = call("GET", "/api/jobs/nolock/page", nonce=None)

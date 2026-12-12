@@ -19,7 +19,7 @@ use crate::board::{
 };
 use crate::health::{parse_iso_utc_epoch, run_health};
 use crate::json::{self, Value};
-use crate::runner::dispatch;
+use crate::runner::dispatch_job;
 
 const MAX_HEADER_BYTES: usize = 32 * 1024;
 const MAX_BODY_BYTES: usize = 262_144;
@@ -627,10 +627,16 @@ fn handle_get_jobs(repo: &Path) -> (u16, String, String, Vec<u8>) {
             .jobs
             .into_iter()
             .map(|j| {
-                let can_merge = j.status == "verified" && crate::merge_queue::merge_readiness(repo, &j.id).is_ok();
+                let readiness = if j.status == "verified" { Some(crate::merge_queue::merge_readiness(repo, &j.id)) } else { None };
+                let can_merge = matches!(readiness, Some(Ok(())));
+                let merge_why = match readiness {
+                    Some(Err(why)) => why,
+                    _ => String::new(),
+                };
                 match j.to_value() {
                     Value::Object(mut m) => {
                         m.insert("can_merge".to_string(), Value::Bool(can_merge));
+                        m.insert("merge_why".to_string(), Value::Str(merge_why));
                         Value::Object(m)
                     }
                     other => other,
@@ -794,6 +800,7 @@ fn handle_dispatch_jobs(repo: &Path, body: &[u8]) -> (u16, String, String, Vec<u
     }
     let mut workers = 1usize;
     let mut tool: Option<String> = None;
+    let mut only_job: Option<String> = None;
     if !body.is_empty() {
         if let Ok(text) = std::str::from_utf8(body) {
             if let Ok(val) = json::parse(text) {
@@ -801,13 +808,20 @@ fn handle_dispatch_jobs(repo: &Path, body: &[u8]) -> (u16, String, String, Vec<u
                     workers = (w.clamp(1, 8)) as usize;
                 }
                 tool = val.get("tool").and_then(|v| v.as_str()).map(str::to_string);
+                only_job = val.get("job").and_then(|v| v.as_str()).map(str::to_string);
             }
+        }
+    }
+    if let Some(id) = &only_job {
+        if let Err(e) = crate::board::validate_job_id(id) {
+            DISPATCH_ACTIVE.store(false, Ordering::SeqCst);
+            return json_error(400, "Bad Request", &e);
         }
     }
     let repo_clone = repo.to_path_buf();
     thread::spawn(move || {
         let _guard = DispatchGuard;
-        let _ = dispatch(&repo_clone, workers, tool.as_deref());
+        let _ = dispatch_job(&repo_clone, workers, tool.as_deref(), only_job.as_deref());
     });
     let mut root = BTreeMap::new();
     root.insert("ok".to_string(), Value::Bool(true));

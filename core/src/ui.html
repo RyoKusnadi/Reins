@@ -1209,7 +1209,7 @@ $('tab-job').addEventListener('click', async e => {
   if (nextBtn) {
     nextBtn.disabled = true;
     const id = nextBtn.dataset.job, what = nextBtn.dataset.nextAct;
-    const res = what === 'dispatch' ? await post('/api/jobs/dispatch', { max_workers: 1 })
+    const res = what === 'dispatch' ? await post('/api/jobs/dispatch', { max_workers: 1, job: id })
       : what === 'approve' ? await post('/api/plans/' + encodeURIComponent(id) + '/approve')
       : await post('/api/asks/' + encodeURIComponent(id) + '/plan', { tool: 'claude' });
     if (!res || !res.ok) toast((res && res.error) || 'That did not work');
@@ -1326,7 +1326,11 @@ function planRow(p, planBody) {
   return needRow('list', body, action, p.id);
 }
 function jobRow(j) {
-  if (j.status === 'verified') return needRow('check', `<b class="mono">${esc(j.id)}</b><div class="row">${riskTag(j.risk)}<span class="muted">Checked and ready to merge</span></div>`, `<div class="need-act"><button class="btn sm" data-merge-job="${esc(j.id)}">Merge</button></div>`);
+  if (j.status === 'verified') {
+    const ok = j.can_merge !== false;
+    const say = ok ? 'Checked and ready to merge' : (j.merge_why || 'Not ready to merge yet');
+    return needRow('check', `<b class="mono">${esc(j.id)}</b><div class="row">${riskTag(j.risk)}<span class="muted">${esc(say)}</span></div>`, `<div class="need-act"><button class="btn sm" data-merge-job="${esc(j.id)}"${ok ? '' : ` disabled title="${esc(say)}"`}>Merge</button></div>`);
+  }
   return needRow('list', `<b class="mono">${esc(j.id)}</b><div class="row">${statusTag(j.status)}<span class="muted">${esc(j.note || (j.status === 'paused' ? 'Paused until its limit resets' : 'Set aside'))}</span></div>`, `<div class="need-act"><button class="sec sm" data-job-id="${esc(j.id)}">Look</button><button class="btn sm" data-ready-id="${esc(j.id)}">Resume</button></div>`);
 }
 function renderPlans(plansData) {
