@@ -226,6 +226,7 @@ async function e1Screens(browser, tmp, shots) {
     must((await banner.locator('button[data-stop-act]').allInnerTexts()).join('|') === 'Change the plan|Try again|Drop job', name + ': the parked banner actions are wrong');
     const bannerText = await banner.innerText();
     must((bannerText.match(/stuck/gi) || []).length === 1 && !/^#/m.test(bannerText), `${name}: the parked banner repeats "stuck" or shows a heading mark: ${bannerText.slice(0, 120)}`);
+    must(!(await page.evaluate(() => document.body.innerText)).includes('Nothing was written down'), name + ': a finished step still shows the filler sentence');
     await snap('parked-banner');
 
     await page.evaluate(() => showView('jobs'));
@@ -240,7 +241,9 @@ async function e1Screens(browser, tmp, shots) {
     must(await page.evaluate(() => [...document.querySelectorAll('#jobsBody tr')].every(r => r.getBoundingClientRect().height < 220)), name + ': a Jobs row is taller than a card');
     const waitLines = await page.locator('#jobsBody tr', { hasText: 'wait-shared' }).locator('[data-waiting]').allInnerTexts();
     must(waitLines.length === 1 && waitLines[0].trim() === 'Shares files with held-one, in-line and running-one', `${name}: the waiting lines for wait-shared are ${JSON.stringify(waitLines)}`);
-    const lowerLines = await page.evaluate(() => [...document.querySelectorAll('#jobsBody td > .muted')].map(e => e.innerText.trim()).filter(t => /^[a-z]/.test(t)));
+    const pair = await page.evaluate(() => { const td = [...document.querySelectorAll('#jobsBody td.num')].find(t => t.querySelector('[data-ready-id]') && t.querySelector('[data-park-id]')); if (!td) return null; const a = td.querySelector('[data-ready-id]').getBoundingClientRect(), b = td.querySelector('[data-park-id]').getBoundingClientRect(); return { sameRow: Math.abs(a.top - b.top) < 2, gap: Math.round(b.left - a.right) }; });
+    must(pair && pair.sameRow && pair.gap >= 6, `${name}: the Ready and Park buttons are not side by side with a gap: ${JSON.stringify(pair)}`);
+    const lowerLines =await page.evaluate(() => [...document.querySelectorAll('#jobsBody td > .muted')].map(e => e.innerText.trim()).filter(t => /^[a-z]/.test(t)));
     must(lowerLines.length === 0, `${name}: Jobs board lines start with a small letter: ${lowerLines.join(' | ')}`);
     await snap('merging-lane');
     const chip = (await page.locator('#healthChip').innerText()).trim();
@@ -278,8 +281,10 @@ async function e1Screens(browser, tmp, shots) {
     must(fit.proves < 90, name + ': the Proves cell is ' + fit.proves + 'px tall');
     must(!(await page.locator('#checksBody .proves').allInnerTexts()).some(t => /checks\/\S+\.sh/.test(t)), name + ': Proves shows a raw script path');
     await fitCheck('Checks', '#tab-checks');
-    const emptyCells = await page.evaluate(() => [...document.querySelectorAll('#checksBody td')].filter(td => td.getClientRects().length && !td.innerText.trim()).length);
+    const emptyCells = await page.evaluate(() => [...document.querySelectorAll('#checksBody td:not(.last)')].filter(td => td.getClientRects().length && !td.innerText.trim()).length);
     must(emptyCells === 0, `${name} checks: ${emptyCells} visible cells are empty`);
+    const dashCells = await page.evaluate(() => [...document.querySelectorAll('#checksBody td')].filter(td => td.getClientRects().length && td.innerText.trim() === '-').length);
+    must(dashCells === 0, `${name} checks: ${dashCells} cells show a bare dash`);
     must(await page.evaluate(() => [...document.querySelectorAll('#checksBody .tag')].every(t => t.scrollWidth <= t.clientWidth + 1 && t.innerText.trim().length > 3)), name + ': a Checks result tag is cut');
     await snap('checks');
     await page.evaluate(() => showView('plans'));

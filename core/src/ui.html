@@ -197,6 +197,8 @@ td.empty{text-align:center}
 .need .row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .problem{color:var(--red);font-size:13px;line-height:1.45;overflow-wrap:anywhere}
 .stop-note{font-size:12px;color:var(--text-3)}
+@media(max-width:640px){#checksBody td.last:empty{display:none}}
+@media(min-width:641px){#jobsBody td.num{white-space:nowrap}#jobsBody td.num button+button{margin-left:8px}}
 .stopbox{display:flex;flex-direction:column;gap:6px;margin-top:6px}
 .stopbox .why-stopped{font-size:13px;line-height:1.45;color:var(--text-2);overflow-wrap:anywhere}
 .stopbox pre{max-height:9rem;overflow:auto;margin:2px 0 0}
@@ -1343,7 +1345,7 @@ function renderJobPage(d) {
     return `<div class="leg ${st || 'wait'}"><div class="dotc"><b>${i + 1}</b><i></i></div><div class="card">
       <div class="card-head"><h3>${esc(l.name)}</h3><span class="who">${esc(l.who)}</span><span class="tag ${LEG_TONE[st]}">${esc(t(LEG_WORD[st]))}</span></div>
       ${l.file && (l.excerpt || st !== 'done') ? `<div class="mono muted">${esc(l.file)}</div>` : ''}
-      ${l.excerpt ? `<pre>${esc(l.excerpt)}</pre>` : (st === 'done' ? `<p class="muted" style="margin-top:8px">${esc(t(l.key === 'merge' ? 'Done.' : 'Done. Nothing was written down for this step.'))}</p>` : l.file && st ? '<p class="muted" style="margin-top:8px">No file yet</p>' : '')}
+      ${l.excerpt ? `<pre>${esc(l.excerpt)}</pre>` : (st === 'done' ? '' : l.file && st ? '<p class="muted" style="margin-top:8px">No file yet</p>' : '')}
       ${(l.tags || []).length ? `<div class="row" style="margin-top:12px">${l.tags.map(x => `<span class="tag">${esc(x)}</span>`).join('')}</div>` : ''}</div></div>`;
   }).join('');
 }
@@ -1382,7 +1384,7 @@ function renderWorkshop(w) {
   const failed = checks.filter(c => c.result === 'fail').length;
   const notRun = checks.filter(c => c.result === 'not run').length;
   $('checksSummary').innerHTML = statTile('Checks', checks.length, 'info') + statTile('Pass', checks.length - failed - notRun, 'success') + statTile('Fail', failed, failed ? 'danger' : 'muted') + statTile('Not run', notRun, notRun ? 'warning' : 'muted');
-  $('checksBody').innerHTML = checks.map(c => `<tr><td class="mono" data-proves="${esc(c.proves || '')}">${esc(c.name)}</td><td class="proves">${c.proves ? esc(c.proves) : `<span class="muted">${esc(t('The script has no comment'))}</span>`}</td><td><span class="tag ${RESULT_TONE[c.result] || ''}">${esc(t(label(c.result)))}</span></td><td class="muted">${esc(c.detail || '-')}</td></tr>`).join('') || emptyRow(4, 'No checks yet. Add checks/name.sh. It exits 0 on pass.');
+  $('checksBody').innerHTML = checks.map(c => `<tr><td class="mono" data-proves="${esc(c.proves || '')}">${esc(c.name)}</td><td class="proves">${c.proves ? esc(c.proves) : `<span class="muted">${esc(t('The script has no comment'))}</span>`}</td><td><span class="tag ${RESULT_TONE[c.result] || ''}">${esc(t(label(c.result)))}</span></td><td class="muted last">${esc(c.detail || '')}</td></tr>`).join('') || emptyRow(4, 'No checks yet. Add checks/name.sh. It exits 0 on pass.');
   const ruleCards = [];
   for (const g of w.rules || []) {
     let card = ruleCards.find(c => c.heading === g.heading);
