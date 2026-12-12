@@ -121,7 +121,13 @@ td.empty{text-align:center}
 .card.flush{padding:0;overflow:hidden}
 .card.flush .card-head{padding:16px 20px 0}
 .tablewrap{overflow-x:auto}
-.linkbtn{color:var(--accent);text-align:left}
+#runChecksRow{margin-bottom:14px}
+#projectsBody th,#projectsBody td{padding-left:8px;padding-right:8px}
+#projectsBody th:first-child,#projectsBody td:first-child{padding-left:16px}
+#projectsBody .what .mono{display:block;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media (max-width:640px){#tab-plans th:nth-child(2),#tab-plans td:nth-child(2){display:none}}
+.linkbtn{color:var(--accent);text-align:left;white-space:nowrap}
+@media (max-width:640px){th,td{padding-left:10px;padding-right:10px}td .tag{white-space:nowrap}}
 .linkbtn:hover{text-decoration:underline}
 
 .field{display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--text-3)}
@@ -134,8 +140,9 @@ td.empty{text-align:center}
 .composer textarea{display:block;width:100%;min-height:92px;resize:none;background:none;border:0;outline:0;color:var(--text);font:15px/1.5 var(--font);padding:16px 16px 0}
 .composer textarea::placeholder{color:var(--text-3)}
 .cbar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 10px 10px 14px}
-.chip{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 8px;border-radius:6px;background:var(--surface-2);font-size:12px;color:var(--text-2)}
-.send{width:32px;height:32px;border-radius:9px;background:var(--text);color:#0B0B0C;display:grid;place-items:center}
+.chip{white-space:nowrap;display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 8px;border-radius:6px;background:var(--surface-2);font-size:12px;color:var(--text-2)}
+@media (max-width:480px){.cbar{flex-wrap:wrap}}
+.send{flex-shrink:0;width:32px;height:32px;border-radius:9px;background:var(--text);color:#0B0B0C;display:grid;place-items:center}
 .send[disabled]{opacity:.2;cursor:default}
 .send.wide{width:auto;padding:0 12px;font-size:13px;font-weight:500}
 #askStatus{margin-top:12px;font-size:13px;color:var(--text-2)}
@@ -217,6 +224,7 @@ td.empty{text-align:center}
 .recipe p{flex:1;color:var(--text-2);font-size:13px}
 .rules{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:14px;align-items:start}
 .rules .card+.card{margin-top:0}
+.rules .card.empty{grid-column:1/-1}
 .rules h3{margin-bottom:6px}
 .rules p{margin-bottom:8px;font-size:13px}
 .rules ul{list-style:none}
@@ -532,7 +540,7 @@ video{width:100%;border-radius:10px;background:var(--surface-2)}
     <div id="demoBar" class="demo-bar" hidden><span class="demo-tag">Demo</span><div><b>This is a pretend shop</b><small>No AI runs and nothing real changes. Pick an example below.</small></div></div>
     <h1 class="big" id="askTitle">What should Reins do?</h1>
     <form id="askForm" class="composer" autocomplete="off">
-      <label for="askInput" class="muted" style="position:absolute;left:-999px">What Do You Want Done?</label>
+      <label for="askInput" class="muted" style="position:absolute;left:-999px">What do you want done?</label>
       <textarea id="askInput" maxlength="500" rows="3" placeholder="Describe a change…"></textarea>
       <div class="cbar"><select id="askKind" class="kind" aria-label="Kind of work"><option value="code">Code change</option><option value="design">Design</option><option value="writing">Writing</option><option value="research">Research</option><option value="posting">Posting</option><option value="video">Video</option></select><span class="chip" id="askChip"></span><button id="askStart" class="send wide" type="submit" disabled aria-label="Start">Start</button></div>
     </form>
@@ -1279,14 +1287,14 @@ const RESULT_TONE = { pass: 'success', fail: 'danger' };
 const statTile = (l, v, tone) => `<div class="stat tone-${tone}"><span class="label">${esc(t(l))}</span><span class="value">${esc(v)}</span></div>`;
 function renderWorkshop(w) {
   if (!w || !w.ok) return;
-  $('howworksBody').innerHTML = (w.playbook || []).map(s => `<div class="card recipe"><h3>${esc(titleCase(s.name))}</h3><p>${esc(s.description)}</p><span class="mono muted">${esc(s.folder)}</span></div>`).join('') || '<div class="card empty">This project has no skills yet.</div>';
+  $('howworksBody').innerHTML = (w.playbook || []).map(s => `<div class="card recipe"><h3>${esc(label(String(s.name).replace(/-/g, ' ')))}</h3><p>${esc(s.description || 'No description yet.')}</p><span class="mono muted">${esc(s.folder)}</span></div>`).join('') || '<div class="card empty">This project has no skills yet.</div>';
   $('lessonsBody').innerHTML = (w.lessons || []).map(l => `<tr><td class="muted">${esc(l.date)}</td><td class="mono">${esc(l.job)}</td><td>${esc(l.text)}</td></tr>`).join('') || emptyRow(3, 'No lessons yet. They appear here after a job teaches Reins something.');
   const checks = w.checks || [];
   const failed = checks.filter(c => c.result === 'fail').length;
   const notRun = checks.filter(c => c.result === 'not run').length;
   $('tab-checks').classList.toggle('no-proves', !checks.some(c => c.proves));
   $('checksSummary').innerHTML = statTile('Checks', checks.length, 'info') + statTile('Pass', checks.length - failed - notRun, 'success') + statTile('Fail', failed, failed ? 'danger' : 'muted') + statTile('Not run', notRun, notRun ? 'warning' : 'muted');
-  $('checksBody').innerHTML = checks.map(c => `<tr><td class="mono">${esc(c.name)}</td><td class="proves">${esc(c.proves)}</td><td><span class="tag ${RESULT_TONE[c.result] || ''}">${esc(t(label(c.result)))}</span></td><td class="muted">${esc(c.detail)}</td></tr>`).join('') || emptyRow(4, 'This project has no checks yet. Add a file named checks/name.sh that exits 0 when it passes.');
+  $('checksBody').innerHTML = checks.map(c => `<tr><td class="mono">${esc(c.name)}</td><td class="proves">${esc(c.proves)}</td><td><span class="tag ${RESULT_TONE[c.result] || ''}">${esc(t(label(c.result)))}</span></td><td class="muted">${esc(c.detail)}</td></tr>`).join('') || emptyRow(4, 'No checks yet. Add checks/name.sh. It exits 0 on pass.');
   const ruleCards = [];
   for (const g of w.rules || []) {
     let card = ruleCards.find(c => c.heading === g.heading);
@@ -1374,7 +1382,7 @@ function renderUsage(u) {
     return;
   }
   box.innerHTML = `<div class="stats">${statTile('Weekly left', pct(u.weekly_remaining_pct), left(u.weekly_remaining_pct))}${statTile('5-hour left', pct(u.five_hour_remaining_pct), left(u.five_hour_remaining_pct))}${statTile('Est. cost', '$' + (u.total_cost_usd ?? 0), 'info')}${statTile('Cache reuse', pct(u.overall_reuse_pct ?? 0), 'info')}</div>
-    <div class="card"><div class="card-head"><h3>${esc(t('Peak Memory'))}</h3><span class="spacer"></span><span class="tag ${zoneTone}">${esc(titleCase(zone))} · ${esc(pct(mem))}</span></div><div class="meter ${meterTone}"><span style="width:${Math.min(100, Math.max(0, mem))}%"></span></div><div class="meter-legend"><span>0%</span><span>Sharp &lt; 50%</span><span>Soft 50–75%</span><span>Dull &gt; 75%</span><span>100%</span></div></div>
+    <div class="card"><div class="card-head"><h3>${esc(t('Peak memory'))}</h3><span class="spacer"></span><span class="tag ${zoneTone}">${esc(titleCase(zone))} · ${esc(pct(mem))}</span></div><div class="meter ${meterTone}"><span style="width:${Math.min(100, Math.max(0, mem))}%"></span></div><div class="meter-legend"><span>0%</span><span>Sharp &lt; 50%</span><span>Soft 50–75%</span><span>Dull &gt; 75%</span><span>100%</span></div></div>
     <div class="card flush"><div class="card-head"><h3>${esc(t('By job'))}</h3></div><div class="tablewrap"><table><thead><tr><th>Job</th><th class="num">Tokens</th><th class="num">Memory</th><th class="num">Cache reuse</th><th class="num">Est. cost</th></tr></thead><tbody>${jobs.map(j => `<tr><td class="mono">${esc(j.id)}</td><td class="num">${esc(j.total_tokens)}</td><td class="num">${esc(pct(j.memory_pct))}</td><td class="num">${esc(pct(j.reuse_pct))}</td><td class="num">$${esc(j.cost_usd)}</td></tr>`).join('') || emptyRow(5, 'Nothing running yet')}</tbody></table></div></div>`;
 }
 async function loadProjects() {
@@ -1639,7 +1647,7 @@ async function refreshAll(forceAll = true) {
       if (plansSig !== lastPlansSig) { lastPlansSig = plansSig; renderPlans(plansData); }
     }
     if (briefData) {
-      $('briefMd').textContent = briefData.markdown || t('No brief yet');
+      $('briefMd').textContent = briefData.markdown || t('No brief yet. It appears after the first job runs.');
       const vid = $('briefVideo');
       if (briefData.has_video) {
         if (briefData.video_file !== lastVideoFile) { lastVideoFile = briefData.video_file || ''; vid.src = '/api/brief/video' + (project.launch || !project.name ? '' : '?project=' + encodeURIComponent(project.name)); }
