@@ -24,6 +24,8 @@ mkdir -p "$repo/plans/old-plan" "$repo/.agents/skills"
 printf '# Plan: old\n\n## Ask\n\nOld.\n\n## Risk\n\nLow.\n' > "$repo/plans/old-plan/plan.md"
 mkdir -p "$repo/checks"
 cp -R "$root/.agents/skills/autopilot" "$repo/.agents/skills/autopilot"
+cp -R "$root/.agents/skills/secrets" "$repo/.agents/skills/secrets"
+printf '#!/usr/bin/env bash\necho hi\n' > "$repo/checks/bare.sh"
 printf '#!/usr/bin/env bash\necho "all 2 checks pass"\n' > "$repo/checks/run"
 chmod +x "$repo/checks/run"
 git -C "$repo" init -q -b main
@@ -168,7 +170,12 @@ st, shop = call("GET", "/api/workshop", nonce=None)
 check(st == 200, f"/api/workshop got {st}")
 check([s for s in shop["playbook"] if s["name"] == "captain"][0]["description"] =="Leads a <b>job</b>.", f"playbook is {shop['playbook']}")
 check(shop["lessons"][0]["job"] == "demo", f"lessons are {shop['lessons']}")
-check(shop["checks"][0]["result"] == "fail" and shop["checks"][0]["detail"] == "missing research/", f"checks are {shop['checks']}")
+folders = [c for c in shop["checks"] if c["name"] == "folders"][0]
+check(folders["result"] == "fail" and folders["detail"] == "missing research/", f"checks are {shop['checks']}")
+check(all(s["description"] for s in shop["playbook"]), f"a skill has no description: {[s['name'] for s in shop['playbook'] if not s['description']]}")
+(repo / "plans" / f"{first}-2" / "ask.json").rename(repo / "plans" / f"{first}-2" / "ask.off")
+st, page = call("GET", f"/api/jobs/{first}-2/page", nonce=None)
+check(not page["legs"][0]["file"].endswith("plan.md"), f"the Ask step points at {page['legs'][0]['file']}")
 check(shop["rules"][0]["items"] == ["sudo"], f"rules are {shop['rules']}")
 PY
 
@@ -199,6 +206,24 @@ const KINDS = ['Code change', 'Design', 'Writing', 'Research', 'Posting', 'Video
         must(over <= 0, `${name} ${tag} ${p}: the page is ${over}px wider than the screen`);
         const blank = await page.evaluate(v => { const el = document.getElementById('tab-' + v); return !el || el.innerText.trim().length < 3 || /\[object|undefined|NaN|Error:/.test(el.innerText); }, p);
         must(!blank, `${name} ${tag} ${p}: the page is blank or shows a raw value`);
+        const body = await page.evaluate(() => document.body.innerText);
+        must(!/No description yet/.test(body), `${name} ${tag} ${p}: shows "No description yet"`);
+        const wide = await page.evaluate(() => [...document.querySelectorAll('.view.active .tablewrap')].filter(w => w.scrollWidth > w.clientWidth + 1).map(w => `${w.scrollWidth}>${w.clientWidth}: ` + [...w.querySelectorAll('th')].map(h => Math.round(h.getBoundingClientRect().width)).join('/')));
+        must(wide.length === 0, `${name} ${tag} ${p}: a table scrolls sideways (${wide.join('; ')})`);
+        if (tag === 'real' && p === 'start') {
+          const rules = await page.evaluate(() => [...document.querySelectorAll('.xrow small')].filter(e => parseFloat(getComputedStyle(e).borderTopWidth) > 0).length);
+          must(rules === 0, `${name} start: ${rules} stray rules between the Extras lines`);
+          const split = await page.evaluate(() => [...document.querySelectorAll('.xrow .mins')].filter(e => e.getClientRects().length !== 1).length);
+          must(split === 0, `${name} start: the minutes wrap onto their own line`);
+        }
+        if (tag === 'real' && p === 'checks') {
+          const empty = await page.locator('#checksBody tr').evaluateAll(rs => rs.filter(r => !r.querySelector('td.proves').innerText.trim()).length);
+          must(empty === 0, `${name} checks: ${empty} rows have an empty Proves`);
+        }
+        if (p === 'projects') {
+          const heads = (await page.locator('#tab-projects th').allInnerTexts()).map(s => s.trim().toLowerCase());
+          must(heads.join('|') === 'project|tokens this week|waiting on you|running|done', `${name} ${tag} projects: columns are ${heads.join('|')}`);
+        }
         if (shots) await page.screenshot({ path: `${shots}/${tag}-${p}-${name}.png`, fullPage: true });
       }
     };
@@ -238,8 +263,22 @@ const KINDS = ['Code change', 'Design', 'Writing', 'Research', 'Posting', 'Video
     must(h['x-reins-nonce'] === 'screensnonce' && h['origin'] === base, name + ': the Run checks POST lacks the nonce or Origin');
 
     await sweep('real');
+    must(/Nothing running yet/.test(await text('#healthChip')) && await page.locator('#healthChip').isVisible(), name + ': the chip is wrong for the real project');
+    await page.evaluate(id => openJob(id), 'fix-the-typo-in-the-brief');
+    await page.waitForSelector('#jobSteps', { timeout: 10000 });
+    await page.waitForTimeout(300);
+    const jobText = await text('#tab-job');
+    must(await page.locator('#tab-job .leg.done').count() >= 2, name + ': the job has no Done steps to check');
+    must(!/No file yet/.test((await page.locator('#tab-job .leg.done').allInnerTexts()).join(' ')), name + ': a Done step says No file yet');
+    const lows = await page.evaluate(() => {
+      const lum = c => { const [r, g, b] = c.match(/[\d.]+/g).slice(0, 3).map(Number).map(v => { v /= 255; return v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; }); return .2126 * r + .7152 * g + .0722 * b; };
+      const bgOf = el => { for (; el; el = el.parentElement) { const c = getComputedStyle(el).backgroundColor; if (!/rgba\(.*, 0\)|transparent/.test(c)) return c; } return 'rgb(11,11,12)'; };
+      return [...document.querySelectorAll('#jobSteps li b, .leg .dotc b')].map(b => { const a = lum(getComputedStyle(b).color), z = lum(bgOf(b)); return [b.textContent, ((Math.max(a, z) + .05) / (Math.min(a, z) + .05))]; }).filter(x => x[1] < 4.5).map(x => x[0] + ':' + x[1].toFixed(2));
+    });
+    must(lows.length === 0, name + ': step numbers are too faint: ' + lows.join(', '));
 
     await page.evaluate(() => { project = { demo: true, name: DEMO_NAME, launch: false }; renderSwitcher(); });
+    must(await page.locator('#healthChip').isHidden(), name + ': the demo shows the Nothing running yet chip');
     await go('checks');
     must(await page.locator('#runChecksRow').isHidden(), name + ': the demo shows a Run button');
     const demoBefore = posts.length;

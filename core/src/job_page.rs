@@ -257,7 +257,7 @@ pub fn job_page(repo: &Path, id: &str) -> Result<Value, (u16, String)> {
 
     let ask_leg = match ask.as_ref().and_then(|a| a.get("text")).and_then(|t| t.as_str()) {
         Some(text) => Leg::new(&format!("plans/{id}/ask.json"), excerpt(text)),
-        None => Leg::new(&format!("plans/{id}/plan.md"), excerpt(&section(&plan_text, "Ask"))),
+        None => Leg::new("", excerpt(&section(&plan_text, "Ask"))),
     };
     let research_leg = match research_note(&canon_repo, id, &plan_text) {
         Some((file, text)) => Leg::new(&file, text),

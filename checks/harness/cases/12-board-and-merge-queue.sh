@@ -38,7 +38,10 @@ if "$bin" --repo "$repo" claim w2 --job j2 >/dev/null 2>&1; then
   echo "overlapping area claim allowed"
   exit 1
 fi
+git -C "$repo" checkout -q -b job/j1
+git -C "$repo" commit -q --allow-empty -m "job work"
 head_sha=$(git -C "$repo" rev-parse HEAD)
+git -C "$repo" checkout -q main
 "$bin" --repo "$repo" transition j1 verified >/dev/null
 "$bin" --repo "$repo" transition j2 verified >/dev/null
 "$bin" --repo "$repo" enqueue j1 --commit "$head_sha" >/dev/null

@@ -253,6 +253,11 @@ video{width:100%;border-radius:10px;background:var(--surface-2)}
 .loopstrip{list-style:none;display:grid;grid-template-columns:repeat(8,1fr);gap:6px;margin:0 0 16px;padding:0}
 .loopstrip li{--c:var(--border-2);display:flex;flex-direction:column;gap:6px;align-items:flex-start;padding:10px 10px 9px;border-radius:10px;background:var(--surface);border:1px solid var(--border);border-top:2px solid var(--c);font-size:12.5px;color:var(--text-3);min-width:0}
 .loopstrip li b{font:500 11px var(--mono);color:var(--c)}
+.loopstrip li.wait b,.leg.wait .dotc b{color:var(--text-2)}
+@media(max-width:640px){#tab-health th:nth-child(n+3):nth-child(-n+4),#tab-health td:nth-child(n+3):nth-child(-n+4){display:none}}
+@media(max-width:640px){#tab-projects th{white-space:normal;line-height:1.3}#projectsBody .what .mono{max-width:80px}#tab-projects th,#tab-projects td{padding-left:8px;padding-right:8px}}
+@media(max-width:640px){#jobsBody .linkbtn{white-space:normal;overflow-wrap:anywhere}}
+@media(max-width:640px){#tab-jobs th:nth-child(n+4):nth-child(-n+5),#tab-jobs td:nth-child(n+4):nth-child(-n+5){display:none}}
 .loopstrip li span{color:var(--text-2);overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .loopstrip li.done{--c:var(--green)}.loopstrip li.now{--c:var(--accent)}.loopstrip li.waits,.loopstrip li.paused{--c:var(--amber)}.loopstrip li.parked{--c:var(--red)}
 .loopstrip li.now span,.loopstrip li.waits span{color:var(--text)}
@@ -459,7 +464,8 @@ video{width:100%;border-radius:10px;background:var(--surface-2)}
 .xrow:hover{background:var(--surface)}
 .xrow .nm{flex:1;font-size:14px;line-height:1.3}
 .xrow .nm small{display:block;font-size:12.5px;color:var(--text-3);margin-top:2px}
-.xrow .nm small.need{font-size:11.5px;opacity:.75;font-family:var(--mono)}
+.xrow .nm small.xneed{font-size:11.5px;opacity:.75;font-family:var(--mono)}
+.xrow .mins{white-space:nowrap}
 .st{font-size:13px;color:var(--text-3);display:flex;align-items:center;gap:8px}
 .st.ok{color:var(--text-2)}.st.warn{color:var(--amber)}
 .on-s{display:inline-flex;align-items:center;gap:6px;color:var(--text-2)}.on-s i{width:6px;height:6px;border-radius:50%;background:var(--green)}
@@ -806,6 +812,7 @@ function applyDemoChrome() {
 const projMenu = $('projMenu');
 function projLabel() { return `${svg(project.demo ? 'play' : 'folder', 14)}<span class="nm">${esc(project.name)}</span>${project.demo ? '<span class="demo-tag">Demo</span>' : ''}${svg('down', 12, 2)}`; }
 function renderSwitcher() {
+  if (lastHealth) renderHealth(lastHealth);
   $('projBtn').innerHTML = projLabel();
   const real = (projectsData && projectsData.projects) || [];
   projMenu.innerHTML = `<h6>Projects</h6>${real.map(p => `<button role="menuitem" data-pick="${esc(p.name)}" aria-current="${!project.demo && project.name === p.name}">${svg('folder', 14)}<span class="nm">${esc(p.name)}</span></button>`).join('')}<h6>Try it</h6><button role="menuitem" data-pick="${DEMO_NAME}" data-demo="1" aria-current="${project.demo}">${svg('play', 14)}<span class="nm">${DEMO_NAME}</span><span class="demo-tag">Demo</span></button><h6></h6><button role="menuitem" data-tab="start" data-goto-add="1">${svg('plus', 14)}<span class="nm">Add project</span></button>`;
@@ -1259,7 +1266,7 @@ function renderJobPage(d) {
     return `<div class="leg ${st || 'wait'}"><div class="dotc"><b>${i + 1}</b><i></i></div><div class="card">
       <div class="card-head"><h3>${esc(l.name)}</h3><span class="who">${esc(l.who)}</span><span class="tag ${LEG_TONE[st]}">${esc(t(LEG_WORD[st]))}</span></div>
       ${l.file ? `<div class="mono muted">${esc(l.file)}</div>` : ''}
-      ${l.excerpt ? `<pre>${esc(l.excerpt)}</pre>` : (l.file && st ? '<p class="muted" style="margin-top:8px">No file yet</p>' : '')}
+      ${l.excerpt ? `<pre>${esc(l.excerpt)}</pre>` : (st === 'done' ? `<p class="muted" style="margin-top:8px">${esc(t(l.key === 'merge' ? 'Done.' : 'Done. Nothing was written down for this step.'))}</p>` : l.file && st ? '<p class="muted" style="margin-top:8px">No file yet</p>' : '')}
       ${(l.tags || []).length ? `<div class="row" style="margin-top:12px">${l.tags.map(x => `<span class="tag">${esc(x)}</span>`).join('')}</div>` : ''}</div></div>`;
   }).join('');
 }
@@ -1287,12 +1294,11 @@ const RESULT_TONE = { pass: 'success', fail: 'danger' };
 const statTile = (l, v, tone) => `<div class="stat tone-${tone}"><span class="label">${esc(t(l))}</span><span class="value">${esc(v)}</span></div>`;
 function renderWorkshop(w) {
   if (!w || !w.ok) return;
-  $('howworksBody').innerHTML = (w.playbook || []).map(s => `<div class="card recipe"><h3>${esc(label(String(s.name).replace(/-/g, ' ')))}</h3><p>${esc(s.description || 'No description yet.')}</p><span class="mono muted">${esc(s.folder)}</span></div>`).join('') || '<div class="card empty">This project has no skills yet.</div>';
+  $('howworksBody').innerHTML = (w.playbook || []).map(s => `<div class="card recipe"><h3>${esc(label(String(s.name).replace(/-/g, ' ')))}</h3>${s.description ? `<p>${esc(s.description)}</p>` : ''}<span class="mono muted">${esc(s.folder)}</span></div>`).join('') || '<div class="card empty">This project has no skills yet.</div>';
   $('lessonsBody').innerHTML = (w.lessons || []).map(l => `<tr><td class="muted">${esc(l.date)}</td><td class="mono">${esc(l.job)}</td><td>${esc(l.text)}</td></tr>`).join('') || emptyRow(3, 'No lessons yet. They appear here after a job teaches Reins something.');
-  const checks = w.checks || [];
+  const checks = (w.checks || []).filter(c => c.proves);
   const failed = checks.filter(c => c.result === 'fail').length;
   const notRun = checks.filter(c => c.result === 'not run').length;
-  $('tab-checks').classList.toggle('no-proves', !checks.some(c => c.proves));
   $('checksSummary').innerHTML = statTile('Checks', checks.length, 'info') + statTile('Pass', checks.length - failed - notRun, 'success') + statTile('Fail', failed, failed ? 'danger' : 'muted') + statTile('Not run', notRun, notRun ? 'warning' : 'muted');
   $('checksBody').innerHTML = checks.map(c => `<tr><td class="mono">${esc(c.name)}</td><td class="proves">${esc(c.proves)}</td><td><span class="tag ${RESULT_TONE[c.result] || ''}">${esc(t(label(c.result)))}</span></td><td class="muted">${esc(c.detail)}</td></tr>`).join('') || emptyRow(4, 'No checks yet. Add checks/name.sh. It exits 0 on pass.');
   const ruleCards = [];
@@ -1358,9 +1364,12 @@ function renderPlans(plansData) {
   $('countPlans').textContent = rows.length || '';
   $('plansBody').innerHTML = plans.map(p => `<tr><td class="what"><b>${esc(planName(p))}</b><span class="mono muted">plans/${esc(p.id)}/plan.md</span></td><td>${riskTag(p.risk)}</td><td><span class="tag ${DECISION_TONE[p.decision] || ''}">${esc(t(label(p.decision)))}</span></td><td class="num">${p.decision === 'pending' ? `<button class="btn sm" data-plan-id="${esc(p.id)}" data-plan-mode="approve"${planBlocked(p) ? ' disabled' : ''}>${esc(t('Approve'))}</button>` : ''}</td></tr>`).join('') || emptyRow(4, 'No plans yet. Describe a change on this page to start one.');
 }
+let lastHealth = null;
 function renderHealth(h) {
+  lastHealth = h;
   const stale = h.stale_jobs || [], workers = h.active_jobs || [];
   const chip = $('healthChip');
+  chip.hidden = project.demo || !project.launch;
   const idle = !workers.length && !stale.length;
   chip.className = 'tag ' + (idle ? '' : h.ok ? 'success' : 'danger');
   chip.textContent = idle ? t('Nothing running yet') : h.ok ? t('All workers healthy') : `${stale.length} ${t(stale.length === 1 ? 'worker needs attention' : 'workers need attention')}`;
@@ -1394,9 +1403,10 @@ async function loadProjects() {
   if (!res || !res.ok) return;
   projectsData = res;
   renderSwitcher();
-  const statuses = ['ready', 'building', 'checking', 'review', 'verified', 'merge_queue', 'paused', 'parked', 'stopped', 'done'];
-  const rows = (res.projects || []).map(p => `<tr><td class="what"><b>${esc(p.name)}</b><span class="mono muted">${esc(p.path)}</span></td><td class="num">${esc(p.week_tokens)}</td>${statuses.map(s => `<td class="num">${esc((p.jobs || {})[s] || 0)}</td>`).join('')}</tr>`).join('');
-  $('projectsBody').innerHTML = `<div class="tablewrap"><table><thead><tr><th>${esc(t('Project'))}</th><th class="num">${esc(t('Tokens this week'))}</th>${statuses.map(s => `<th class="num">${esc(t(label(s)))}</th>`).join('')}</tr></thead><tbody>${rows || emptyRow(12, 'No projects yet. Add one from Getting started.')}</tbody></table></div>`;
+  const sum = (p, names) => names.reduce((n, s) => n + Number((p.jobs || {})[s] || 0), 0);
+  const groups = [['Waiting on you', ['inbox', 'verified', 'paused', 'parked']], ['Running', ['ready', 'building', 'checking', 'review', 'merge_queue']], ['Done', ['done']]];
+  const rows = (res.projects || []).map(p => `<tr><td class="what"><b>${esc(p.name)}</b><span class="mono muted">${esc(p.path)}</span></td><td class="num">${esc(p.week_tokens)}</td>${groups.map(g => `<td class="num">${sum(p, g[1])}</td>`).join('')}</tr>`).join('');
+  $('projectsBody').innerHTML = `<div class="tablewrap"><table><thead><tr><th>${esc(t('Project'))}</th><th class="num">${esc(t('Tokens this week'))}</th>${groups.map(g => `<th class="num">${esc(t(g[0]))}</th>`).join('')}</tr></thead><tbody>${rows || emptyRow(5, 'No projects yet. Add one from Getting started.')}</tbody></table></div>`;
 }
 
 /* ---------- Getting started ---------- */
@@ -1481,7 +1491,7 @@ function stepHtml(s, n, open) {
 function extraRow(id) {
   const g = GUIDES[id], s = gState(id);
   const st = s === 'checking' ? '<span class="st"><span class="spin"></span></span>' : s === 'ok' ? '<span class="st ok"><span class="on-s"><i></i>On</span></span>' : '<span class="st">Set up</span>';
-  return `<button class="xrow" data-guide="${id}" type="button"><span class="ic">${svg(g.icon, 15)}</span><span class="nm">${esc(g.name)}<small>${esc(g.what)}</small><small class="need">${esc(g.need)} · ${g.mins}</small></span>${st}<span class="muted">${svg('chev', 12, 2)}</span></button>`;
+  return `<button class="xrow" data-guide="${id}" type="button"><span class="ic">${svg(g.icon, 15)}</span><span class="nm">${esc(g.name)}<small>${esc(g.what)}</small><small class="xneed">${esc(g.need)} · <span class="mins">${esc(g.mins)}</span></small></span>${st}<span class="muted">${svg('chev', 12, 2)}</span></button>`;
 }
 function addProjectBody() {
   const a = addState, pv = a.preview;

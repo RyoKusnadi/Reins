@@ -1,3 +1,8 @@
+---
+name: secrets
+description: Keeps keys out of the AI's hands. Checks the OS keychain without printing a key, injects one key into a single command and scrubs leaks from its output, makes the canary token, and scans for secrets in three gates.
+---
+
 # Secrets Skill (Step 8a)
 
 Plain-code tools for key isolation, canary leak detection, and three-gate secret scanning.
