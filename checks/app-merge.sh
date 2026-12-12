@@ -188,6 +188,9 @@ res = refused("good", "a dirty main")
 check("uncommitted" in res["error"], f"dirty main reason: {res['error']}")
 git("checkout", "--", "shared.txt")
 
+# notes the app itself writes in the main copy (a plan decision) never block Merge
+(repo / "plans" / "good" / "progress.md").write_text("# Progress: good\n\nEdited by hand after the plan was approved.\n")
+
 # a good merge
 head = git("rev-parse", "main")
 st, res = merge("good")

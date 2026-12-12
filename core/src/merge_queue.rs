@@ -673,7 +673,11 @@ pub fn button_merge(repo: &Path, job_id: &str) -> Result<Value, (u16, String)> {
         return Err((409, "The project is not on its main branch, so nothing was merged.".to_string()));
     }
     let dirty = safe_git(repo, &["status", "--porcelain", "--untracked-files=no"]).map_err(|e| (500, e))?;
-    if !dirty.status.success() || !dirty.stdout.is_empty() {
+    let notes_only = ["plans/", "research/", "reviews/", "memory/", "harness-map/"];
+    let code_changed = String::from_utf8_lossy(&dirty.stdout)
+        .lines()
+        .any(|l| !notes_only.iter().any(|dir| l.get(3..).map(|p| p.trim_matches('"').starts_with(dir)).unwrap_or(false)));
+    if !dirty.status.success() || code_changed {
         return Err((409, "The project has uncommitted changes, so nothing was merged. Save or undo them first.".to_string()));
     }
     let before = git_rev(repo, "HEAD").map_err(|e| (500, e))?;
