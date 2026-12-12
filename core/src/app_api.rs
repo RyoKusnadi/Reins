@@ -1813,8 +1813,10 @@ fn handle_brief_video(
 }
 
 pub(crate) fn run_command_with_timeout(cmd: &mut Command, timeout_secs: u64) -> Result<(i32, String), String> {
-    cmd.stdout(Stdio::piped()).stderr(Stdio::null());
+    use std::os::unix::process::CommandExt;
+    cmd.stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0);
     let mut child = cmd.spawn().map_err(|e| format!("spawn command: {e}"))?;
+    let group = child.id() as i32;
     let mut out_pipe = child.stdout.take().ok_or("missing stdout pipe")?;
     let reader = thread::spawn(move || {
         let mut s = String::new();
@@ -1830,9 +1832,11 @@ pub(crate) fn run_command_with_timeout(cmd: &mut Command, timeout_secs: u64) -> 
             }
             Ok(None) => {
                 if Instant::now() >= deadline {
+                    unsafe {
+                        kill(-group, 9);
+                    }
                     let _ = child.kill();
                     let _ = child.wait();
-                    let _ = reader.join();
                     return Err("command timed out".to_string());
                 }
                 thread::sleep(Duration::from_millis(25));

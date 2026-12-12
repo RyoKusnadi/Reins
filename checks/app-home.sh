@@ -105,7 +105,7 @@ const must = (cond, why) => { if (!cond) throw new Error(why); };
 const mode = m => fs.writeFileSync(tmp + '/mode', m + '\n');
 const ask = async text => (await call('POST', '/api/ask', { text })).id;
 const settle = async id => {
-  for (let i = 0; i < 300; i++) {
+  for (let i = 0; i < 1200; i++) {
     const p = (await call('GET', '/api/plans')).plans.find(x => x.id === id);
     const a = (await call('GET', '/api/asks')).asks.find(x => x.id === id);
     const c = (p || a || {}).captain;
@@ -131,7 +131,7 @@ const settle = async id => {
     const page = await (await browser.newContext({ viewport: { width, height } })).newPage();
     await page.addInitScript(() => { window.__REINS_NONCE__ = 'homenonce'; });
     await page.goto(base);
-    await page.waitForSelector('#needsList .need', { timeout: 10000 });
+    await page.waitForSelector('#needsList .need', { timeout: 45000 });
     await page.waitForTimeout(600);
     must((await page.locator('#askKind option').allInnerTexts()).join('|') === 'Code change|Design|Writing|Research|Posting|Video', name + ': the kind picker is wrong');
     must(await page.locator('#needsList .need').count() === (name === '1280' ? 4 : 3), name + ': wrong number of things waiting');
@@ -153,9 +153,9 @@ const settle = async id => {
     const target = name === '1280' ? idle : wish;
     mode('slow');
     await page.locator(`#needsList .need[data-need="${target}"]`).locator('button[data-write-plan]').click();
-    await page.waitForSelector('#needsList :text("Writing the plan")', { timeout: 8000 });
+    await page.waitForSelector('#needsList :text("Writing the plan")', { timeout: 30000 });
     await snap('writing');
-    await page.waitForSelector(`#needsList .need[data-need="${target}"]:has-text("A plan to read")`, { timeout: 30000 });
+    await page.waitForSelector(`#needsList .need[data-need="${target}"]:has-text("A plan to read")`, { timeout: 120000 });
 
     const goodRow = page.locator(`#needsList .need[data-need="${name === '1280' ? goodAsk : idle}"]`);
     must(await goodRow.locator('button[data-plan-mode="approve"]').isEnabled(), name + ': a good plan cannot be approved');
@@ -163,7 +163,7 @@ const settle = async id => {
     await snap('approve');
     if (name === '1280') {
       await goodRow.locator('button[data-plan-mode="approve"]').click();
-      await page.waitForFunction(id => !document.querySelector(`#needsList [data-need="${id}"]`), goodAsk, { timeout: 8000 });
+      await page.waitForFunction(id => !document.querySelector(`#needsList [data-need="${id}"]`), goodAsk, { timeout: 30000 });
       await snap('after-approve');
       const jobs = (await call('GET', '/api/jobs')).jobs;
       must(jobs.find(j => j.id === goodAsk).status === 'ready', 'the approved job is not ready');

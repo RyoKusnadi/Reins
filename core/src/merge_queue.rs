@@ -117,25 +117,25 @@ fn lock_verified_for_speed2(repo: &Path, job_id: &str) -> bool {
     };
     let plan_path = repo.join("plans").join(job_id).join("plan.md");
     if plan_path.is_file() {
-        let Ok(out) = Command::new(&lock_job)
-            .env("REINS_MAIN", repo)
-            .args([
-                "--job",
-                job_id,
-                "--repo",
-                repo.to_str().unwrap_or("."),
-                "--verify",
-                plan_path.to_str().unwrap_or("."),
-            ])
-            .output()
-        else {
-            return false;
-        };
-        if !out.status.success() {
-            return false;
-        }
+        return run_lock_verify(repo, &lock_job, job_id, &plan_path, SUBPROCESS_SECONDS);
     }
     true
+}
+
+/// Every subprocess a merge guard runs gets a time limit, so a page read can never hang on one.
+const SUBPROCESS_SECONDS: u64 = 15;
+
+fn run_lock_verify(repo: &Path, lock_job: &Path, job_id: &str, plan_path: &Path, seconds: u64) -> bool {
+    let mut cmd = Command::new(lock_job);
+    cmd.env("REINS_MAIN", repo).args([
+        "--job",
+        job_id,
+        "--repo",
+        repo.to_str().unwrap_or("."),
+        "--verify",
+        plan_path.to_str().unwrap_or("."),
+    ]);
+    matches!(crate::app_api::run_command_with_timeout(&mut cmd, seconds), Ok((0, _)))
 }
 
 fn rerated_risk(repo: &Path, job: &Job, target_head: &str) -> String {
@@ -429,16 +429,19 @@ fn approvers_allow_merge(repo: &Path, job_id: &str, risk: &str, commit: &str) ->
     let Ok(script) = github_pr_script() else {
         return false;
     };
+    run_approvers_script(repo, &script, job_id, risk, commit, SUBPROCESS_SECONDS)
+}
+
+/// Asks GitHub (through the script) whether the approvers said yes. A slow answer counts as "not yet".
+fn run_approvers_script(repo: &Path, script: &Path, job_id: &str, risk: &str, commit: &str, seconds: u64) -> bool {
     let mut cmd = Command::new("python3");
     crate::captain::clean_env(&mut cmd)
         .arg("-I")
-        .arg(&script)
+        .arg(script)
         .arg("--repo")
         .arg(repo)
         .args(["approved", "--job", job_id, "--risk", risk, "--commit", commit]);
-    cmd.output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    matches!(crate::app_api::run_command_with_timeout(&mut cmd, seconds), Ok((0, _)))
 }
 
 pub fn run_merge_queue(repo: &Path, target_branch: &str) -> Result<Value, String> {
@@ -660,7 +663,41 @@ fn merge_guard(repo: &Path, job: &Job) -> Result<(), String> {
 pub fn merge_readiness(repo: &Path, job_id: &str) -> Result<(), String> {
     let board = load_board(repo)?;
     let job = board.find(job_id).ok_or_else(|| format!("job '{job_id}' not found on board"))?;
-    merge_guard(repo, job)
+    let tip = git_rev(repo, &format!("job/{}", job.id)).unwrap_or_default();
+    let stamp = |rel: PathBuf| {
+        fs::metadata(repo.join(rel))
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    };
+    let key = format!(
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        repo.display(),
+        job.id,
+        job.status,
+        job.commit_hash,
+        tip,
+        stamp(PathBuf::from("plans").join(&job.id).join("plan.md")),
+        stamp(PathBuf::from(".reins").join("locks").join(format!("{}.json", job.id))),
+        stamp(PathBuf::from("reviews").join(format!("{}.rounds", job.id))),
+        stamp(PathBuf::from(".reins").join("settings.json")),
+    );
+    static CACHE: std::sync::Mutex<Vec<(String, std::time::Instant, Result<(), String>)>> = std::sync::Mutex::new(Vec::new());
+    if let Ok(cache) = CACHE.lock() {
+        if let Some((_, at, res)) = cache.iter().find(|(k, _, _)| *k == key) {
+            if at.elapsed().as_secs() < 20 {
+                return res.clone();
+            }
+        }
+    }
+    let res = merge_guard(repo, job);
+    if let Ok(mut cache) = CACHE.lock() {
+        cache.retain(|(k, at, _)| *k != key && at.elapsed().as_secs() < 20);
+        cache.push((key, std::time::Instant::now(), res.clone()));
+    }
+    res
 }
 
 /// The project's main branch: origin's default if set, else `main_branch` in .reins/settings.json, else "main", else "master".
@@ -969,6 +1006,29 @@ mod approver_tests {
         let d = repo_with_settings(r#"{"hands": {"github": {"on": false}}}"#);
         assert!(!github_on(&d));
         assert!(approvers_allow_merge(&d, "demo", "low", "abc"));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_slow_approver_check_is_stopped_at_its_time_limit() {
+        let d = repo_with_settings(r#"{"hands": {"github": {"on": true}}}"#);
+        let script = d.join("slow.py");
+        fs::write(&script, "import time\ntime.sleep(30)\n").unwrap();
+        let start = std::time::Instant::now();
+        assert!(!run_approvers_script(&d, &script, "demo", "low", "abc", 1));
+        assert!(start.elapsed().as_secs() < 10);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_slow_lock_check_is_stopped_at_its_time_limit() {
+        let d = temp_dir("lock-slow-test").unwrap();
+        let script = d.join("slow-lock");
+        fs::write(&script, "#!/bin/sh\nsleep 30\n").unwrap();
+        let _ = Command::new("chmod").arg("+x").arg(&script).status();
+        let start = std::time::Instant::now();
+        assert!(!run_lock_verify(&d, &script, "demo", &d.join("plan.md"), 1));
+        assert!(start.elapsed().as_secs() < 10);
         let _ = fs::remove_dir_all(&d);
     }
 
