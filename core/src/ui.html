@@ -1400,7 +1400,7 @@ async function stopAction(btn) {
 document.addEventListener('click', e => { const b = e.target.closest('button[data-stop-act]'); if (b) stopAction(b); });
 function jobRow(j) {
   if (j.status === 'parked') {
-    return needRow('list', `<b class="mono">${esc(j.id)}</b>${stopBlock(j.id, j.stop)}`, `<div class="need-act"><button class="sec sm" data-job-id="${esc(j.id)}">${esc(t('Look'))}</button></div>`, j.id);
+    return needRow('list', `<button class="linkbtn mono" data-job-id="${esc(j.id)}">${esc(j.id)}</button>${stopBlock(j.id, j.stop)}`, '', j.id);
   }
   if (j.status === 'verified') {
     const ok = j.can_merge !== false;
@@ -1729,7 +1729,7 @@ async function refreshAll(forceAll = true) {
       $('speedsSummary').innerHTML = ['low', 'medium', 'high'].map(r => `<span class="tag ${r}" title="${esc(t('Streak'))} ${esc(sp[r]?.streak ?? 0)}">${esc(t(titleCase(r)))} · ${esc(t('Speed'))} ${esc(sp[r]?.speed ?? 1)}</span>`).join('');
       const jobs = jobsData.jobs || [];
       realJobs = jobs; projectJobCount = jobs.length;
-      $('countJobs').textContent = jobs.filter(j => j.status === 'parked' || j.status === 'paused').length || '';
+      $('countJobs').textContent = project.demo ? '' : jobs.filter(j => j.status === 'parked' || j.status === 'paused').length || '';
       $('jobsBody').innerHTML = jobs.map(j => `<tr><td><button class="linkbtn mono" data-job-id="${esc(j.id)}">${esc(j.id)}</button>${j.note ? `<div class="muted">${esc(j.note)}</div>` : ''}</td><td>${statusTag(j.status)}</td><td>${riskTag(j.risk)}</td><td class="mono">${esc((j.areas || []).join(', '))}</td><td>${esc(j.owner || '-')}</td><td class="num">${j.status === 'parked' ? `<button class="sec sm" data-job-id="${esc(j.id)}">${esc(t('Look'))}</button>` : (j.status === 'inbox' || j.status === 'paused') ? `<button class="sec sm" data-ready-id="${esc(j.id)}">${esc(t('Ready'))}</button>` : ''}</td></tr>`).join('') || emptyRow(6, 'No jobs yet. Describe a change on Home to start one.');
       renderSideJobs();
       renderMerging(jobs);

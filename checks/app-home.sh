@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.." || exit 1
 root=$PWD
 fail() { echo "$1"; exit 1; }
 
-cargo build --offline --manifest-path core/Cargo.toml --bin reins-app >/dev/null 2>&1 || fail "cargo build reins-app failed"
+cargo build --offline --manifest-path core/Cargo.toml --bins >/dev/null 2>&1 || fail "cargo build reins-app failed"
 bin="$root/core/target/debug/reins-app"
 modules=${REINS_NODE_MODULES:-$(npm root -g 2>/dev/null)}
 [ -f "$modules/playwright/index.js" ] || fail "Playwright is not installed (looked in ${modules:-nowhere}); a human installs it"
@@ -114,6 +114,78 @@ const settle = async id => {
   }
   throw new Error('plan never finished: ' + id);
 };
+const { execFileSync } = require('child_process');
+async function e1Screens(browser, tmp, shots) {
+  const repo = tmp + '/repo', board = process.argv[6];
+  const sha = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD']).toString().trim();
+  const b = (...a) => execFileSync(board, ['--repo', repo, ...a]).toString();
+  const stopped = (id, sign, reason) => {
+    b('add', id, '--risk', 'low', '--areas', id + '.txt');
+    b('transition', id, 'parked');
+    fs.mkdirSync(repo + '/.reins/state', { recursive: true });
+    fs.writeFileSync(`${repo}/.reins/state/${id}.json`, JSON.stringify({ status: `stopped (sign ${sign})`, reason }));
+    fs.mkdirSync(`${repo}/plans/${id}`, { recursive: true });
+    fs.writeFileSync(`${repo}/plans/${id}/report.md`, `# Report\n\nRound 3 still failed on ${id}.\n`);
+  };
+  stopped('stuck-two', '2', 'Stuck: reached round cap');
+  stopped('plan-broke', '1', 'The plan no longer fits the files');
+  stopped('wants-hooks', '3', 'This changes the tripwires folder');
+  b('add', 'held-one', '--risk', 'low', '--areas', 'held.txt');
+  b('transition', 'held-one', 'verified', '--commit', sha);
+  const git = (...a) => execFileSync('git', ['-C', repo, ...a]).toString().trim();
+  git('checkout', '-q', '-b', 'job/in-line');
+  fs.writeFileSync(repo + '/line.txt', 'work\n');
+  git('add', 'line.txt');
+  git('-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'line work');
+  const lineSha = git('rev-parse', 'HEAD');
+  git('checkout', '-q', 'main');
+  b('add', 'in-line', '--risk', 'low', '--areas', 'line.txt');
+  b('transition', 'in-line', 'verified', '--commit', lineSha);
+  b('enqueue', 'in-line', '--commit', lineSha);
+  for (const [name, width, height] of [['1280', 1280, 900], ['390', 390, 844]]) {
+    const page = await (await browser.newContext({ viewport: { width, height } })).newPage();
+    await page.addInitScript(() => { window.__REINS_NONCE__ = 'homenonce'; });
+    await page.goto(base);
+    await page.waitForSelector('#needsList .stopbox', { timeout: 20000 });
+    await page.waitForTimeout(500);
+    const snap = async n => { if (shots) await page.screenshot({ path: `${shots}/${n}-${name}.png`, fullPage: true }); };
+    const card = id => page.locator(`#needsList .need[data-need="${id}"]`);
+    for (const [id, sign] of [['stuck-two', '2'], ['plan-broke', '1'], ['wants-hooks', '3']]) {
+      const c = card(id);
+      must(await c.count() === 1, `${name}: Home has no stop card for ${id}`);
+      must(await c.locator(`[data-stop-sign="${sign}"]`).innerText().then(t => t.trim() === 'Stop sign ' + sign), `${name}: ${id} shows the wrong stop sign number`);
+      const acts = (await c.locator('button[data-stop-act]').allInnerTexts()).join('|');
+      must(acts === 'Change the plan|Try again|Drop job', `${name}: ${id} stop actions are "${acts}"`);
+      must(await c.locator('.need-act button', { hasText: 'Look' }).count() === 0, `${name}: ${id} still has a Look button that wraps`);
+      const tops = await c.locator('button[data-stop-act]').evaluateAll(els => els.map(e => Math.round(e.getBoundingClientRect().top)));
+      must(name === '390' || new Set(tops).size === 1, `${name}: the stop actions of ${id} are not in one row`);
+      must(await c.locator('button.linkbtn[data-job-id]').count() === 1, `${name}: the title of ${id} does not open the job`);
+    }
+    must((await card('stuck-two').innerText()).includes('Round 3 still failed'), name + ': the stop report is not shown');
+    must(await card('stuck-two').locator('.only-you').count() === 0, name + ': sign 2 shows "Only you can do this"');
+    const only = card('wants-hooks').locator('.only-you');
+    must(await only.count() === 1 && (await only.innerText()).includes('Only you can do this') && (await only.innerText()).includes('REINS_HANDS_ON=1'), name + ': sign 3 lacks the "Only you can do this" card');
+    await snap('stop-cards');
+
+    await page.locator('#needsList .need[data-need="stuck-two"] button.linkbtn[data-job-id]').click();
+    await page.waitForSelector('#jobStop', { timeout: 10000 });
+    const banner = page.locator('#jobStop');
+    must((await banner.locator('[data-stop-sign]').innerText()).trim() === 'Stop sign 2', name + ': the parked banner has the wrong sign');
+    must((await banner.locator('button[data-stop-act]').allInnerTexts()).join('|') === 'Change the plan|Try again|Drop job', name + ': the parked banner actions are wrong');
+    await snap('parked-banner');
+
+    await page.evaluate(() => showView('jobs'));
+    await page.waitForSelector('#mergingBody [data-merge-row]', { timeout: 10000 });
+    const lane = page.locator('#mergingLane');
+    must(await lane.locator('[data-merge-row="in-line"]').innerText().then(t => t.includes('Next in line')), name + ': the Merging lane does not show the queued job');
+    must(await lane.locator('[data-merge-row="held-one"] button[data-enqueue-job]').count() === 1, name + ': the Merging lane has no Add to the line button');
+    await snap('merging-lane');
+
+    await page.evaluate(() => { project = { demo: true, name: DEMO_NAME, launch: false }; renderSwitcher(); showView('jobs'); });
+    await page.waitForTimeout(700);
+    must((await page.locator('#countJobs').innerText()).trim() === '', name + ': the demo Jobs badge shows the real count: ' + await page.locator('#countJobs').innerText());
+  }
+}
 (async () => {
   const idle = await ask('Add a help page with the opening hours');
   const failedAsk = await ask('Add a dark mode switch to the settings page');
@@ -169,11 +241,12 @@ const settle = async id => {
       must(jobs.find(j => j.id === goodAsk).status === 'ready', 'the approved job is not ready');
     }
   }
+  await e1Screens(browser, tmp, shots);
   await browser.close();
 })().catch(e => { console.log('FAIL ' + e.message); process.exit(1); });
 JS
 [ -n "${REINS_SHOTS:-}" ] && mkdir -p "$REINS_SHOTS"
-out=$(node "$tmp/drive.js" "$modules" "http://127.0.0.1:$(cat "$tmp/port")" "$tmp" "${REINS_SHOTS:-}" 2>&1)
+out=$(node "$tmp/drive.js" "$modules" "http://127.0.0.1:$(cat "$tmp/port")" "$tmp" "${REINS_SHOTS:-}" "$root/core/target/debug/reins-board" 2>&1)
 case "$out" in
   *FAIL*) echo "$out" | tail -n 1; exit 1 ;;
 esac
