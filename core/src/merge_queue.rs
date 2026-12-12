@@ -656,6 +656,14 @@ pub fn merge_readiness(repo: &Path, job_id: &str) -> Result<(), String> {
     merge_guard(repo, job)
 }
 
+/// True when `git status --porcelain` output lists a change outside the notes folders.
+fn code_changed(porcelain: &[u8]) -> bool {
+    let notes_only = ["plans/", "research/", "reviews/", "memory/", "harness-map/"];
+    String::from_utf8_lossy(porcelain)
+        .lines()
+        .any(|l| !notes_only.iter().any(|dir| l.get(3..).map(|p| p.trim_matches('"').starts_with(dir)).unwrap_or(false)))
+}
+
 /// The Merge button. One human click merges one verified job, holding the board lock the whole time,
 /// so the queue and a second click can never merge the same job.
 pub fn button_merge(repo: &Path, job_id: &str) -> Result<Value, (u16, String)> {
@@ -670,11 +678,7 @@ pub fn button_merge(repo: &Path, job_id: &str) -> Result<Value, (u16, String)> {
         return Err((409, "The project is not on its main branch, so nothing was merged.".to_string()));
     }
     let dirty = safe_git(repo, &["status", "--porcelain", "--untracked-files=no"]).map_err(|e| (500, e))?;
-    let notes_only = ["plans/", "research/", "reviews/", "memory/", "harness-map/"];
-    let code_changed = String::from_utf8_lossy(&dirty.stdout)
-        .lines()
-        .any(|l| !notes_only.iter().any(|dir| l.get(3..).map(|p| p.trim_matches('"').starts_with(dir)).unwrap_or(false)));
-    if !dirty.status.success() || code_changed {
+    if !dirty.status.success() || code_changed(&dirty.stdout) {
         return Err((409, "The project has uncommitted changes, so nothing was merged. Save or undo them first.".to_string()));
     }
     let before = git_rev(repo, "HEAD").map_err(|e| (500, e))?;
@@ -785,6 +789,22 @@ pub fn undo_merge(repo: &Path, job_id: &str, target_branch: &str) -> Result<Valu
         return Err(format!("job '{job_id}' has no merge to undo"));
     }
 
+    let inside = safe_git(repo, &["merge-base", "--is-ancestor", &job_snap.merge_commit, target_branch])?;
+    if !inside.status.success() {
+        return Err(format!(
+            "merge {} is no longer in {target_branch}, so there is nothing to undo",
+            job_snap.merge_commit
+        ));
+    }
+    let dirty = safe_git(repo, &["status", "--porcelain", "--untracked-files=no"])?;
+    if !dirty.status.success() || code_changed(&dirty.stdout) {
+        return Err("The project has uncommitted changes, so nothing was undone. Save or undo them first.".to_string());
+    }
+    let merge_parent2 = safe_git(repo, &["rev-parse", "--verify", &format!("{}^2", job_snap.merge_commit)])?;
+    let was_clean_merge = merge_parent2.status.success()
+        && !job_snap.commit_hash.is_empty()
+        && String::from_utf8_lossy(&merge_parent2.stdout).trim() == job_snap.commit_hash;
+
     let co = safe_git(repo, &["checkout", "-q", target_branch])?;
     if !co.status.success() {
         return Err(format!(
@@ -810,6 +830,9 @@ pub fn undo_merge(repo: &Path, job_id: &str, target_branch: &str) -> Result<Valu
 
     if job_snap.auto_merged {
         speeds.demote(&eff_risk);
+        save_speeds(repo, &speeds)?;
+    } else if was_clean_merge {
+        speeds.undo_clean(&eff_risk);
         save_speeds(repo, &speeds)?;
     }
 

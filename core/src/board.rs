@@ -257,6 +257,14 @@ impl Speeds {
         }
     }
 
+    pub fn undo_clean(&mut self, risk: &str) {
+        let rs = self.get_mut(risk);
+        rs.streak = rs.streak.saturating_sub(1);
+        if risk != "high" && rs.streak < 20 {
+            rs.speed = 1;
+        }
+    }
+
     pub fn reset_streak(&mut self, risk: &str) {
         let rs = self.get_mut(risk);
         rs.streak = 0;

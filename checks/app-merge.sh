@@ -257,6 +257,31 @@ git("checkout", "--", "memory/lessons.md")
 r = run(board, "--repo", str(repo), "enqueue", "good", "--commit", git("rev-parse", "job/good"))
 check(r.returncode != 0, "the queue took a job that Undo parked")
 check(board_job("good")["status"] == "parked", "a refused enqueue changed the parked job")
+
+# Part C review 4: Undo only reverts a merge that is still in main's history, with main clean, and takes back the streak entry.
+def low_streak():
+    return json.loads(speeds.read_text())["low"]["streak"] if speeds.exists() else 0
+
+make_job("und1")
+streak_before = low_streak()
+st, res = merge("und1")
+check(st == 200, f"und1 merge got {st} {res}")
+merged_sha = git("rev-parse", "main")
+check(low_streak() == streak_before + 1, "the clean merge did not add a streak entry")
+(repo / "shared.txt").write_text("edited by hand\n")
+head_dirty = git("rev-parse", "main")
+st, res = call("POST", "/api/jobs/und1/undo")
+check(st == 409, f"undo with code edits on main got {st} {res}")
+check(git("rev-parse", "main") == head_dirty and (repo / "shared.txt").read_text() == "edited by hand\n", "a refused undo touched main")
+git("checkout", "--", "shared.txt")
+git("reset", "-q", "--hard", "HEAD~1")
+st, res = call("POST", "/api/jobs/und1/undo")
+check(st == 409, f"undo of a merge that is no longer in main got {st} {res}")
+check(board_job("und1")["status"] == "done", "a refused undo changed the job")
+git("reset", "-q", "--hard", merged_sha)
+st, res = call("POST", "/api/jobs/und1/undo")
+check(st == 200, f"undo got {st} {res}")
+check(low_streak() == streak_before, f"undo left the streak at {low_streak()}, not {streak_before}")
 PY
 
 # Undo in another project runs the workshop's record-lesson, never the project's own.
@@ -267,6 +292,7 @@ git -C "$shop" init -q -b main
 printf '{"projects":[{"name":"proj","path":"%s"}]}\n' "$repo" > "$tmp/home2/.reins/projects.json"
 printf '#!/usr/bin/env bash\ntouch "%s/project-script-ran"\n' "$tmp" > "$repo/.agents/skills/memory/record-lesson"
 chmod +x "$repo/.agents/skills/memory/record-lesson"
+git -C "$repo" commit -aqm "project's own record-lesson"
 env -u REINS_HANDS_ON HOME="$tmp/home2" "$app" --repo "$shop" --host 127.0.0.1 --port 0 --port-file "$tmp/port2" --nonce undononce >"$tmp/out2" 2>"$tmp/err2" &
 pid2=$!
 trap '[ -n "$pid2" ] && { kill "$pid2" 2>/dev/null || true; }; cleanup' EXIT
