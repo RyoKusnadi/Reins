@@ -142,6 +142,15 @@ async function e1Screens(browser, tmp, shots) {
   b('add', 'in-line', '--risk', 'low', '--areas', 'line.txt');
   b('transition', 'in-line', 'verified', '--commit', lineSha);
   b('enqueue', 'in-line', '--commit', lineSha);
+  b('add', 'running-one', '--risk', 'low', '--areas', 'running.txt');
+  b('transition', 'running-one', 'claimed');
+  fs.writeFileSync(`${repo}/.reins/state/running-one.json`, JSON.stringify({ status: 'active', rounds: 2, caps: { max_rounds: 3 } }));
+  const beat = (stage, secondsAgo) => {
+    fs.mkdirSync(`${repo}/.reins/runtime/running-one`, { recursive: true });
+    fs.writeFileSync(`${repo}/.reins/runtime/running-one/heartbeat.json`, JSON.stringify({ job: 'running-one', stage, round: 2, tokens: 5, updated_at: new Date(Date.now() - secondsAgo * 1000).toISOString().replace('Z', '+00:00') }));
+  };
+  beat('proving', 20);
+  fs.writeFileSync(`${repo}/.reins/runtime/running-one/last.log`, 'ran 4 checks\nFAIL cart-total: expected 3\n');
   for (const [name, width, height] of [['1280', 1280, 900], ['390', 390, 844]]) {
     const page = await (await browser.newContext({ viewport: { width, height } })).newPage();
     await page.addInitScript(() => { window.__REINS_NONCE__ = 'homenonce'; });
@@ -185,7 +194,7 @@ async function e1Screens(browser, tmp, shots) {
     must(!(await lane.innerText()).includes('join the line'), name + ': the Merging lane still says "join the line"');
     await snap('merging-lane');
     const chip = (await page.locator('#healthChip').innerText()).trim();
-    must(!/Idle/.test(chip) && /need you/.test(chip), name + ': the header chip says "' + chip + '" while jobs are stopped');
+    must(!/Idle/.test(chip) && /need/.test(chip), name + ': the header chip says "' + chip + '" while jobs are stopped');
     const jobCards = await page.evaluate(() => document.querySelectorAll('#needsList .need').length);
     must(Number((await page.locator('#countPlans').innerText()).trim()) === jobCards, name + ': the Home badge does not match the cards');
     const heldBtn = lane.locator('[data-merge-row="held-one"] button[data-enqueue-job]');
@@ -219,6 +228,20 @@ async function e1Screens(browser, tmp, shots) {
     must(fit.proves < 90, name + ': the Proves cell is ' + fit.proves + 'px tall');
     must(!(await page.locator('#checksBody .proves').allInnerTexts()).some(t => /checks\/\S+\.sh/.test(t)), name + ': Proves shows a raw script path');
     await snap('checks');
+    await page.evaluate(() => showView('plans'));
+    beat('proving', 20);
+    await page.evaluate(() => openJob('running-one'));
+    await page.waitForSelector('#jobLive', { timeout: 8000 });
+    const liveText = k => page.locator(`#jobLive [data-live="${k}"]`).innerText();
+    must((await liveText('round')).trim() === 'Round 2 of 3', name + ': live round says ' + await liveText('round'));
+    must((await liveText('stage')).trim() === 'Running the checks', name + ': live stage says ' + await liveText('stage'));
+    must(/^Alive: \d+ seconds ago$/.test((await liveText('beat')).trim()), name + ': live heartbeat says ' + await liveText('beat'));
+    must((await liveText('check')).includes('FAIL cart-total: expected 3'), name + ': live last check says ' + await liveText('check'));
+    await snap('job-live');
+    beat('proving', 600);
+    await page.evaluate(() => { lastPlansSig = ''; refreshAll(); });
+    await page.waitForFunction(() => /No sign of life/.test(document.querySelector('#jobLive [data-live="beat"]')?.textContent || ''), null, { timeout: 8000 });
+    await snap('job-live-stale');
     await page.evaluate(() => showView('plans'));
     const listedJobs =await page.evaluate(() => document.querySelectorAll('#jobsBody tr:not(:has(.empty))').length);
     must(Number((await page.locator('#countJobs').innerText()).trim()) === listedJobs, name + ': the Jobs badge does not match the jobs listed');

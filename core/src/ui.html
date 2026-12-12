@@ -1282,7 +1282,11 @@ function renderJobPage(d) {
   const whyNot = next.action === 'merge' && !mg.ready && mg.why ? `<span class="why">${esc(mg.why)}</span>` : '';
   const where = `<div class="card where" id="jobNext"><span class="kicker">${esc(t('Where it is'))}</span><span class="at">${esc(t(here))}</span><div class="say">${quiet}${undo}${whyNot}</div></div>`;
   const stopCard = j.status === 'parked' ? `<div class="card stop-card" id="jobStop">${stopBlock(j.id, d.stop)}</div>` : '';
-  body.innerHTML = strip + stopCard + where + legs.map((l, i) => {
+  const lv = d.live;
+  const STAGE_WORD = { building: 'Building', proving: 'Running the checks', reviewing: 'Another AI is reviewing', verified: 'Checked', paused: 'Paused', stopped: 'Stopped' };
+  const ageWord = s => s < 0 ? 'unknown' : s < 90 ? `${s} seconds ago` : `${Math.round(s / 60)} minutes ago`;
+  const liveCard = lv ? `<div class="card live-card" id="jobLive"><span class="kicker">${esc(t('Running now'))}</span><div class="row"><span class="tag info" data-live="stage">${esc(t(STAGE_WORD[lv.stage] || titleCase(lv.stage || 'Working')))}</span><span data-live="round">${esc(t('Round'))} ${esc(lv.round)} ${esc(t('of'))} ${esc(lv.max_rounds)}</span><span class="tag ${lv.stale ? 'danger' : 'success'}" data-live="beat">${esc(t(lv.stale ? 'No sign of life' : 'Alive'))}: ${esc(ageWord(lv.age_seconds))}</span></div>${lv.last_check ? `<div class="muted mono" data-live="check">${esc(t('Last check'))}: ${esc(lv.last_check)}</div>` : `<div class="muted" data-live="check">${esc(t('No check has run yet.'))}</div>`}</div>` : '';
+  body.innerHTML = strip + liveCard + stopCard + where + legs.map((l, i) => {
     const st = Object.hasOwn(LEG_WORD, l.state) ? l.state : '';
     return `<div class="leg ${st || 'wait'}"><div class="dotc"><b>${i + 1}</b><i></i></div><div class="card">
       <div class="card-head"><h3>${esc(l.name)}</h3><span class="who">${esc(l.who)}</span><span class="tag ${LEG_TONE[st]}">${esc(t(LEG_WORD[st]))}</span></div>

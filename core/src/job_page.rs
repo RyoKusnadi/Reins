@@ -280,6 +280,53 @@ pub fn stop_info(canon_repo: &Path, job: &Job) -> Value {
     Value::Object(m)
 }
 
+const STALE_HEARTBEAT_SECONDS: i64 = 120;
+
+/// The run in progress, read from the heartbeat file and the job-state file that run-job already writes. Null when no run is on.
+fn live_info(canon_repo: &Path, job: &Job, state: Option<&Value>, now: u64) -> Value {
+    if !matches!(job.status.as_str(), "claimed" | "building" | "checking" | "review") {
+        return Value::Null;
+    }
+    let runtime = Path::new(".reins").join("runtime").join(&job.id);
+    let Some(beat) = json::parse(&read_tail(canon_repo, &runtime.join("heartbeat.json"))).ok() else { return Value::Null };
+    let stage = beat.get("stage").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let round = beat.get("round").and_then(|v| v.as_i64()).unwrap_or(0);
+    let beat_at = beat.get("updated_at").and_then(|v| v.as_str()).and_then(crate::health::parse_iso_utc_epoch).unwrap_or(0);
+    let age = if beat_at == 0 { -1 } else { now.saturating_sub(beat_at) as i64 };
+    let max_rounds = state.and_then(|s| s.get("caps")).and_then(|c| c.get("max_rounds")).and_then(|v| v.as_i64()).unwrap_or(3);
+    let last_check = read_tail(canon_repo, &runtime.join("last.log"))
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .map(|l| l.trim().chars().take(160).collect::<String>())
+        .unwrap_or_default();
+    let mut m = BTreeMap::new();
+    m.insert("stage".to_string(), Value::Str(stage));
+    m.insert("round".to_string(), Value::Int(round));
+    m.insert("max_rounds".to_string(), Value::Int(max_rounds));
+    m.insert("age_seconds".to_string(), Value::Int(age));
+    m.insert("stale".to_string(), Value::Bool(age < 0 || age > STALE_HEARTBEAT_SECONDS));
+    m.insert("last_check".to_string(), Value::Str(last_check));
+    Value::Object(m)
+}
+
+/// The last 8 KB of a small file inside the project, or nothing.
+fn read_tail(canon_repo: &Path, rel: &Path) -> String {
+    let path = canon_repo.join(rel);
+    let Ok(meta) = fs::symlink_metadata(&path) else { return String::new() };
+    if !meta.is_file() || fs::canonicalize(&path).ok().as_deref() != Some(path.as_path()) {
+        return String::new();
+    }
+    let Ok(mut f) = File::open(&path) else { return String::new() };
+    let len = meta.len();
+    if len > 8192 && f.seek(SeekFrom::Start(len - 8192)).is_err() {
+        return String::new();
+    }
+    let mut buf = Vec::new();
+    let _ = f.take(8192).read_to_end(&mut buf);
+    String::from_utf8_lossy(&buf).to_string()
+}
+
 pub fn job_page(repo: &Path, id: &str) -> Result<Value, (u16, String)> {
     validate_job_id(id).map_err(|e| (400, e))?;
     let canon_repo: PathBuf = fs::canonicalize(repo).map_err(|e| (500, format!("can't read the repo: {e}")))?;
@@ -371,6 +418,8 @@ pub fn job_page(repo: &Path, id: &str) -> Result<Value, (u16, String)> {
     let mut root = BTreeMap::new();
     root.insert("ok".to_string(), Value::Bool(true));
     root.insert("job".to_string(), job.to_value());
+    let now_secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    root.insert("live".to_string(), live_info(&canon_repo, job, state.as_ref(), now_secs));
     root.insert("state".to_string(), state.unwrap_or(Value::Null));
     root.insert("legs".to_string(), Value::Array(leg_values));
     root.insert("next".to_string(), next_step(&job.status, plan_md.is_some(), &decision));
@@ -415,6 +464,49 @@ mod tests {
         fs::write(repo.join(".reins/state/j.json"), state).unwrap();
         let job = load_board(&repo).unwrap().find("j").unwrap().clone();
         (repo, job)
+    }
+
+    fn iso(epoch: u64) -> String {
+        let days = (epoch / 86400) as i64;
+        let secs = epoch % 86400;
+        let z = days + 719468;
+        let era = z / 146097;
+        let doe = z - era * 146097;
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+        format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}+00:00", secs / 3600, secs % 3600 / 60, secs % 60)
+    }
+
+    #[test]
+    fn live_run_shows_the_round_the_heartbeat_age_and_the_last_check_line() {
+        let repo = temp_repo("live");
+        add_job(&repo, "run", Some("low"), vec!["a.txt".into()], vec![], false, false).unwrap();
+        transition_job(&repo, "run", "claimed", None, None).unwrap();
+        fs::create_dir_all(repo.join(".reins/state")).unwrap();
+        fs::write(repo.join(".reins/state/run.json"), r#"{"status":"active","rounds":2,"caps":{"max_rounds":3}}"#).unwrap();
+        let dir = repo.join(".reins/runtime/run");
+        fs::create_dir_all(&dir).unwrap();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        fs::write(dir.join("heartbeat.json"), format!(r#"{{"job":"run","stage":"proving","round":2,"tokens":10,"updated_at":"{}"}}"#, iso(now - 40))).unwrap();
+        fs::write(dir.join("last.log"), "start\nFAIL cart-total: 2 != 3\n\n").unwrap();
+        let page = job_page(&repo, "run").unwrap();
+        let live = page.get("live").expect("a running job has a live block");
+        assert_eq!(live.get("stage").unwrap().as_str(), Some("proving"));
+        assert_eq!(live.get("round").unwrap().as_i64(), Some(2));
+        assert_eq!(live.get("max_rounds").unwrap().as_i64(), Some(3));
+        let age = live.get("age_seconds").unwrap().as_i64().unwrap();
+        assert!((40..60).contains(&age), "age was {age}");
+        assert_eq!(live.get("stale").unwrap().as_bool(), Some(false));
+        assert_eq!(live.get("last_check").unwrap().as_str(), Some("FAIL cart-total: 2 != 3"));
+        fs::write(dir.join("heartbeat.json"), format!(r#"{{"stage":"proving","round":2,"updated_at":"{}"}}"#, iso(now - 400))).unwrap();
+        let old = job_page(&repo, "run").unwrap();
+        assert_eq!(old.get("live").unwrap().get("stale").unwrap().as_bool(), Some(true));
+        transition_job(&repo, "run", "ready", None, None).unwrap();
+        assert_eq!(job_page(&repo, "run").unwrap().get("live"), Some(&Value::Null));
     }
 
     #[test]

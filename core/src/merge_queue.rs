@@ -655,14 +655,16 @@ pub fn record_merge(
     record_merge_held(repo, job_id, merge_commit, target_branch)
 }
 
+#[cfg(test)]
+thread_local! {
+    static GUARD_SAW_LOCK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Why a job cannot be merged by the button right now, or Ok when every guard holds.
 /// The caller holds the board lock.
-#[cfg(test)]
-static GUARD_SAW_LOCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 fn merge_guard(repo: &Path, job: &Job) -> Result<(), String> {
     #[cfg(test)]
-    GUARD_SAW_LOCK.store(crate::board::lock_is_held(repo), Ordering::SeqCst);
+    GUARD_SAW_LOCK.with(|c| c.set(crate::board::lock_is_held(repo)));
     match job.status.as_str() {
         "verified" => {}
         "done" => return Err("This job is already merged.".to_string()),
@@ -1110,9 +1112,9 @@ mod record_tests {
         crate::board::init_board(&d).unwrap();
         crate::board::add_job(&d, "q1", Some("low"), vec!["q1.txt".to_string()], vec![], true, true).unwrap();
         crate::board::transition_job(&d, "q1", "verified", Some(&sha), None).unwrap();
-        GUARD_SAW_LOCK.store(false, Ordering::SeqCst);
+        GUARD_SAW_LOCK.with(|c| c.set(false));
         let _ = enqueue_verified(&d, "q1");
-        assert!(GUARD_SAW_LOCK.load(Ordering::SeqCst), "the guard ran without the board lock");
+        assert!(GUARD_SAW_LOCK.with(|c| c.get()),"the guard ran without the board lock");
         let _ = fs::remove_dir_all(&d);
     }
 
