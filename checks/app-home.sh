@@ -211,6 +211,8 @@ async function e1Screens(browser, tmp, shots) {
     const stuckBox = await card('stuck-two').locator('.stopbox').innerText();
     must((stuckBox.match(/stuck/gi) || []).length === 1, `${name}: the stop card says "stuck" ${(stuckBox.match(/stuck/gi) || []).length} times: ${stuckBox.slice(0, 80)}`);
     must(!/It got stuck/.test(stuckBox), name + ': the stop card still says "It got stuck"');
+    const brokeBox = await card('plan-broke').locator('.stopbox').innerText();
+    must(brokeBox.includes('The plan changed after it was approved') && brokeBox.includes('The plan no longer fits the files'), `${name}: the sign 1 card lost its explanation or its reason: ${brokeBox.slice(0, 160)}`);
     must(!/^#/m.test(stuckBox) && /^Report$/m.test(stuckBox), `${name}: the stop report shows a raw heading mark: ${stuckBox.slice(0, 120)}`);
     const noteLook = await card('stuck-two').locator('.stop-note').evaluate(n => { const m = document.createElement('span'); m.className = 'muted'; document.body.appendChild(m); const out = { note: getComputedStyle(n).color, muted: getComputedStyle(m).color, size: getComputedStyle(n).fontSize }; m.remove(); return out; });
     must(noteLook.note === noteLook.muted && parseFloat(noteLook.size) <= 12, `${name}: the "Starts the planner" note is not muted (${noteLook.note} ${noteLook.size}, muted is ${noteLook.muted})`);

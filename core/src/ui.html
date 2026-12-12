@@ -1433,7 +1433,8 @@ function stopBlock(id, s) {
   const sign = s && s.sign ? s.sign : '';
   const head = `<div class="row"><span class="tag danger" data-stop-sign="${esc(sign)}">${esc(t(SIGN_TAG[sign] || 'Stopped'))}${sign ? ' (sign ' + esc(sign) + ')' : ''}</span></div>`;
   const reason = s && s.reason ? cap(s.reason.replace(/^stuck:\s*/i, '').trim()) : '';
-  const why = `<div class="why-stopped">${esc(reason || t(SIGN_WORD[sign] || 'Stopped'))}</div>`;
+  const explain = sign === '1' || sign === '3' ? t(SIGN_WORD[sign]) : '';
+  const why = `<div class="why-stopped">${esc(explain && reason && reason !== explain ? explain + '. ' + reason : explain || reason || t(SIGN_WORD[sign] || 'Stopped'))}</div>`;
   const rep = s && s.report ? `<pre class="stop-report">${esc(s.report.replace(/^#{1,6}[ \t]*/gm, ''))}</pre>` : '';
   const only = s && s.humans_only ? `<div class="only-you"><b>${esc(t('Only you can do this'))}</b><span class="muted">${esc(t('This changes the safety scripts. Only you can approve it.'))} ${esc(t('The app will not restart it. To go on, open a terminal and run this yourself:'))}</span><code>${esc(s.command)}</code></div>` : '';
   const acts = `<div class="need-act"><button class="btn sm" data-stop-act="change" data-stop-id="${esc(id)}">${esc(t('Change the plan'))}</button><span class="stop-note">${esc(t('Starts the planner'))}</span>${s && s.can_retry === false ? '' : `<button class="sec sm" data-stop-act="reset" data-stop-id="${esc(id)}">${esc(t('Try again'))}</button>`}<button class="sec sm" data-stop-act="drop" data-stop-id="${esc(id)}">${esc(t('Drop job'))}</button></div>`;
