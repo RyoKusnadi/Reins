@@ -23,9 +23,16 @@ git -C "$tmp/repo" -c user.email=t@example.com -c user.name=T -c commit.gpgsign=
 app/launch --web-only --repo "$tmp/repo" --port 0 >"$tmp/launch.out" 2>"$tmp/launch.err" &
 launch_pid=$!
 i=0
-while ! rg -q REINS_APP_NONCE "$tmp/launch.out" 2>/dev/null && [ "$i" -lt 300 ]; do sleep 0.2; i=$((i + 1)); done
-nonce=$(sed -n 's/^REINS_APP_NONCE=//p' "$tmp/launch.out")
-[ -n "$nonce" ] || fail "the launcher did not start: $(tail -n 1 "$tmp/launch.err")"
+while ! rg -q REINS_APP_URL "$tmp/launch.out" 2>/dev/null && [ "$i" -lt 300 ]; do sleep 0.2; i=$((i + 1)); done
+rg -q REINS_APP_URL "$tmp/launch.out" || fail "the launcher did not start: $(tail -n 1 "$tmp/launch.err")"
+nonce=$(cat "$tmp/repo/.reins/runtime/app/nonce")
+[ -n "$nonce" ] || fail "the nonce file is empty"
+rg -q -F "$nonce" "$tmp/launch.out" "$tmp/repo/.reins/runtime/app/server.out" "$tmp/repo/.reins/runtime/app/server.err" && fail "the nonce was printed"
+rg -q 'REINS_APP_NONCE=' "$tmp/launch.out" && fail "--web-only prints a nonce line"
+rg -q 'runtime/app/nonce' "$tmp/launch.out" || fail "--web-only does not say where the nonce file is"
+bin=core/target/debug/reins-app
+"$bin" --repo "$tmp/repo" --port 0 --nonce abc >"$tmp/flag.out" 2>&1 && fail "--nonce was accepted"
+rg -q "unknown option '--nonce'" "$tmp/flag.out" || fail "--nonce was refused with the wrong message: $(tail -n 1 "$tmp/flag.out")"
 
 argv=$(/bin/ps -axww -o command= | rg -F "reins-app --repo $tmp/repo " || true)
 [ -n "$argv" ] || fail "could not find the running server in ps"

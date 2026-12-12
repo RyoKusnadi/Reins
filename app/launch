@@ -93,7 +93,7 @@ url="http://127.0.0.1:$bound_port"
 echo "REINS_APP_URL=$url"
 
 if [ "$web_only" -eq 1 ]; then
-  echo "REINS_APP_NONCE=$nonce"
+  echo "REINS_APP_NONCE_FILE=$nonce_file (read it yourself, it is mode 600)"
   wait "$server_pid"
   exit 0
 fi

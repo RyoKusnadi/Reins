@@ -32,7 +32,7 @@ git -C "$repo" config user.name "Tester"
 git -C "$repo" add -A
 git -C "$repo" commit -q -m base
 
-"$bin" --repo "$repo" --host 127.0.0.1 --port 0 --port-file "$tmp/port" --nonce screensnonce --quota-file "$tmp/quota.json" >"$tmp/server.out" 2>"$tmp/server.err" &
+"$bin" --repo "$repo" --host 127.0.0.1 --port 0 --port-file "$tmp/port" --nonce-file <(printf %s screensnonce) --quota-file "$tmp/quota.json" >"$tmp/server.out" 2>"$tmp/server.err" &
 server_pid=$!
 for _ in $(seq 50); do [ -s "$tmp/port" ] && break; sleep 0.1; done
 [ -s "$tmp/port" ] || fail "reins-app didn't start: $(tail -n 1 "$tmp/server.err")"

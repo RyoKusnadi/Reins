@@ -27,7 +27,7 @@ git -C "$repo" add -A
 git -C "$repo" -c commit.gpgsign=false commit -q -m base
 
 ( env -u REINS_HOME -u REINS_MODEL_STANDARD_AGY -u REINS_MODEL_TOP_AGY -u REINS_MODEL_STANDARD_CLAUDE -u REINS_MODEL_TOP_CLAUDE \
-    HOME="$tmp/home" "$bin" --repo "$repo" --host 127.0.0.1 --port 0 --port-file "$tmp/port" --nonce recipenonce >"$tmp/out" 2>"$tmp/err" ) &
+    HOME="$tmp/home" "$bin" --repo "$repo" --host 127.0.0.1 --port 0 --port-file "$tmp/port" --nonce-file <(printf %s recipenonce) >"$tmp/out" 2>"$tmp/err" ) &
 pid=$!
 for _ in $(seq 50); do [ -s "$tmp/port" ] && break; sleep 0.1; done
 [ -s "$tmp/port" ] || fail "reins-app didn't start: $(tail -n 1 "$tmp/err")"

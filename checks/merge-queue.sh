@@ -273,5 +273,19 @@ assert not list(pathlib.Path(sys.argv[2]).parent.glob("rj1-try-*")), "try worktr
 PY
 git -C "$r3" show job/rj1:val.py | grep -q "VAL=42" || fail "job/rj1 does not hold winning commit"
 
+r4="$tmp/byhand"
+make_repo "$r4"
+"$bin" --repo "$r4" init >/dev/null
+git -C "$r4" -c commit.gpgsign=false checkout -q main
+add_and_lock "$r4" hand1 Low "h/hand1.txt"
+c_hand=$(commit_job_branch "$r4" hand1 "h/hand1.txt" "by hand")
+git -C "$r4" -c commit.gpgsign=false merge --no-ff -q -m "merged by hand" "$c_hand"
+if "$bin" --repo "$r4" enqueue hand1 --commit "$c_hand" --base "$(git -C "$r4" rev-parse main)" >"$tmp/hand.out" 2>&1; then
+  fail "a job already merged by hand was queued"
+fi
+rg -q "already in" "$tmp/hand.out" || fail "the refusal did not say the commit is already in main: $(tail -n 1 "$tmp/hand.out")"
+st=$("$bin" --repo "$r4" list 2>/dev/null | rg -c '"status": "merge_queue"' || true)
+[ "${st:-0}" = "0" ] || fail "the by-hand job was left in the queue"
+
 echo "merge-queue ok"
 exit 0

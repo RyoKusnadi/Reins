@@ -27,7 +27,7 @@ printf 'x\n' > "$tmp/repo/README.md"
 git -C "$tmp/repo" add -A
 git -C "$tmp/repo" -c commit.gpgsign=false commit -q -m base
 
-env -u REINS_HOME -u REINS_HANDS_ON HOME="$tmp/home" "$bin" --repo "$tmp/repo" --host 127.0.0.1 --port 0 --port-file "$tmp/port" --nonce demononce >"$tmp/server.out" 2>"$tmp/server.err" &
+env -u REINS_HOME -u REINS_HANDS_ON HOME="$tmp/home" "$bin" --repo "$tmp/repo" --host 127.0.0.1 --port 0 --port-file "$tmp/port" --nonce-file <(printf %s demononce) >"$tmp/server.out" 2>"$tmp/server.err" &
 server_pid=$!
 for _ in $(seq 50); do [ -s "$tmp/port" ] && break; sleep 0.1; done
 [ -s "$tmp/port" ] || fail "reins-app didn't start: $(tail -n 1 "$tmp/server.err")"

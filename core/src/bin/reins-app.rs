@@ -41,7 +41,6 @@ fn parse_and_run() -> Result<(), String> {
             "--port-file" => {
                 port_file = Some(PathBuf::from(take_opt(&args, &mut i, "--port-file")?))
             }
-            "--nonce" => nonce = Some(take_opt(&args, &mut i, "--nonce")?),
             "--nonce-file" => {
                 let path = take_opt(&args, &mut i, "--nonce-file")?;
                 let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read --nonce-file {path}: {e}"))?;
@@ -59,7 +58,7 @@ fn parse_and_run() -> Result<(), String> {
     let repo = resolve_main_repo(repo_arg)?;
     let final_nonce = match nonce {
         Some(n) if !n.trim().is_empty() => n,
-        Some(_) => return Err("--nonce must not be empty".to_string()),
+        Some(_) => return Err("the nonce file is empty".to_string()),
         None => generate_nonce()?,
     };
     run_server(AppConfig {

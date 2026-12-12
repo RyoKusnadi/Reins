@@ -87,7 +87,7 @@ echo '{"type":"result","is_error":false,"result":"done"}'
 SH
 chmod +x "$tmp/fakebin/claude"
 
-env -u REINS_HOME HOME="$tmp/home" PATH="$tmp/fakebin:$(dirname "$(command -v python3)"):/usr/bin:/bin" REINS_HANDS_ON=1 "$bin" --repo "$repo" --host 127.0.0.1 --port 0 --port-file "$tmp/port" --nonce homenonce >"$tmp/server.out" 2>"$tmp/server.err" &
+env -u REINS_HOME HOME="$tmp/home" PATH="$tmp/fakebin:$(dirname "$(command -v python3)"):/usr/bin:/bin" REINS_HANDS_ON=1 "$bin" --repo "$repo" --host 127.0.0.1 --port 0 --port-file "$tmp/port" --nonce-file <(printf %s homenonce) >"$tmp/server.out" 2>"$tmp/server.err" &
 server_pid=$!
 for _ in $(seq 50); do [ -s "$tmp/port" ] && break; sleep 0.1; done
 [ -s "$tmp/port" ] || fail "reins-app didn't start: $(tail -n 1 "$tmp/server.err")"

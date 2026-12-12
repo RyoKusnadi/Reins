@@ -138,7 +138,7 @@ core/target/debug/reins-board --repo "$repo" init >/dev/null
 start_server() {
   local pf="$1"
   rm -f "$pf"
-  "$bin" --repo "$repo" --host 127.0.0.1 --port 0 --port-file "$pf" --nonce testnonce123 --quota-file "$tmp/quota.json" >"$tmp/server.out" 2>"$tmp/server.err" &
+  "$bin" --repo "$repo" --host 127.0.0.1 --port 0 --port-file "$pf" --nonce-file <(printf %s testnonce123) --quota-file "$tmp/quota.json" >"$tmp/server.out" 2>"$tmp/server.err" &
   server_pid=$!
   local i=0
   while [ ! -s "$pf" ] && [ "$i" -lt 50 ]; do

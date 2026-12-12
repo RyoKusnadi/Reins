@@ -53,7 +53,7 @@ make_repo "$launch/nested"
 ln -s "$tmp/one" "$tmp/link-to-one"
 printf '{"projects":[{"name":"one","path":"%s"},{"name":"dots","path":"%s/../one"},{"name":"rel","path":"one"}]}\n' "$tmp/one" "$tmp" > "$fake_home/.reins/projects.json"
 
-env -u REINS_HOME -u REINS_HANDS_ON HOME="$fake_home" "$bin" --repo "$launch" --host 127.0.0.1 --port 0 --port-file "$tmp/port" --nonce projnonce >"$tmp/server.out" 2>"$tmp/server.err" &
+env -u REINS_HOME -u REINS_HANDS_ON HOME="$fake_home" "$bin" --repo "$launch" --host 127.0.0.1 --port 0 --port-file "$tmp/port" --nonce-file <(printf %s projnonce) >"$tmp/server.out" 2>"$tmp/server.err" &
 server_pid=$!
 for _ in $(seq 50); do [ -s "$tmp/port" ] && break; sleep 0.1; done
 [ -s "$tmp/port" ] || fail "reins-app didn't start: $(tail -n 1 "$tmp/server.err")"

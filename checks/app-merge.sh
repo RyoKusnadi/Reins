@@ -34,7 +34,7 @@ git -C "$repo" add -A
 git -C "$repo" commit -q -m base
 "$board" --repo "$repo" init >/dev/null || fail "board init failed"
 
-HOME="$tmp/home" "$app" --repo "$repo" --host 127.0.0.1 --port 0 --port-file "$tmp/port" --nonce mergenonce >"$tmp/out" 2>"$tmp/err" &
+HOME="$tmp/home" "$app" --repo "$repo" --host 127.0.0.1 --port 0 --port-file "$tmp/port" --nonce-file <(printf %s mergenonce) >"$tmp/out" 2>"$tmp/err" &
 pid=$!
 for _ in $(seq 50); do [ -s "$tmp/port" ] && break; sleep 0.1; done
 [ -s "$tmp/port" ] || fail "reins-app didn't start: $(tail -n 1 "$tmp/err")"
@@ -322,7 +322,7 @@ printf '{"projects":[{"name":"proj","path":"%s"}]}\n' "$repo" > "$tmp/home2/.rei
 printf '#!/usr/bin/env bash\ntouch "%s/project-script-ran"\n' "$tmp" > "$repo/.agents/skills/memory/record-lesson"
 chmod +x "$repo/.agents/skills/memory/record-lesson"
 git -C "$repo" commit -aqm "project's own record-lesson"
-env -u REINS_HANDS_ON HOME="$tmp/home2" "$app" --repo "$shop" --host 127.0.0.1 --port 0 --port-file "$tmp/port2" --nonce undononce >"$tmp/out2" 2>"$tmp/err2" &
+env -u REINS_HANDS_ON HOME="$tmp/home2" "$app" --repo "$shop" --host 127.0.0.1 --port 0 --port-file "$tmp/port2" --nonce-file <(printf %s undononce) >"$tmp/out2" 2>"$tmp/err2" &
 pid2=$!
 trap '[ -n "$pid2" ] && { kill "$pid2" 2>/dev/null || true; }; cleanup' EXIT
 for _ in $(seq 50); do [ -s "$tmp/port2" ] && break; sleep 0.1; done

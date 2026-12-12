@@ -30,7 +30,7 @@ fake() { printf '#!/bin/bash\necho "$0 $*" >> "%s/ai.log"\nexit 0\n' "$tmp" > "$
 
 start_server() {
   name=$1; shift
-  ( env -u REINS_HOME -u REINS_HANDS_ON "$@" "$bin" --repo "$tmp/$name-repo" --host 127.0.0.1 --port 0 --port-file "$tmp/$name.port" --nonce setupnonce >"$tmp/$name.out" 2>"$tmp/$name.err" ) &
+  ( env -u REINS_HOME -u REINS_HANDS_ON "$@" "$bin" --repo "$tmp/$name-repo" --host 127.0.0.1 --port 0 --port-file "$tmp/$name.port" --nonce-file <(printf %s setupnonce) >"$tmp/$name.out" 2>"$tmp/$name.err" ) &
   pids="$pids $!"
   for _ in $(seq 50); do [ -s "$tmp/$name.port" ] && break; sleep 0.1; done
   [ -s "$tmp/$name.port" ] || fail "reins-app $name didn't start: $(tail -n 1 "$tmp/$name.err")"

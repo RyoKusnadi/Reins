@@ -699,7 +699,7 @@ async function api(path, opts = {}) {
     if (project.demo) throw new Error('The demo never changes anything');
     let n = getNonce();
     if (!n) {
-      n = await askDialog('Enter the app key', 'Paste REINS_APP_NONCE from the terminal where the app was started.', '', 'Use key');
+      n = await askDialog('Enter the app key', 'Paste the key from .reins/runtime/app/nonce in the workshop.', '', 'Use key');
       if (n) { webNonce = n; sessionStorage.setItem('reins-nonce', n); }
     }
     headers['X-Reins-Nonce'] = n || '';

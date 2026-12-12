@@ -61,7 +61,7 @@ assert rows["beta"]["week_tokens"] == 150 and "ready" not in rows["beta"]["jobs"
 PY
 
 REINS_HOME="$home" "$root/core/target/debug/reins-app" --repo "$a" --host 127.0.0.1 --port 0 --port-file "$tmp/port" \
-  --nonce testnonce123 --quota-file "$tmp/quota.json" --projects >"$tmp/server.out" 2>&1 &
+  --nonce-file <(printf %s testnonce123) --quota-file "$tmp/quota.json" --projects >"$tmp/server.out" 2>&1 &
 server_pid=$!
 for _ in $(seq 50); do [ -s "$tmp/port" ] && break; sleep 0.1; done
 [ -s "$tmp/port" ] || fail "reins-app --projects didn't start: $(tail -n 1 "$tmp/server.out")"
@@ -79,7 +79,7 @@ stop_server
 rm -f "$tmp/port"
 mkdir -p "$tmp/empty-home"
 REINS_HOME="$tmp/empty-home" "$root/core/target/debug/reins-app" --repo "$a" --host 127.0.0.1 --port 0 --port-file "$tmp/port" \
-  --nonce testnonce123 --quota-file "$tmp/quota.json" >"$tmp/server.out" 2>&1 &
+  --nonce-file <(printf %s testnonce123) --quota-file "$tmp/quota.json" >"$tmp/server.out" 2>&1 &
 server_pid=$!
 for _ in $(seq 50); do [ -s "$tmp/port" ] && break; sleep 0.1; done
 python3 - "$(cat "$tmp/port")" <<'PY' || fail "reins-app with no listed projects should show only the launch folder"
