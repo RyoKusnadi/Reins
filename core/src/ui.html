@@ -1436,8 +1436,9 @@ function renderPlans(plansData) {
   const planBody = p => p.translation ? `<div class="side"><div lang="en">${planText(p.ask, p.risk, p.areas)}</div><div lang="${esc(p.translation.lang)}"><h3>${esc(p.translation.title || planName(p))}</h3>${planText(p.translation.ask, p.translation.risk, p.translation.areas)}</div></div>` : planText(p.ask, p.risk, p.areas);
   const waiting = plans.filter(p => p.decision === 'pending');
   const postRows = posts.map(q => needRow('doc', `<b>${esc(t('Post to'))} ${esc(q.to)}</b><span class="mono muted">${esc(t('Item'))}: ${esc(q.item)}</span><pre style="max-height:24rem">${esc(q.text)}</pre><span class="mono muted">${esc(q.hash)}</span>`, `<div class="need-act"><button class="btn sm" data-post-hash="${esc(q.hash)}">Approve post</button></div>`));
-  const jobRows = (plansData.jobs || []).filter(j => ['verified', 'paused', 'parked'].includes(j.status)).map(jobRow);
-  const rows = [...asks.map(askRow), ...waiting.map(p => planRow(p, planBody)), ...jobRows, ...postRows];
+  const stopRows = (plansData.jobs || []).filter(j => j.status === 'parked').map(jobRow);
+  const otherJobRows = (plansData.jobs || []).filter(j => ['verified', 'paused'].includes(j.status)).map(jobRow);
+  const rows = [...stopRows, ...asks.map(askRow), ...waiting.map(p => planRow(p, planBody)), ...otherJobRows, ...postRows];
   $('needsList').innerHTML = rows.join('') || `<div class="empty-need">Nothing is waiting on you. Describe a change above to start one.</div>`;
   $('countPlans').textContent = rows.length || '';
   $('plansBody').innerHTML = plans.map(p => `<tr><td class="what"><b>${esc(planName(p))}</b><span class="mono muted">plans/${esc(p.id)}/plan.md</span></td><td>${riskTag(p.risk)}</td><td><span class="tag ${DECISION_TONE[p.decision] || ''}">${esc(t(label(p.decision)))}</span></td><td class="num">${p.decision === 'pending' ? `<button class="btn sm" data-plan-id="${esc(p.id)}" data-plan-mode="approve"${planBlocked(p) ? ' disabled' : ''}>${esc(t('Approve'))}</button>` : ''}</td></tr>`).join('') || emptyRow(4, 'No plans yet. Describe a change on this page to start one.');
@@ -1729,7 +1730,7 @@ async function refreshAll(forceAll = true) {
       const jobs = jobsData.jobs || [];
       realJobs = jobs; projectJobCount = jobs.length;
       $('countJobs').textContent = jobs.filter(j => j.status === 'parked' || j.status === 'paused').length || '';
-      $('jobsBody').innerHTML = jobs.map(j => `<tr><td><button class="linkbtn mono" data-job-id="${esc(j.id)}">${esc(j.id)}</button>${j.note ? `<div class="muted">${esc(j.note)}</div>` : ''}</td><td>${statusTag(j.status)}</td><td>${riskTag(j.risk)}</td><td class="mono">${esc((j.areas || []).join(', '))}</td><td>${esc(j.owner || '-')}</td><td class="num">${(j.status === 'inbox' || j.status === 'parked' || j.status === 'paused') ? `<button class="sec sm" data-ready-id="${esc(j.id)}">${esc(t('Ready'))}</button>` : ''}</td></tr>`).join('') || emptyRow(6, 'No jobs yet. Describe a change on Home to start one.');
+      $('jobsBody').innerHTML = jobs.map(j => `<tr><td><button class="linkbtn mono" data-job-id="${esc(j.id)}">${esc(j.id)}</button>${j.note ? `<div class="muted">${esc(j.note)}</div>` : ''}</td><td>${statusTag(j.status)}</td><td>${riskTag(j.risk)}</td><td class="mono">${esc((j.areas || []).join(', '))}</td><td>${esc(j.owner || '-')}</td><td class="num">${j.status === 'parked' ? `<button class="sec sm" data-job-id="${esc(j.id)}">${esc(t('Look'))}</button>` : (j.status === 'inbox' || j.status === 'paused') ? `<button class="sec sm" data-ready-id="${esc(j.id)}">${esc(t('Ready'))}</button>` : ''}</td></tr>`).join('') || emptyRow(6, 'No jobs yet. Describe a change on Home to start one.');
       renderSideJobs();
       renderMerging(jobs);
     }
