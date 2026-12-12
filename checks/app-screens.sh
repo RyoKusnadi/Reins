@@ -124,6 +124,13 @@ st, page = call("GET", f"/api/jobs/{first}/page", nonce=None)
 check(st == 200, f"the job page needs no nonce, but got {st}")
 legs = {l["key"]: l for l in page["legs"]}
 check([l["key"] for l in page["legs"]] == ["ask", "research", "plan", "build", "check", "review", "merge", "learn"], f"job page legs are {list(legs)}")
+check([l["name"] for l in page["legs"]] == ["Ask", "Research", "Plan", "Build", "Prove", "Review", "Ship", "Learn"], f"job page step names are {[l['name'] for l in page['legs']]}")
+check(page["next"]["label"] == "Start the build" and page["next"]["where"] == "Build", f"a ready job's next button is {page.get('next')}")
+check(page["merge"] == {"ready": False, "why": "The job is ready, not verified yet.", "undo": False}, f"a ready job's merge block is {page.get('merge')}")
+for needle in ('id="jobSteps"', 'data-merge-job', 'data-undo-job', 'Add to your project', 'id="jobNext"', 'Where it is'):
+    check(needle in call("GET", "/")[1], f"the job page is missing {needle}")
+adv = call("GET", "/")[1]
+check(adv.index('<details class="advanced"') < adv.index('id="addJobForm"') < adv.index('id="promoteBtn"'), "Add Job and Promote Inbox are not inside Advanced")
 check(legs["ask"]["excerpt"] == "Fix the typo in the brief title", f"the ask leg shows {legs['ask']['excerpt']!r}")
 check(legs["build"]["state"] == "now", f"a ready job's build leg is {legs['build']['state']!r}")
 st, res = call("GET", "/api/jobs/..%2Fetc/page", nonce=None)
