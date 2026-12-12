@@ -623,7 +623,20 @@ fn read_state_files(repo: &Path) -> BTreeMap<String, Value> {
 
 fn handle_get_jobs(repo: &Path) -> (u16, String, String, Vec<u8>) {
     let jobs = match load_board(repo) {
-        Ok(b) => b.jobs.into_iter().map(|j| j.to_value()).collect(),
+        Ok(b) => b
+            .jobs
+            .into_iter()
+            .map(|j| {
+                let can_merge = j.status == "verified" && crate::merge_queue::merge_readiness(repo, &j.id).is_ok();
+                match j.to_value() {
+                    Value::Object(mut m) => {
+                        m.insert("can_merge".to_string(), Value::Bool(can_merge));
+                        Value::Object(m)
+                    }
+                    other => other,
+                }
+            })
+            .collect(),
         Err(_) => Vec::new(),
     };
     let speeds = load_speeds(repo).unwrap_or_default().to_value();
@@ -1413,6 +1426,43 @@ pub fn github_approve_ready(repo: &Path, job: &crate::board::Job) -> bool {
         && !job.commit_hash.is_empty()
 }
 
+/// Merge and Undo: a human click only. Nothing on a timer or in a night run calls these.
+fn handle_button_merge(repo: &Path, raw_id: &str, undo: bool) -> (u16, String, String, Vec<u8>) {
+    let id = match decode_percent_segment(raw_id) {
+        Ok(id) => id,
+        Err(e) => return json_error(400, "Bad Request", &e),
+    };
+    if let Err(e) = validate_job_id(&id) {
+        return json_error(400, "Bad Request", &e);
+    }
+    let result = if undo {
+        let branch = match crate::board::safe_git(repo, &["symbolic-ref", "--short", "-q", "HEAD"]) {
+            Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().to_string(),
+            _ => return json_error(409, "Conflict", "The project is not on its main branch, so nothing was undone."),
+        };
+        crate::merge_queue::undo_merge(repo, &id, &branch).map_err(|e| {
+            if e.contains("not found") {
+                (404, e)
+            } else {
+                (409, e)
+            }
+        })
+    } else {
+        crate::merge_queue::button_merge(repo, &id)
+    };
+    match result {
+        Ok(Value::Object(mut map)) => {
+            map.insert("ok".to_string(), Value::Bool(true));
+            json_ok(200, "OK", Value::Object(map))
+        }
+        Ok(other) => json_ok(200, "OK", other),
+        Err((400, e)) => json_error(400, "Bad Request", &e),
+        Err((404, e)) => json_error(404, "Not Found", &e),
+        Err((409, e)) => json_error(409, "Conflict", &e),
+        Err((_, e)) => json_error(500, "Internal Server Error", &e),
+    }
+}
+
 fn handle_github_approve(repo: &Path, raw_id: &str) -> (u16, String, String, Vec<u8>) {
     let id = match decode_percent_segment(raw_id) {
         Ok(id) => id,
@@ -2183,6 +2233,8 @@ fn handle_client(mut stream: TcpStream, config: Arc<AppConfig>, bound_port: u16)
             Err((404, e)) => json_error(404, "Not Found", &e),
             Err((_, e)) => json_error(500, "Internal Server Error", &e),
         },
+        ("POST", ["api", "jobs", raw_id, "merge"]) => handle_button_merge(&repo, raw_id, false),
+        ("POST", ["api", "jobs", raw_id, "undo"]) => handle_button_merge(&repo, raw_id, true),
         ("GET", ["api", "workshop"]) => match crate::workshop::workshop(&repo) {
             Ok(shop) => json_ok(200, "OK", shop),
             Err(e) => json_error(500, "Internal Server Error", &e),

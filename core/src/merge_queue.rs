@@ -112,7 +112,8 @@ fn lock_verified_for_speed2(repo: &Path, job_id: &str) -> bool {
     {
         return false;
     }
-    let lock_job = repo.join(".agents").join("skills").join("gates").join("lock-job");
+    let skills = crate::captain::trusted_skills().unwrap_or_else(|_| repo.join(".agents").join("skills"));
+    let lock_job = skills.join("gates").join("lock-job");
     let plan_path = repo.join("plans").join(job_id).join("plan.md");
     if lock_job.is_file() && plan_path.is_file() {
         let Ok(out) = Command::new(&lock_job)
@@ -371,6 +372,9 @@ pub fn enqueue_job(
     let job = board
         .find_mut(job_id)
         .ok_or_else(|| format!("job '{job_id}' not found on board"))?;
+    if job.status == "done" {
+        return Err(format!("job '{job_id}' is already merged, so the queue will not take it"));
+    }
     job.commit_hash = resolved_commit;
     if let Some(b) = base {
         job.base_hash = b.to_string();
@@ -615,8 +619,97 @@ pub fn record_merge(
     target_branch: &str,
 ) -> Result<Value, String> {
     validate_job_id(job_id)?;
-    let resolved_merge = git_rev(repo, &format!("{merge_commit}^{{commit}}"))?;
     let _lock = BoardLock::acquire(repo)?;
+    record_merge_held(repo, job_id, merge_commit, target_branch)
+}
+
+/// Why a job cannot be merged by the button right now, or Ok when every guard holds.
+/// The caller holds the board lock.
+fn merge_guard(repo: &Path, job: &Job) -> Result<(), String> {
+    match job.status.as_str() {
+        "verified" => {}
+        "done" => return Err("This job is already merged.".to_string()),
+        "merge_queue" => return Err("The merge queue holds this job.".to_string()),
+        other => return Err(format!("The job is {other}, not verified yet.")),
+    }
+    if job.commit_hash.is_empty() {
+        return Err("The job has no verified commit.".to_string());
+    }
+    let tip = git_rev(repo, &format!("job/{}", job.id)).map_err(|_| "The job's branch is missing.".to_string())?;
+    if tip != job.commit_hash {
+        return Err("The job changed after it was verified. Check it again.".to_string());
+    }
+    if !lock_verified_for_speed2(repo, &job.id) {
+        return Err("The plan lock is missing or no longer matches the plan.".to_string());
+    }
+    if !review_tally_passed(repo, &job.id, &job.commit_hash) {
+        return Err("The review has not passed for this version.".to_string());
+    }
+    if !approvers_allow_merge(repo, &job.id, &job.locked_risk, &job.commit_hash) {
+        return Err("The approvers have not said yes yet.".to_string());
+    }
+    Ok(())
+}
+
+/// Says whether Merge shows for this job, and why not when it does not. Only a read.
+pub fn merge_readiness(repo: &Path, job_id: &str) -> Result<(), String> {
+    let _lock = BoardLock::acquire(repo)?;
+    let board = load_board(repo)?;
+    let job = board.find(job_id).ok_or_else(|| format!("job '{job_id}' not found on board"))?;
+    merge_guard(repo, job)
+}
+
+/// The Merge button. One human click merges one verified job, holding the board lock the whole time,
+/// so the queue and a second click can never merge the same job.
+pub fn button_merge(repo: &Path, job_id: &str) -> Result<Value, (u16, String)> {
+    validate_job_id(job_id).map_err(|e| (400, e))?;
+    let _lock = BoardLock::acquire(repo).map_err(|e| (500, e))?;
+    let board = load_board(repo).map_err(|e| (500, e))?;
+    let job = board.find(job_id).ok_or_else(|| (404, format!("job '{job_id}' not found on board")))?.clone();
+    merge_guard(repo, &job).map_err(|e| (409, e))?;
+    let branch_out = safe_git(repo, &["symbolic-ref", "--short", "-q", "HEAD"]).map_err(|e| (500, e))?;
+    let target_branch = String::from_utf8_lossy(&branch_out.stdout).trim().to_string();
+    if !branch_out.status.success() || target_branch.is_empty() || target_branch.starts_with("job/") {
+        return Err((409, "The project is not on its main branch, so nothing was merged.".to_string()));
+    }
+    let dirty = safe_git(repo, &["status", "--porcelain", "--untracked-files=no"]).map_err(|e| (500, e))?;
+    if !dirty.status.success() || !dirty.stdout.is_empty() {
+        return Err((409, "The project has uncommitted changes, so nothing was merged. Save or undo them first.".to_string()));
+    }
+    let before = git_rev(repo, "HEAD").map_err(|e| (500, e))?;
+    let merge = safe_git(
+        repo,
+        &["merge", "--no-ff", "--no-edit", "-m", &format!("Merge job {job_id}"), &job.commit_hash],
+    )
+    .map_err(|e| (500, e))?;
+    if !merge.status.success() {
+        let _ = safe_git(repo, &["merge", "--abort"]);
+        return Err((409, "The job does not merge cleanly with main, so nothing was merged.".to_string()));
+    }
+    let merge_sha = git_rev(repo, "HEAD").map_err(|e| (500, e))?;
+    match record_merge_held(repo, job_id, &merge_sha, &target_branch) {
+        Ok(rec) => {
+            let mut out = BTreeMap::new();
+            out.insert("ok".to_string(), Value::Bool(true));
+            out.insert("job".to_string(), Value::Str(job_id.to_string()));
+            out.insert("merge_commit".to_string(), Value::Str(merge_sha));
+            out.insert("record".to_string(), rec);
+            Ok(Value::Object(out))
+        }
+        Err(e) => {
+            let _ = safe_git(repo, &["reset", "-q", "--hard", &before]);
+            Err((500, format!("The merge could not be recorded, so it was taken back: {e}")))
+        }
+    }
+}
+
+fn record_merge_held(
+    repo: &Path,
+    job_id: &str,
+    merge_commit: &str,
+    target_branch: &str,
+) -> Result<Value, String> {
+    let resolved_merge = git_rev(repo, &format!("{merge_commit}^{{commit}}"))?;
     let mut board = load_board(repo)?;
     let mut speeds = load_speeds(repo)?;
     let job_snap = board
@@ -687,8 +780,8 @@ pub fn undo_merge(repo: &Path, job_id: &str, target_branch: &str) -> Result<Valu
         .find(job_id)
         .ok_or_else(|| format!("job '{job_id}' not found on board"))?
         .clone();
-    if job_snap.merge_commit.is_empty() {
-        return Err(format!("job '{job_id}' has no merge_commit to undo"));
+    if job_snap.merge_commit.is_empty() || job_snap.status != "done" {
+        return Err(format!("job '{job_id}' has no merge to undo"));
     }
 
     let co = safe_git(repo, &["checkout", "-q", target_branch])?;

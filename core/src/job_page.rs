@@ -17,9 +17,9 @@ pub const LOOP: &[(&str, &str, &str)] = &[
     ("research", "Research", "Researcher"),
     ("plan", "Plan", "Captain"),
     ("build", "Build", "Autopilot"),
-    ("check", "Check", "Gates"),
+    ("check", "Prove", "Gates"),
     ("review", "Review", "Reviewer"),
-    ("merge", "Merge", "You"),
+    ("merge", "Ship", "You"),
     ("learn", "Learn", "Memory"),
 ];
 
@@ -217,6 +217,29 @@ fn learn_lines(canon_repo: &Path, id: &str) -> String {
     clip(found.iter().map(String::as_str).collect())
 }
 
+/// The one next thing a human can do on this job. `action` names the button; "none" means just wait.
+fn next_step(status: &str, has_plan: bool, decision: &str) -> Value {
+    let (label, place, action) = match status {
+        "inbox" if !has_plan => ("Write the plan", "Plan", "write-plan"),
+        "inbox" if decision == "approved" => ("Start the build", "Build", "dispatch"),
+        "inbox" => ("Approve the plan", "Plan", "approve"),
+        "ready" => ("Start the build", "Build", "dispatch"),
+        "claimed" | "building" => ("The build is running", "Build", "none"),
+        "checking" => ("The checks are running", "Prove", "none"),
+        "review" => ("A second AI is reviewing", "Review", "none"),
+        "verified" => ("Add to your project", "Ship", "merge"),
+        "merge_queue" => ("Waiting in the merge queue", "Ship", "none"),
+        "done" => ("Added to your project", "Learn", "none"),
+        "parked" | "paused" => ("Waiting for you to restart it", "Build", "none"),
+        _ => ("Write the plan", "Plan", "write-plan"),
+    };
+    let mut m = BTreeMap::new();
+    m.insert("label".to_string(), Value::Str(label.to_string()));
+    m.insert("where".to_string(), Value::Str(place.to_string()));
+    m.insert("action".to_string(), Value::Str(action.to_string()));
+    Value::Object(m)
+}
+
 pub fn job_page(repo: &Path, id: &str) -> Result<Value, (u16, String)> {
     validate_job_id(id).map_err(|e| (400, e))?;
     let canon_repo: PathBuf = fs::canonicalize(repo).map_err(|e| (500, format!("can't read the repo: {e}")))?;
@@ -310,6 +333,16 @@ pub fn job_page(repo: &Path, id: &str) -> Result<Value, (u16, String)> {
     root.insert("job".to_string(), job.to_value());
     root.insert("state".to_string(), state.unwrap_or(Value::Null));
     root.insert("legs".to_string(), Value::Array(leg_values));
+    root.insert("next".to_string(), next_step(&job.status, plan_md.is_some(), &decision));
+    let (ready, why) = match crate::merge_queue::merge_readiness(repo, id) {
+        Ok(()) => (true, String::new()),
+        Err(why) => (false, why),
+    };
+    let mut merge = BTreeMap::new();
+    merge.insert("ready".to_string(), Value::Bool(ready));
+    merge.insert("why".to_string(), Value::Str(why));
+    merge.insert("undo".to_string(), Value::Bool(job.status == "done" && !job.merge_commit.is_empty()));
+    root.insert("merge".to_string(), Value::Object(merge));
     root.insert("github_approve".to_string(), Value::Bool(crate::app_api::github_approve_ready(repo, job)));
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
     root.insert("preview".to_string(), preview_link(&canon_repo, id, now).unwrap_or(Value::Null));
