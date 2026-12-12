@@ -23,6 +23,47 @@ pub fn set_trusted(workshop: &Path) {
     let _ = TRUSTED.set(fs::canonicalize(workshop).unwrap_or_else(|_| workshop.to_path_buf()));
 }
 
+static HANDS_ON_AT_START: OnceLock<Option<std::ffi::OsString>> = OnceLock::new();
+
+/// Keeps the human's REINS_HANDS_ON value for the few trusted calls that need it, and takes it out of the app's own environment so no child inherits it.
+pub fn take_hands_on() {
+    let _ = HANDS_ON_AT_START.set(std::env::var_os("REINS_HANDS_ON"));
+    std::env::remove_var("REINS_HANDS_ON");
+}
+
+pub fn hands_on_at_start() -> Option<std::ffi::OsString> {
+    HANDS_ON_AT_START.get().cloned().flatten()
+}
+
+/// A script from the trusted workshop copy. There is no fallback to the project.
+pub fn trusted_script(parts: &[&str]) -> Result<PathBuf, String> {
+    let mut path = trusted_skills()?;
+    for p in parts {
+        path.push(p);
+    }
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err(format!("the workshop has no {}", parts.join("/")))
+    }
+}
+
+/// Like `trusted_script`, but a missing or untrusted script becomes a path that cannot run, so the spawn fails instead of falling back to the project.
+pub fn trusted_script_or_unrunnable(parts: &[&str]) -> PathBuf {
+    trusted_script(parts).unwrap_or_else(|_| PathBuf::from("/nonexistent/reins-untrusted-script"))
+}
+
+/// Empties the child's environment except the few plain variables it needs.
+pub fn clean_env(cmd: &mut Command) -> &mut Command {
+    cmd.env_clear();
+    for key in ["PATH", "HOME", "LANG", "TERM", "USER", "TMPDIR"] {
+        if let Some(v) = std::env::var_os(key) {
+            cmd.env(key, v);
+        }
+    }
+    cmd
+}
+
 pub fn trusted_skills() -> Result<PathBuf, String> {
     let skills = TRUSTED
         .get()
@@ -383,7 +424,7 @@ fn run_in_copy(repo: &Path, id: &str, tool: &str, note: &str, ask: &str, dir_nam
     }
     cmd.env("REINS_MAIN", repo).env("REINS_BUILD_SECONDS", RUN_SECONDS);
     if token {
-        if let Some(v) = std::env::var_os("REINS_HANDS_ON") {
+        if let Some(v) = hands_on_at_start() {
             cmd.env("REINS_HANDS_ON", v);
         }
     }

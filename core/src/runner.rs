@@ -68,7 +68,7 @@ pub fn dispatch(repo: &Path, max_workers: usize, tool: Option<&str>) -> Result<V
                 park_vec.lock().expect("lock").push(job_id);
                 continue;
             };
-            let run_job = repo_p.join(".agents").join("skills").join("autopilot").join("run-job");
+            let run_job = crate::captain::trusted_script_or_unrunnable(&["autopilot", "run-job"]);
             let mut cmd = Command::new(&run_job);
             cmd.env("REINS_MAIN", &repo_p)
                 .arg("--repo")
@@ -195,7 +195,7 @@ pub fn race(repo: &Path, job_id: &str, tries: usize, tool: Option<&str>) -> Resu
         return Err(format!("race refused: job '{job_id}' status is not active"));
     }
 
-    let stop_check = repo.join(".agents").join("skills").join("gates").join("stop-check");
+    let stop_check = crate::captain::trusted_script_or_unrunnable(&["gates", "stop-check"]);
     let plan_path = repo.join("plans").join(job_id).join("plan.md");
     let sc = Command::new(&stop_check)
         .env("REINS_MAIN", repo)
@@ -260,7 +260,7 @@ pub fn race(repo: &Path, job_id: &str, tries: usize, tool: Option<&str>) -> Resu
         let h = thread::spawn(move || {
             let wt = repo_p.join(".reins").join("jobs").join(format!("{job_s}-try-{k}"));
             let br = format!("job/{job_s}-try-{k}");
-            let run_job = repo_p.join(".agents").join("skills").join("autopilot").join("run-job");
+            let run_job = crate::captain::trusted_script_or_unrunnable(&["autopilot", "run-job"]);
             let mut cmd = Command::new(&run_job);
             cmd.env("REINS_MAIN", &repo_p)
                 .args([
@@ -359,7 +359,7 @@ pub fn race(repo: &Path, job_id: &str, tries: usize, tool: Option<&str>) -> Resu
             let _ = fs::copy(try_rt.join("review.rounds"), reviews_dir.join(format!("{job_id}.rounds")));
         }
 
-        let job_state = repo.join(".agents").join("skills").join("gates").join("job-state");
+        let job_state = crate::captain::trusted_script_or_unrunnable(&["gates", "job-state"]);
         let _ = Command::new(&job_state)
             .env("REINS_MAIN", repo)
             .args(["round", job_id, "--tokens", &w.tokens.to_string()])
@@ -379,7 +379,7 @@ pub fn race(repo: &Path, job_id: &str, tries: usize, tool: Option<&str>) -> Resu
         }
         let _ = transition_job(repo, job_id, "verified", Some(&w.commit), None);
     } else {
-        let job_state = repo.join(".agents").join("skills").join("gates").join("job-state");
+        let job_state = crate::captain::trusted_script_or_unrunnable(&["gates", "job-state"]);
         let _ = Command::new(&job_state)
             .env("REINS_MAIN", repo)
             .args(["round", job_id, "--tokens", "0"])

@@ -112,10 +112,11 @@ fn lock_verified_for_speed2(repo: &Path, job_id: &str) -> bool {
     {
         return false;
     }
-    let skills = crate::captain::trusted_skills().unwrap_or_else(|_| repo.join(".agents").join("skills"));
-    let lock_job = skills.join("gates").join("lock-job");
+    let Ok(lock_job) = crate::captain::trusted_script(&["gates", "lock-job"]) else {
+        return false;
+    };
     let plan_path = repo.join("plans").join(job_id).join("plan.md");
-    if lock_job.is_file() && plan_path.is_file() {
+    if plan_path.is_file() {
         let Ok(out) = Command::new(&lock_job)
             .env("REINS_MAIN", repo)
             .args([
@@ -151,7 +152,10 @@ fn rerated_risk(repo: &Path, job: &Job, target_head: &str) -> String {
         return "high".to_string();
     }
     let plan = repo.join("plans").join(&job.id).join("plan.md");
-    let rsize_bin = repo.join(".agents").join("skills").join("reviewer").join("review-size");
+    let Ok(rsize_bin) = crate::captain::trusted_script(&["reviewer", "review-size"]) else {
+        let _ = fs::remove_dir_all(&td);
+        return "high".to_string();
+    };
     let out = Command::new(&rsize_bin).arg(&plan).arg(&diff_file).output();
     let _ = fs::remove_dir_all(&td);
     let Ok(res) = out else {
@@ -185,7 +189,7 @@ fn touches_safety_paths(repo: &Path, target_head: &str, commit: &str) -> bool {
 }
 
 fn run_batch_checks(repo: &Path, wt: &Path, base_sha: &str, batch: &[Job]) -> Result<(), String> {
-    let sandbox = repo.join(".agents").join("skills").join("autopilot").join("sandbox");
+    let sandbox = crate::captain::trusted_script(&["autopilot", "sandbox"])?;
     if !wt.join("checks").join("run").is_file() {
         return Err("missing checks/run in batch worktree".to_string());
     }
@@ -224,19 +228,8 @@ fn run_batch_checks(repo: &Path, wt: &Path, base_sha: &str, batch: &[Job]) -> Re
             return Err(format!("locked done check {rel} failed"));
         }
     }
-    let secret_scan = repo
-        .join(".agents")
-        .join("skills")
-        .join("secrets")
-        .join("secret-scan");
-    if !secret_scan.is_file() {
-        return Err(format!("missing {}", secret_scan.display()));
-    }
-    let cfg = repo
-        .join(".agents")
-        .join("skills")
-        .join("reviewer")
-        .join("gitleaks.toml");
+    let secret_scan = crate::captain::trusted_script(&["secrets", "secret-scan"])?;
+    let cfg = crate::captain::trusted_script(&["reviewer", "gitleaks.toml"])?;
     let res = Command::new("python3")
         .env("REINS_MAIN", repo)
         .arg(&secret_scan)
@@ -415,24 +408,25 @@ pub fn github_on(repo: &Path) -> bool {
         == Some(true)
 }
 
-pub fn github_pr_script(repo: &Path) -> PathBuf {
-    repo.join(".agents").join("skills").join("hands").join("github-pr")
+pub fn github_pr_script() -> Result<PathBuf, String> {
+    crate::captain::trusted_script(&["hands", "github-pr"])
 }
 
 fn approvers_allow_merge(repo: &Path, job_id: &str, risk: &str, commit: &str) -> bool {
     if !github_on(repo) {
         return true;
     }
-    let script = github_pr_script(repo);
-    if !script.is_file() {
+    let Ok(script) = github_pr_script() else {
         return false;
-    }
-    Command::new("python3")
+    };
+    let mut cmd = Command::new("python3");
+    crate::captain::clean_env(&mut cmd)
+        .arg("-I")
         .arg(&script)
         .arg("--repo")
         .arg(repo)
-        .args(["approved", "--job", job_id, "--risk", risk, "--commit", commit])
-        .output()
+        .args(["approved", "--job", job_id, "--risk", risk, "--commit", commit]);
+    cmd.output()
         .map(|o| o.status.success())
         .unwrap_or(false)
 }
@@ -827,10 +821,9 @@ pub fn undo_merge(repo: &Path, job_id: &str, target_branch: &str) -> Result<Valu
     }
     save_board(repo, &board)?;
 
-    let skills = crate::captain::trusted_skills().unwrap_or_else(|_| repo.join(".agents").join("skills"));
-    let lesson_bin = skills.join("memory").join("record-lesson");
-    if lesson_bin.is_file() {
-        let _ = Command::new(&lesson_bin)
+    if let Ok(lesson_bin) = crate::captain::trusted_script(&["memory", "record-lesson"]) {
+        let mut cmd = Command::new(&lesson_bin);
+        crate::captain::clean_env(&mut cmd)
             .env("REINS_MAIN", repo)
             .args([
                 "--tag",
@@ -839,8 +832,8 @@ pub fn undo_merge(repo: &Path, job_id: &str, target_branch: &str) -> Result<Valu
                 job_id,
                 "--text",
                 &format!("Undid merge {}; demoted {eff_risk} to speed 1", job_snap.merge_commit),
-            ])
-            .output();
+            ]);
+        let _ = cmd.output();
     }
 
     let mut out = BTreeMap::new();

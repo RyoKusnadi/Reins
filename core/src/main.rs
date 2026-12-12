@@ -37,6 +37,7 @@ fn run_cli() -> Result<String, String> {
         return Err("usage: reins-board [--repo DIR] <init|add|ask|promote|claim|transition|list|status|show|health|watch|enqueue|merge-queue|record-merge|undo|dispatch|wake|race> ...".to_string());
     }
     let repo = resolve_main_repo(repo_arg)?;
+    reins_board::captain::set_trusted(&repo);
     let cmd = rest[0].as_str();
     let sub = &rest[1..];
 

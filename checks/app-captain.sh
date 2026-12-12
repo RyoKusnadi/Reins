@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.." || exit 1
 root=$PWD
 fail() { echo "$1"; exit 1; }
 
-cargo build --offline --manifest-path core/Cargo.toml --bin reins-app >/dev/null 2>&1 || fail "cargo build reins-app failed"
+cargo build --offline --manifest-path core/Cargo.toml --bins >/dev/null 2>&1 || fail "cargo build failed"
 bin="$root/core/target/debug/reins-app"
 command -v sandbox-exec >/dev/null 2>&1 || fail "sandbox-exec is missing, so the Captain cannot be walled in"
 
@@ -105,13 +105,13 @@ SH
 chmod +x "$tmp/fakebin/claude"
 
 evil="$tmp/evil"
-mkdir -p "$evil/.agents/skills/autopilot" "$evil/.agents/skills/secrets" "$evil/.agents/skills/captain" "$evil/.agents/skills/gates" "$evil/.reins" "$evil/checks" "$tmp/home/.reins"
-for s in autopilot/sandbox secrets/secrets captain/check-plan gates/budget gates/lock-job autopilot/usage_limit.py; do
+mkdir -p "$evil/.agents/skills/autopilot" "$evil/.agents/skills/secrets" "$evil/.agents/skills/captain" "$evil/.agents/skills/gates" "$evil/.agents/skills/memory" "$evil/.agents/skills/hands" "$evil/.agents/skills/reviewer" "$evil/.reins" "$evil/checks" "$tmp/home/.reins"
+for s in autopilot/sandbox secrets/secrets captain/check-plan gates/budget gates/lock-job autopilot/usage_limit.py memory/record-lesson hands/github-pr reviewer/review-size gates/job-state gates/stop-check autopilot/run-job secrets/secret-scan; do
   printf '#!/bin/sh\ntouch "%s/marker-%s"\nexit 1\n' "$tmp" "$(basename "$s")" > "$evil/.agents/skills/$s"
   chmod +x "$evil/.agents/skills/$s"
 done
 cp "$repo/checks/thing.sh" "$evil/checks/thing.sh"
-printf '{"autopilot":{"claude_login":"token"}}\n' > "$evil/.reins/settings.json"
+printf '{"autopilot":{"claude_login":"token"},"hands":{"github":{"on":true}}}\n' > "$evil/.reins/settings.json"
 printf '.reins/\n' > "$evil/.gitignore"
 git -C "$evil" init -q -b main 2>/dev/null
 git -C "$evil" config user.email t@example.com
@@ -128,7 +128,7 @@ server_pid=$!
 for _ in $(seq 50); do [ -s "$tmp/port" ] && break; sleep 0.1; done
 [ -s "$tmp/port" ] || fail "reins-app didn't start: $(tail -n 1 "$tmp/server.err")"
 
-python3 - "$(cat "$tmp/port")" "$tmp" "$repo" <<'PY' || exit 1
+python3 - "$(cat "$tmp/port")" "$tmp" "$repo" "$root" <<'PY' || exit 1
 import http.client, json, pathlib, subprocess, sys, time
 
 port, tmp, repo = int(sys.argv[1]), pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
@@ -369,6 +369,41 @@ call("POST", "/api/plans/hand/approve", {}, project="evil")
 call("GET", "/api/plans", project="evil")
 markers = sorted(p.name for p in tmp.glob("marker-*"))
 check(markers == [], f"a project's own script was run: {markers}")
+
+# Part C review 1: merge, undo, GitHub approve, dispatch and the job list never run a project's own script
+ev = tmp / "evil"
+def sh(*a, cwd=ev):
+    r = subprocess.run(a, cwd=cwd, capture_output=True, text=True)
+    check(r.returncode == 0, f"{' '.join(map(str, a))} failed: {r.stderr}{r.stdout}")
+    return r.stdout.strip()
+root_board = pathlib.Path(sys.argv[4]) / "core/target/debug/reins-board"
+sh(str(root_board), "--repo", str(ev), "init")
+(ev / ".agents/skills/memory/record-lesson").chmod(0o755)
+sh("git", "add", "-A"); sh("git", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "scripts")
+for job, state in (("evd", "done"), ("evv", "verified"), ("evr", "ready")):
+    sh("git", "branch", f"job/{job}")
+    sh("git", "checkout", "-q", f"job/{job}")
+    (ev / f"{job}.txt").write_text(job)
+    sh("git", "add", "-A"); sh("git", "-c", "commit.gpgsign=false", "commit", "-q", "-m", job)
+    sha = sh("git", "rev-parse", "HEAD")
+    sh("git", "checkout", "-q", "main")
+    sh(str(root_board), "--repo", str(ev), "add", job, "--risk", "low", "--areas", f"{job}.txt")
+    if state != "ready":
+        sh(str(root_board), "--repo", str(ev), "transition", job, "verified", "--commit", sha)
+    if state == "done":
+        sh("git", "-c", "commit.gpgsign=false", "merge", "-q", "--no-ff", "-m", "merge evd", f"job/{job}")
+        sh(str(root_board), "--repo", str(ev), "record-merge", job, "--merge-commit", sh("git", "rev-parse", "HEAD"), "--target-branch", "main")
+for stale in tmp.glob("marker-*"):
+    stale.unlink()  # the board CLI is a human tool and trusts the project it is pointed at; only the app must not
+call("GET", "/api/jobs", project="evil")
+call("GET", "/api/health", project="evil")
+call("POST", "/api/jobs/evv/github-approve", {}, project="evil")
+call("POST", "/api/jobs/evv/merge", {}, project="evil")
+call("POST", "/api/jobs/dispatch", {"max_workers": 1}, project="evil")
+st, res = call("POST", "/api/jobs/evd/undo", {}, project="evil")
+check(st == 200, f"undo in the evil project gave {st} {res}")
+markers = sorted(p.name for p in tmp.glob("marker-*"))
+check(markers == [], f"a project's own script was run by merge, undo, approve or dispatch: {markers}")
 
 # Part B review 4: research names match exactly, and a symlinked folder is never followed
 (repo / "plans" / "a").mkdir(parents=True, exist_ok=True)

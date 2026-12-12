@@ -1481,8 +1481,14 @@ fn handle_github_approve(repo: &Path, raw_id: &str) -> (u16, String, String, Vec
     if !github_approve_ready(repo, job) {
         return json_error(409, "Conflict", "GitHub is off, or the job isn't checked yet");
     }
+    let script = match crate::merge_queue::github_pr_script() {
+        Ok(s) => s,
+        Err(e) => return json_error(409, "Conflict", &e),
+    };
     let mut cmd = Command::new("python3");
-    cmd.arg(crate::merge_queue::github_pr_script(repo))
+    crate::captain::clean_env(&mut cmd)
+        .arg("-I")
+        .arg(script)
         .arg("--repo")
         .arg(repo)
         .args(["approve", "--job", &id, "--commit", &job.commit_hash]);
@@ -2269,7 +2275,7 @@ fn handle_client(mut stream: TcpStream, config: Arc<AppConfig>, bound_port: u16)
         ("GET", ["api", "setup"]) => json_ok(
             200,
             "OK",
-            crate::setup::setup_view(&repo, std::env::var("REINS_HANDS_ON").map(|v| v == "1").unwrap_or(false)),
+            crate::setup::setup_view(&repo, crate::captain::hands_on_at_start().map(|v| v == "1").unwrap_or(false)),
         ),
         ("POST", ["api", "setup", "checks"]) => match crate::setup::run_checks(&repo, &config.repo) {
             Ok(res) => json_ok(200, "OK", res),
@@ -2310,6 +2316,7 @@ fn handle_client(mut stream: TcpStream, config: Arc<AppConfig>, bound_port: u16)
 pub fn run_server(config: AppConfig) -> Result<(), String> {
     validate_bind_host(&config.host)?;
     crate::captain::set_trusted(&config.repo);
+    crate::captain::take_hands_on();
     let listener = TcpListener::bind(format!("{}:{}", config.host, config.port))
         .map_err(|e| format!("bind {}:{}: {e}", config.host, config.port))?;
     let bound_port = listener
