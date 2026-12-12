@@ -139,10 +139,8 @@ def touches_safety_answer(main_dir: Path, job: str) -> str:
     sections = areas_sections(text, headings)
     if sections is None:
         return "safety"
-    if "checks/" in "".join(sections).lower():
-        return "safety"
     lowered = text.lower()
-    if re.search(r"\bsecrets\b", lowered):
+    if re.search(r"secrets/|secrets\.\w|\.secrets\b", lowered):
         return "safety"
     squeezed = re.sub(r"[\s_-]+", "", lowered)
     terms = SAFETY_MARKERS + SAFETY_WORDS

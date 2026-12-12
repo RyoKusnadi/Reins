@@ -64,11 +64,13 @@ body fwplain $'edit the \xef\xbd\x93creens'; expect_plain fwplain "a fullwidth l
 body zerow $'edit the screens\xe2\x80\x8b'; expect_safe zerow "a trailing zero-width space"
 body accent $'edit the caf\xc3\xa9'; expect_safe accent "a non-ASCII letter"
 body combining $'edit the scre\xcc\x81ens'; expect_safe combining "a combining mark"
-for m in 'CLAUDE.md' 'the secrets folder' '.gitconfig' 'the git config' '.git/config'; do
+for m in 'CLAUDE.md' '.gitconfig' 'the git config' '.git/config'; do
   k="mk2$(printf '%s' "$m" | tr -c 'a-zA-Z' '_')"; body "$k" "edit $m"; expect_safe "$k" "marker $m"
 done
-rawplan fenced '# Plan\n\n## Areas it touches\n\n```\n# note\n```\nchecks/run\n\n## Steps\n\nbuild\n'
-expect_safe fenced "a fenced # line must not end the areas section"
+rawplan fenced '# Plan\n\n## Areas it touches\n\n```\n# note\n```\nsrc/\n\n## Steps\n\nbuild\n'
+expect_plain fenced "a fenced # line inside the areas section"
+rawplan fencedonly '# Plan\n\n## Areas it touches\n\n## Steps\n\n```\n# note\n```\n'
+expect_safe fencedonly "a fence in the next section does not fill an empty areas section"
 body entnum '&#116;ripwires'; expect_safe entnum "a numeric entity"
 body entname 'the screens &amp; more'; expect_safe entname "a named entity"
 body dash 'edit the trip-wires'; expect_safe dash "trip-wires"
@@ -79,8 +81,12 @@ rawplan empty2 '# Plan\n\n## Areas it touches\n\n## Steps\n\nbuild\n'; expect_sa
 for m in '.agents/skills/gates/job-state' 'AGENTS.md' '.reins/locks' '.reins/state/x.json' 'guard.py' 'locks.py' '.mcp.json'; do
   body "mk$(printf '%s' "$m" | tr -c 'a-z' '_')" "edit $m"; expect_safe "mk$(printf '%s' "$m" | tr -c 'a-z' '_')" "marker $m"
 done
-# checks/ is a safety path only when the plan edits it (the areas section), not when it only runs a check.
-plan chk "checks/run and the screens"; expect_safe chk "checks/ in the areas section"
+# checks/ is not tripwire-protected, so it is not a safety area.
+plan chk $'`src/`\n`checks/foo.sh`'; expect_plain chk "areas src/ and checks/foo.sh"
+plan nosecrets "the app never reads secrets"; expect_plain nosecrets "the word secrets in a sentence"
+for m in 'secrets/x' 'secrets.json' '.secrets'; do
+  k="sec$(printf '%s' "$m" | tr -c 'a-z' '_')"; body "$k" "edit $m"; expect_safe "$k" "file-like $m"
+done
 body chkdone 'run checks/ok.sh when done'; expect_plain chkdone "a plan that only runs a check"
 rawplan emptyfile ''
 expect_safe emptyfile "an empty plan"
