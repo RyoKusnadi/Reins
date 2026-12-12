@@ -450,6 +450,16 @@ lg = settle(u, lambda i: ask_row(i))
 check(lg["captain"]["state"] == "failed" and "signed in" in lg["captain"]["reason"], f"login failure was {lg['captain']}")
 check(lg["captain"]["tries"] == 0, f"a not-signed-in run used a try: {lg['captain']}")
 
+# Part C review 6: a plan.md that was already there is not counted as written
+mode("nothing")
+sv = ask("add a tenth thing to the app")
+(repo / "plans" / sv).mkdir(parents=True, exist_ok=True)
+(repo / "plans" / sv / "plan.md").write_text((tmp / "plan-good.md").read_text())
+st, res = write_plan(sv)
+check(st == 200, f"start for a stale plan gave {st} {res}")
+stale = settle(sv, lambda i: ask_row(i) or plan_row(i))
+check(stale["captain"]["state"] == "failed", f"a stale plan.md counted as written: {stale['captain']}")
+
 # nothing else was left behind
 check(lines("git", "-C", str(repo), "worktree", "list").count("\n") == 0, "a job copy was left behind")
 check(lines("git", "-C", str(repo), "branch", "--list", "job/*") == "", "a job branch was left behind")

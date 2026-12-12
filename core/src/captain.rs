@@ -390,11 +390,21 @@ fn budget_flags(skills: &Path, tool: &str) -> Vec<String> {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// A hash of plan.md, or None when there is no plan. A plan that was already there and did not change is not a new plan.
+fn plan_fingerprint(repo: &Path, id: &str) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let bytes = fs::read(repo.join("plans").join(id).join("plan.md")).ok()?;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut h);
+    Some(h.finish())
+}
+
 fn run_in_copy(repo: &Path, id: &str, tool: &str, note: &str, ask: &str, dir_name: &str, job_dir: &Path, branch: &str) -> Outcome {
     let skills = match trusted_skills() {
         Ok(s) => s,
         Err(e) => return Outcome::Failed(e),
     };
+    let plan_before = plan_fingerprint(repo, id);
     let prompt = prompt_for(id, ask, note, &kind_of(repo, id));
     let mut args: Vec<String> = Vec::new();
     if tool == "claude" {
@@ -450,7 +460,8 @@ fn run_in_copy(repo: &Path, id: &str, tool: &str, note: &str, ask: &str, dir_nam
         return Outcome::Limit(resume_at);
     }
     copy_back(repo, id, job_dir);
-    if repo.join("plans").join(id).join("plan.md").is_file() {
+    let plan_after = plan_fingerprint(repo, id);
+    if plan_after.is_some() && plan_after != plan_before {
         return Outcome::Written;
     }
     let lower = format!("{stdout}\n{stderr}").to_lowercase();
