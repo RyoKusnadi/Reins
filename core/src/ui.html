@@ -384,7 +384,7 @@ video{width:100%;border-radius:10px;background:var(--surface-2)}
 .steps{list-style:none;margin-top:24px;flex:1}
 .steps li{display:flex;gap:14px;position:relative;padding-bottom:20px}
 .steps li:not(:last-child)::before{content:"";position:absolute;left:11px;top:28px;bottom:4px;width:1px;background:var(--border-2)}
-.num{width:23px;height:23px;flex:none;border-radius:50%;border:1px solid var(--border-2);display:grid;place-items:center;font-size:11px;color:var(--text-3)}
+.steps .num{width:23px;height:23px;flex:none;border-radius:50%;border:1px solid var(--border-2);display:grid;place-items:center;font-size:11px;color:var(--text-3)}
 .steps .done .num{border-color:transparent;background:rgba(61,214,140,.12)}
 .steps .now .num{border-color:var(--text);color:var(--text)}
 .sb{flex:1;min-width:0;padding-top:1px;font-size:14px}
@@ -547,7 +547,7 @@ video{width:100%;border-radius:10px;background:var(--surface-2)}
       <h2 class="sec-t" id="needsTitle" style="margin-top:32px">What needs you</h2>
       <div id="needsList" class="card flush"></div>
       <div class="card flush" style="margin-top:14px">
-        <div class="card-head"><h3>All Plans</h3></div>
+        <div class="card-head"><h3>All plans</h3></div>
         <div class="tablewrap"><table><thead><tr><th>Plan</th><th>Risk</th><th>State</th><th></th></tr></thead><tbody id="plansBody"></tbody></table></div>
       </div>
     </div>
@@ -562,13 +562,13 @@ video{width:100%;border-radius:10px;background:var(--surface-2)}
       <details class="advanced" id="advanced">
         <summary>Advanced</summary>
         <form id="addJobForm" class="card form-row">
-          <label class="field">Job Id<input id="jobId" required></label>
+          <label class="field">Job id<input id="jobId" required></label>
           <label class="field">Risk<select id="jobRisk"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
           <label class="field" style="flex:1;min-width:200px">Areas<input id="jobAreas" value="web/"></label>
-          <button class="btn" type="submit">Add Job</button>
+          <button class="btn" type="submit">Add job</button>
           <span class="spacer"></span>
-          <button id="promoteBtn" class="sec" type="button">Promote Inbox</button>
-          <button id="dispatchBtn" class="sec" type="button">Run Ready</button>
+          <button id="promoteBtn" class="sec" type="button">Promote inbox</button>
+          <button id="dispatchBtn" class="sec" type="button">Run ready jobs</button>
         </form>
       </details>
     </div>
@@ -581,24 +581,24 @@ video{width:100%;border-radius:10px;background:var(--surface-2)}
   <section id="tab-recipes" class="view"><h2 class="page" style="margin-bottom:18px">Recipes</h2><div id="recipesBody" class="recipes"></div></section>
   <section id="tab-howworks" class="view"><h2 class="page" style="margin-bottom:6px">How Reins works</h2><p class="muted" style="margin-bottom:18px">Every skill in this project's workshop, one card each.</p><div id="howworksBody" class="recipes"></div></section>
   <section id="tab-lessons" class="view"><h2 class="page" style="margin-bottom:18px">Lessons</h2><div class="card flush"><div class="tablewrap"><table><thead><tr><th style="width:120px">Date</th><th style="width:220px">Job</th><th>Lesson</th></tr></thead><tbody id="lessonsBody"></tbody></table></div></div></section>
-  <section id="tab-checks" class="view"><h2 class="page" style="margin-bottom:18px">Checks</h2><div id="runChecksRow" class="actions" hidden><button class="sec sm" id="runChecksBtn" type="button">Run checks</button><span class="resline" id="runChecksLine" role="status"></span></div><div id="checksSummary" class="stats"></div><div class="card flush"><div class="tablewrap"><table><thead><tr><th style="width:200px">Check</th><th class="proves">Proves</th><th style="width:100px">Result</th><th>Last Line</th></tr></thead><tbody id="checksBody"></tbody></table></div></div></section>
+  <section id="tab-checks" class="view"><h2 class="page" style="margin-bottom:18px">Checks</h2><div id="runChecksRow" class="actions" hidden><button class="sec sm" id="runChecksBtn" type="button">Run checks</button><span class="resline" id="runChecksLine" role="status"></span></div><div id="checksSummary" class="stats"></div><div class="card flush"><div class="tablewrap"><table><thead><tr><th style="width:200px">Check</th><th class="proves">Proves</th><th style="width:100px">Result</th><th>Last line</th></tr></thead><tbody id="checksBody"></tbody></table></div></div></section>
   <section id="tab-rules" class="view"><h2 class="page" style="margin-bottom:18px">Rules</h2><div id="rulesBody" class="rules"></div></section>
   <section id="tab-health" class="view">
     <div id="healthDemo" class="card empty" hidden></div>
     <div id="healthReal" class="card flush">
-      <div class="card-head"><h3>Workers</h3><span id="healthSummary" class="tag">Checking</span><span class="spacer"></span><button id="repairBtn" class="sec sm" type="button">Run Repair Check</button></div>
+      <div class="card-head"><h3>Workers</h3><span id="healthSummary" class="tag">Checking</span><span class="spacer"></span><button id="repairBtn" class="sec sm" type="button">Run repair check</button></div>
       <div class="tablewrap"><table><thead><tr><th>Job</th><th>Status</th><th>Stage</th><th>Owner</th><th>Process</th><th>Heartbeat</th></tr></thead><tbody id="healthBody"></tbody></table></div>
     </div>
   </section>
   <section id="tab-brief" class="view">
     <div id="briefDemo" class="card empty" hidden></div>
     <div id="briefReal" class="brief">
-      <div class="card"><video id="briefVideo" controls style="display:none"></video><div id="briefNoVideo" class="video-empty">No Video Yet</div></div>
-      <div class="card"><pre id="briefMd">Loading...</pre></div>
+      <div class="card"><video id="briefVideo" controls style="display:none"></video><div id="briefNoVideo" class="video-empty">No video yet</div></div>
+      <div class="card"><pre id="briefMd">Reading the brief.</pre></div>
     </div>
   </section>
-  <section id="tab-projects" class="view"><h2 class="page" style="margin-bottom:18px">Projects</h2><div id="projectsBody" class="card flush"><div class="empty">Loading...</div></div></section>
-  <section id="tab-usage" class="view"><div id="usageBody"><div class="card empty">Loading...</div></div></section>
+  <section id="tab-projects" class="view"><h2 class="page" style="margin-bottom:18px">Projects</h2><div id="projectsBody" class="card flush"><div class="empty">Reading your projects.</div></div></section>
+  <section id="tab-usage" class="view"><div id="usageBody"><div class="card empty">Reading usage.</div></div></section>
   <section id="tab-start" class="view narrow">
     <div id="startBody"></div>
   </section>
@@ -619,7 +619,7 @@ const t = s => (typeof words[s] === 'string' && words[s]) ? words[s] : s;
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const $ = id => document.getElementById(id);
 const titleCase = s => String(s).replace(/\b\w/g, c => c.toUpperCase());
-const label = s => titleCase(String(s ?? '').replace(/_/g, ' '));
+const label = s => { const x = String(s ?? '').replace(/_/g, ' ').toLowerCase(); return x.charAt(0).toUpperCase() + x.slice(1); };
 const cap = s => s ? s.charAt(0).toUpperCase() + s.slice(1) : '';
 const IC = {
   spark:'<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M6 18l2.5-2.5M15.5 8.5L18 6"/>',
@@ -825,7 +825,7 @@ function openJob(id) {
   if (project.demo) { demoJobId = id; openJobId = ''; renderDemoJob(); return showView('job'); }
   openJobId = id;
   $('jobPageHead').innerHTML = '';
-  $('jobPageBody').innerHTML = '<div class="card empty">Loading...</div>';
+  $('jobPageBody').innerHTML = '<div class="card empty">Opening the job.</div>';
   showView('job');
 }
 $('jobBack').addEventListener('click', () => showView('jobs'));
@@ -866,7 +866,7 @@ function renderRecipe(res) {
   }).join('');
   const start = $('askStart');
   start.disabled = r.humans_only;
-  start.textContent = r.humans_only ? 'Humans Only' : askOpts.when === 'tonight' ? 'Queue Tonight' : 'Start';
+  start.textContent = r.humans_only ? 'Humans only' : askOpts.when === 'tonight' ? 'Queue tonight' : 'Start';
 }
 async function readAskNow(refocus) {
   const text = askText();
@@ -879,7 +879,7 @@ async function readAskNow(refocus) {
   let res;
   try { res = await api('/api/recipe?' + q.toString(), project.demo ? { root: true } : {}); } catch (e) { return; }
   if (seq !== askSeq) return;
-  if (!res.ok) { $('askStatus').textContent = res.error || 'Could Not Read The Ask'; return; }
+  if (!res.ok) { $('askStatus').textContent = res.error || 'Could not read your ask. Try again.'; return; }
   $('askStatus').textContent = '';
   live.hidden = false; lastRecipe = res;
   renderRecipe(res);
@@ -897,7 +897,7 @@ $('askForm').addEventListener('submit', async e => {
   let res;
   try { res = await post('/api/ask', { text, options: askOpts }); } catch (err) { $('askStatus').textContent = err.message; return; }
   const st = $('askStatus');
-  if (!res.ok) { st.textContent = res.error || 'Could Not Start'; return; }
+  if (!res.ok) { st.textContent = res.error || 'Could not start. Try again.'; return; }
   st.textContent = `Asked as ${res.id}. It waits for its plan below.`;
   $('askInput').value = ''; $('askLive').hidden = true; $('askStart').disabled = true; $('askStart').textContent = 'Start';
   lastPlansSig = ''; refreshAll();
@@ -1015,7 +1015,7 @@ function renderDemoJobsList() {
   box.className = demoJobs.length ? 'card flush' : 'card empty';
   box.innerHTML = demoJobs.length ? `<div class="card-head"><h3>Demo jobs</h3><span class="demo-tag">Demo</span></div><div class="tablewrap"><table><thead><tr><th>Job</th><th>Status</th></tr></thead><tbody>${demoJobs.map(j => `<tr><td><button class="linkbtn" data-demo-job="${j.id}">${esc(j.ask)}</button></td><td>${demoStatus(j)}</td></tr>`).join('')}</tbody></table></div>` : 'No demo jobs yet. Pick an example on Home.';
 }
-const demoStatus = j => j.added ? statusTag('done') : j.wait === 'approve' ? '<span class="tag warning">Plan Ready</span>' : j.wait === 'add' ? '<span class="tag warning">Ready To Add</span>' : j.wait === 'tonight' ? '<span class="tag warning">Tonight</span>' : '<span class="tag info">Working</span>';
+const demoStatus = j => j.added ? statusTag('done') : j.wait === 'approve' ? '<span class="tag warning">Plan ready</span>' : j.wait === 'add' ? '<span class="tag warning">Ready to add</span>' : j.wait === 'tonight' ? '<span class="tag warning">Tonight</span>' : '<span class="tag info">Working</span>';
 const counts = f => { const a = f.lines.filter(l => l[0] === '+').length, d = f.lines.filter(l => l[0] === '-').length; return `${a ? `<span class="plus">+${a}</span>` : ''}${d ? ` <span class="minus">−${d}</span>` : ''}`; };
 const inline = s => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>');
 function picture(f) {
@@ -1066,7 +1066,7 @@ function planView(j, p) {
 function renderDemoJob() {
   const j = demoJob();
   const head = $('jobPageHead'), body = $('jobPageBody');
-  if (!j) { head.innerHTML = ''; body.innerHTML = '<div class="card empty">Job Not Found</div>'; return; }
+  if (!j) { head.innerHTML = ''; body.innerHTML = '<div class="card empty">This job is not on the board.</div>'; return; }
   const p = planFor(j.ask);
   head.innerHTML = `<div class="demo-bar" style="margin-bottom:18px"><span class="demo-tag">Demo</span><div><b>A pretend job</b><small>No AI runs and nothing is written.</small></div></div><h2 style="font:600 22px/28px var(--font);word-break:normal">${esc(j.ask)}</h2>`;
   const flow = STAGES.map((s, i) => {
@@ -1129,7 +1129,7 @@ $('addJobForm').addEventListener('submit', async e => {
   e.preventDefault();
   const areas = $('jobAreas').value.split(',').map(s => s.trim()).filter(Boolean);
   const res = await post('/api/jobs', { id: $('jobId').value, risk: $('jobRisk').value, areas });
-  if (!res.ok) toast(res.error || 'Could Not Add Job');
+  if (!res.ok) toast(res.error || 'Could not add the job');
   $('jobId').value = ''; refreshAll();
 });
 $('runChecksBtn').addEventListener('click', runChecksNow);
@@ -1142,7 +1142,7 @@ $('jobsBody').addEventListener('click', async e => {
   const btn = e.target.closest('button[data-ready-id]');
   if (!btn) return;
   const res = await post('/api/jobs/' + encodeURIComponent(btn.dataset.readyId) + '/transition', { status: 'ready' });
-  if (!res.ok) toast(res.error || 'Could Not Make It Ready');
+  if (!res.ok) toast(res.error || 'Could not make the job ready');
   refreshAll();
 });
 $('sideJobs').addEventListener('click', e => { const b = e.target.closest('button[data-job-id]'); if (b) openJob(b.dataset.jobId); });
@@ -1186,7 +1186,7 @@ $('needsList').addEventListener('click', async e => {
   if (!btn) return;
   btn.disabled = true;
   const res = await post('/api/posts/' + encodeURIComponent(btn.dataset.postHash) + '/approve');
-  if (!res || !res.ok) toast((res && res.error) || 'Could Not Approve Post');
+  if (!res || !res.ok) toast((res && res.error) || 'Could not approve the post');
   refreshAll();
 });
 async function mergeJob(id, btn) {
@@ -1219,20 +1219,20 @@ $('tab-job').addEventListener('click', async e => {
   if (!btn) return;
   btn.disabled = true;
   const res = await post('/api/jobs/' + encodeURIComponent(btn.dataset.githubApprove) + '/github-approve');
-  if (!res || !res.ok) toast((res && res.error) || 'Could Not Approve On GitHub');
+  if (!res || !res.ok) toast((res && res.error) || 'Could not approve on GitHub');
   refreshAll();
 });
 
 /* ---------- renderers (real data) ---------- */
-const LEG_WORD = { done: 'Done', now: 'Now', waits: 'Waits For Your Yes', parked: 'Parked', paused: 'Paused Until The Limit Resets', '': 'Not Yet' };
+const LEG_WORD = { done: 'Done', now: 'Now', waits: 'Waits for your yes', parked: 'Parked', paused: 'Paused until the limit resets', '': 'Not yet' };
 const LEG_TONE = { done: 'success', now: 'primary', waits: 'warning', parked: 'danger', paused: 'warning', '': '' };
 const PREVIEW_URL = /^http:\/\/127\.0\.0\.1:\d{1,5}\/[A-Za-z0-9_-]{20,64}\/$/;
 const previewLink = p => (!p || !PREVIEW_URL.test(p.url || '')) ? '' : `<a class="sec sm" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">Preview</a>`;
 function renderJobPage(d) {
   const head = $('jobPageHead'), body = $('jobPageBody');
-  if (!d || !d.ok) { head.innerHTML = ''; body.innerHTML = `<div class="card empty">${esc(d?.error || 'Job Not Found')}</div>`; return; }
+  if (!d || !d.ok) { head.innerHTML = ''; body.innerHTML = `<div class="card empty">${esc(d?.error || 'This job is not on the board.')}</div>`; return; }
   const j = d.job;
-  head.innerHTML = `<h2>${esc(j.id)}</h2><div class="row">${riskTag(j.risk)}${statusTag(j.status)}${previewLink(d.preview)}${d.github_approve ? `<button class="sec sm" data-github-approve="${esc(j.id)}">${esc(t('Approve On GitHub'))}</button>` : ''}</div>${j.note ? `<span class="muted">${esc(j.note)}</span>` : ''}`;
+  head.innerHTML = `<h2>${esc(j.id)}</h2><div class="row">${riskTag(j.risk)}${statusTag(j.status)}${previewLink(d.preview)}${d.github_approve ? `<button class="sec sm" data-github-approve="${esc(j.id)}">${esc(t('Approve on GitHub'))}</button>` : ''}</div>${j.note ? `<span class="muted">${esc(j.note)}</span>` : ''}`;
   const legs = d.legs || [];
   const nowAt = legs.findIndex(l => l.state !== 'done');
   const strip = `<ol class="loopstrip" id="jobSteps">${legs.map((l, i) => `<li class="${esc(l.state || 'wait')}"><b>${i + 1}</b><span>${esc(l.name)}</span></li>`).join('')}</ol>`;
@@ -1251,7 +1251,7 @@ function renderJobPage(d) {
     return `<div class="leg ${st || 'wait'}"><div class="dotc"><b>${i + 1}</b><i></i></div><div class="card">
       <div class="card-head"><h3>${esc(l.name)}</h3><span class="who">${esc(l.who)}</span><span class="tag ${LEG_TONE[st]}">${esc(t(LEG_WORD[st]))}</span></div>
       ${l.file ? `<div class="mono muted">${esc(l.file)}</div>` : ''}
-      ${l.excerpt ? `<pre>${esc(l.excerpt)}</pre>` : (l.file && st ? '<p class="muted" style="margin-top:8px">No File Yet</p>' : '')}
+      ${l.excerpt ? `<pre>${esc(l.excerpt)}</pre>` : (l.file && st ? '<p class="muted" style="margin-top:8px">No file yet</p>' : '')}
       ${(l.tags || []).length ? `<div class="row" style="margin-top:12px">${l.tags.map(x => `<span class="tag">${esc(x)}</span>`).join('')}</div>` : ''}</div></div>`;
   }).join('');
 }
@@ -1280,13 +1280,13 @@ const statTile = (l, v, tone) => `<div class="stat tone-${tone}"><span class="la
 function renderWorkshop(w) {
   if (!w || !w.ok) return;
   $('howworksBody').innerHTML = (w.playbook || []).map(s => `<div class="card recipe"><h3>${esc(titleCase(s.name))}</h3><p>${esc(s.description)}</p><span class="mono muted">${esc(s.folder)}</span></div>`).join('') || '<div class="card empty">This project has no skills yet.</div>';
-  $('lessonsBody').innerHTML = (w.lessons || []).map(l => `<tr><td class="muted">${esc(l.date)}</td><td class="mono">${esc(l.job)}</td><td>${esc(l.text)}</td></tr>`).join('') || emptyRow(3, 'No Lessons Yet');
+  $('lessonsBody').innerHTML = (w.lessons || []).map(l => `<tr><td class="muted">${esc(l.date)}</td><td class="mono">${esc(l.job)}</td><td>${esc(l.text)}</td></tr>`).join('') || emptyRow(3, 'No lessons yet. They appear here after a job teaches Reins something.');
   const checks = w.checks || [];
   const failed = checks.filter(c => c.result === 'fail').length;
   const notRun = checks.filter(c => c.result === 'not run').length;
   $('tab-checks').classList.toggle('no-proves', !checks.some(c => c.proves));
-  $('checksSummary').innerHTML = statTile('Checks', checks.length, 'info') + statTile('Pass', checks.length - failed - notRun, 'success') + statTile('Fail', failed, failed ? 'danger' : 'muted') + statTile('Not Run', notRun, notRun ? 'warning' : 'muted');
-  $('checksBody').innerHTML = checks.map(c => `<tr><td class="mono">${esc(c.name)}</td><td class="proves">${esc(c.proves)}</td><td><span class="tag ${RESULT_TONE[c.result] || ''}">${esc(t(label(c.result)))}</span></td><td class="muted">${esc(c.detail)}</td></tr>`).join('') || emptyRow(4, 'No Checks Found');
+  $('checksSummary').innerHTML = statTile('Checks', checks.length, 'info') + statTile('Pass', checks.length - failed - notRun, 'success') + statTile('Fail', failed, failed ? 'danger' : 'muted') + statTile('Not run', notRun, notRun ? 'warning' : 'muted');
+  $('checksBody').innerHTML = checks.map(c => `<tr><td class="mono">${esc(c.name)}</td><td class="proves">${esc(c.proves)}</td><td><span class="tag ${RESULT_TONE[c.result] || ''}">${esc(t(label(c.result)))}</span></td><td class="muted">${esc(c.detail)}</td></tr>`).join('') || emptyRow(4, 'This project has no checks yet. Add a file named checks/name.sh that exits 0 when it passes.');
   const ruleCards = [];
   for (const g of w.rules || []) {
     let card = ruleCards.find(c => c.heading === g.heading);
@@ -1340,22 +1340,22 @@ function renderPlans(plansData) {
   const planText = (ask, risk, areas) => `<p>${md(ask)}</p><p class="why">${md(riskWhy(risk))}</p><p class="mono muted">${esc(String(areas || '').replace(/`/g, ''))}</p>`;
   const planBody = p => p.translation ? `<div class="side"><div lang="en">${planText(p.ask, p.risk, p.areas)}</div><div lang="${esc(p.translation.lang)}"><h3>${esc(p.translation.title || planName(p))}</h3>${planText(p.translation.ask, p.translation.risk, p.translation.areas)}</div></div>` : planText(p.ask, p.risk, p.areas);
   const waiting = plans.filter(p => p.decision === 'pending');
-  const postRows = posts.map(q => needRow('doc', `<b>${esc(t('Post To'))} ${esc(q.to)}</b><span class="mono muted">${esc(t('Item'))}: ${esc(q.item)}</span><pre style="max-height:24rem">${esc(q.text)}</pre><span class="mono muted">${esc(q.hash)}</span>`, `<div class="need-act"><button class="btn sm" data-post-hash="${esc(q.hash)}">Approve post</button></div>`));
+  const postRows = posts.map(q => needRow('doc', `<b>${esc(t('Post to'))} ${esc(q.to)}</b><span class="mono muted">${esc(t('Item'))}: ${esc(q.item)}</span><pre style="max-height:24rem">${esc(q.text)}</pre><span class="mono muted">${esc(q.hash)}</span>`, `<div class="need-act"><button class="btn sm" data-post-hash="${esc(q.hash)}">Approve post</button></div>`));
   const jobRows = (plansData.jobs || []).filter(j => ['verified', 'paused', 'parked'].includes(j.status)).map(jobRow);
   const rows = [...asks.map(askRow), ...waiting.map(p => planRow(p, planBody)), ...jobRows, ...postRows];
   $('needsList').innerHTML = rows.join('') || `<div class="empty-need">Nothing is waiting on you. Describe a change above to start one.</div>`;
   $('countPlans').textContent = rows.length || '';
-  $('plansBody').innerHTML = plans.map(p => `<tr><td class="what"><b>${esc(planName(p))}</b><span class="mono muted">plans/${esc(p.id)}/plan.md</span></td><td>${riskTag(p.risk)}</td><td><span class="tag ${DECISION_TONE[p.decision] || ''}">${esc(t(label(p.decision)))}</span></td><td class="num">${p.decision === 'pending' ? `<button class="btn sm" data-plan-id="${esc(p.id)}" data-plan-mode="approve">${esc(t('Approve'))}</button>` : ''}</td></tr>`).join('') || emptyRow(4, 'No Plans Yet');
+  $('plansBody').innerHTML = plans.map(p => `<tr><td class="what"><b>${esc(planName(p))}</b><span class="mono muted">plans/${esc(p.id)}/plan.md</span></td><td>${riskTag(p.risk)}</td><td><span class="tag ${DECISION_TONE[p.decision] || ''}">${esc(t(label(p.decision)))}</span></td><td class="num">${p.decision === 'pending' ? `<button class="btn sm" data-plan-id="${esc(p.id)}" data-plan-mode="approve">${esc(t('Approve'))}</button>` : ''}</td></tr>`).join('') || emptyRow(4, 'No plans yet. Describe a change on this page to start one.');
 }
 function renderHealth(h) {
   const stale = h.stale_jobs || [], workers = h.active_jobs || [];
   const chip = $('healthChip');
   const idle = !workers.length && !stale.length;
   chip.className = 'tag ' + (idle ? '' : h.ok ? 'success' : 'danger');
-  chip.textContent = idle ? t('Nothing running yet') : h.ok ? t('All Workers Healthy') : `${stale.length} ${t(stale.length === 1 ? 'Worker Needs Attention' : 'Workers Need Attention')}`;
+  chip.textContent = idle ? t('Nothing running yet') : h.ok ? t('All workers healthy') : `${stale.length} ${t(stale.length === 1 ? 'worker needs attention' : 'workers need attention')}`;
   const sum = $('healthSummary');
   sum.className = chip.className;
-  sum.textContent = idle ? t('Nothing running yet') : h.ok ? t('All Workers Healthy') : t('Attention Needed');
+  sum.textContent = idle ? t('Nothing running yet') : h.ok ? t('All workers healthy') : t('Needs attention');
   $('healthBody').innerHTML = workers.map(w => `<tr><td class="mono">${esc(w.id)}</td><td>${statusTag(w.status)}</td><td>${esc(t(label(w.stage)) || '-')}</td><td>${esc(w.owner || '-')}</td><td><span class="tag ${w.alive ? 'success' : 'danger'}">${esc(t(w.alive ? 'Running' : 'Gone'))}</span></td><td><span class="tag ${w.stale ? 'danger' : 'success'}">${esc(t(w.stale ? 'Stale' : 'Fresh'))}</span></td></tr>`).join('') || emptyRow(6, 'Nothing running yet');
 }
 const pct = v => (v === null || v === undefined || v === 'unknown' || Number.isNaN(Number(v))) ? '—' : `${Number(v)}%`;
@@ -1373,9 +1373,9 @@ function renderUsage(u) {
     box.innerHTML = (tiles ? `<div class="stats">${tiles}</div>` : '') + `<div class="card empty"><b>${esc(t('Nothing running yet'))}</b><div class="muted" style="margin-top:6px">Usage shows here after the first job runs.</div></div>`;
     return;
   }
-  box.innerHTML = `<div class="stats">${statTile('Weekly Left', pct(u.weekly_remaining_pct), left(u.weekly_remaining_pct))}${statTile('5-Hour Left', pct(u.five_hour_remaining_pct), left(u.five_hour_remaining_pct))}${statTile('Est. Cost', '$' + (u.total_cost_usd ?? 0), 'info')}${statTile('Cache Reuse', pct(u.overall_reuse_pct ?? 0), 'info')}</div>
+  box.innerHTML = `<div class="stats">${statTile('Weekly left', pct(u.weekly_remaining_pct), left(u.weekly_remaining_pct))}${statTile('5-hour left', pct(u.five_hour_remaining_pct), left(u.five_hour_remaining_pct))}${statTile('Est. cost', '$' + (u.total_cost_usd ?? 0), 'info')}${statTile('Cache reuse', pct(u.overall_reuse_pct ?? 0), 'info')}</div>
     <div class="card"><div class="card-head"><h3>${esc(t('Peak Memory'))}</h3><span class="spacer"></span><span class="tag ${zoneTone}">${esc(titleCase(zone))} · ${esc(pct(mem))}</span></div><div class="meter ${meterTone}"><span style="width:${Math.min(100, Math.max(0, mem))}%"></span></div><div class="meter-legend"><span>0%</span><span>Sharp &lt; 50%</span><span>Soft 50–75%</span><span>Dull &gt; 75%</span><span>100%</span></div></div>
-    <div class="card flush"><div class="card-head"><h3>${esc(t('By Job'))}</h3></div><div class="tablewrap"><table><thead><tr><th>Job</th><th class="num">Tokens</th><th class="num">Memory</th><th class="num">Cache Reuse</th><th class="num">Est. Cost</th></tr></thead><tbody>${jobs.map(j => `<tr><td class="mono">${esc(j.id)}</td><td class="num">${esc(j.total_tokens)}</td><td class="num">${esc(pct(j.memory_pct))}</td><td class="num">${esc(pct(j.reuse_pct))}</td><td class="num">$${esc(j.cost_usd)}</td></tr>`).join('') || emptyRow(5, 'Nothing running yet')}</tbody></table></div></div>`;
+    <div class="card flush"><div class="card-head"><h3>${esc(t('By job'))}</h3></div><div class="tablewrap"><table><thead><tr><th>Job</th><th class="num">Tokens</th><th class="num">Memory</th><th class="num">Cache reuse</th><th class="num">Est. cost</th></tr></thead><tbody>${jobs.map(j => `<tr><td class="mono">${esc(j.id)}</td><td class="num">${esc(j.total_tokens)}</td><td class="num">${esc(pct(j.memory_pct))}</td><td class="num">${esc(pct(j.reuse_pct))}</td><td class="num">$${esc(j.cost_usd)}</td></tr>`).join('') || emptyRow(5, 'Nothing running yet')}</tbody></table></div></div>`;
 }
 async function loadProjects() {
   let res;
@@ -1385,7 +1385,7 @@ async function loadProjects() {
   renderSwitcher();
   const statuses = ['ready', 'building', 'checking', 'review', 'verified', 'merge_queue', 'paused', 'parked', 'stopped', 'done'];
   const rows = (res.projects || []).map(p => `<tr><td class="what"><b>${esc(p.name)}</b><span class="mono muted">${esc(p.path)}</span></td><td class="num">${esc(p.week_tokens)}</td>${statuses.map(s => `<td class="num">${esc((p.jobs || {})[s] || 0)}</td>`).join('')}</tr>`).join('');
-  $('projectsBody').innerHTML = `<div class="tablewrap"><table><thead><tr><th>${esc(t('Project'))}</th><th class="num">${esc(t('Tokens This Week'))}</th>${statuses.map(s => `<th class="num">${esc(t(label(s)))}</th>`).join('')}</tr></thead><tbody>${rows || emptyRow(12, 'No Projects Yet')}</tbody></table></div>`;
+  $('projectsBody').innerHTML = `<div class="tablewrap"><table><thead><tr><th>${esc(t('Project'))}</th><th class="num">${esc(t('Tokens this week'))}</th>${statuses.map(s => `<th class="num">${esc(t(label(s)))}</th>`).join('')}</tr></thead><tbody>${rows || emptyRow(12, 'No projects yet. Add one from Getting started.')}</tbody></table></div>`;
 }
 
 /* ---------- Getting started ---------- */
@@ -1630,7 +1630,7 @@ async function refreshAll(forceAll = true) {
       const jobs = jobsData.jobs || [];
       realJobs = jobs; projectJobCount = jobs.length;
       $('countJobs').textContent = jobs.filter(j => j.status === 'parked' || j.status === 'paused').length || '';
-      $('jobsBody').innerHTML = jobs.map(j => `<tr><td><button class="linkbtn mono" data-job-id="${esc(j.id)}">${esc(j.id)}</button>${j.note ? `<div class="muted">${esc(j.note)}</div>` : ''}</td><td>${statusTag(j.status)}</td><td>${riskTag(j.risk)}</td><td class="mono">${esc((j.areas || []).join(', '))}</td><td>${esc(j.owner || '-')}</td><td class="num">${(j.status === 'inbox' || j.status === 'parked' || j.status === 'paused') ? `<button class="sec sm" data-ready-id="${esc(j.id)}">${esc(t('Ready'))}</button>` : ''}</td></tr>`).join('') || emptyRow(6, 'No Jobs Yet');
+      $('jobsBody').innerHTML = jobs.map(j => `<tr><td><button class="linkbtn mono" data-job-id="${esc(j.id)}">${esc(j.id)}</button>${j.note ? `<div class="muted">${esc(j.note)}</div>` : ''}</td><td>${statusTag(j.status)}</td><td>${riskTag(j.risk)}</td><td class="mono">${esc((j.areas || []).join(', '))}</td><td>${esc(j.owner || '-')}</td><td class="num">${(j.status === 'inbox' || j.status === 'parked' || j.status === 'paused') ? `<button class="sec sm" data-ready-id="${esc(j.id)}">${esc(t('Ready'))}</button>` : ''}</td></tr>`).join('') || emptyRow(6, 'No jobs yet. Describe a change on Home to start one.');
       renderSideJobs();
     }
     if (healthData) renderHealth(healthData);
@@ -1639,7 +1639,7 @@ async function refreshAll(forceAll = true) {
       if (plansSig !== lastPlansSig) { lastPlansSig = plansSig; renderPlans(plansData); }
     }
     if (briefData) {
-      $('briefMd').textContent = briefData.markdown || t('No Brief Yet');
+      $('briefMd').textContent = briefData.markdown || t('No brief yet');
       const vid = $('briefVideo');
       if (briefData.has_video) {
         if (briefData.video_file !== lastVideoFile) { lastVideoFile = briefData.video_file || ''; vid.src = '/api/brief/video' + (project.launch || !project.name ? '' : '?project=' + encodeURIComponent(project.name)); }

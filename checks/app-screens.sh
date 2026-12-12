@@ -65,7 +65,7 @@ for needle in ('<h6>Work</h6>', '<h6>Workshop</h6>', '<h6>System</h6>', 'id="ask
                '/api/recipe?', 'data-opt=', 'role="dialog"', 'aria-modal="true"', "e.key === 'Escape'", 'prefers-reduced-motion',
                'Check again', 'Try the demo', 'Add your project', 'Run your first real job', 'Get an AI helper',
                'id="askRead"', 'id="askOpts"', 'id="askRecipe"', 'Humans Only',
-               'What needs you', 'id="needsList"', 'id="askKind"', 'Code change', 'Write the plan', 'Writing the plan', 'data-write-plan', '/api/asks/', 'Approve post', 'Resume', 'data-merge-job','Nothing is waiting on you', 'All Plans',
+               'What needs you', 'id="needsList"', 'id="askKind"', 'Code change', 'Write the plan', 'Writing the plan', 'data-write-plan', '/api/asks/', 'Approve post', 'Resume', 'data-merge-job','Nothing is waiting on you', 'All plans',
                'id="tab-job"', 'id="jobBack"', 'data-job-id', 'data-tab="recipes"', 'data-tab="howworks"', 'How Reins works', 'Ask for this', 'id="runChecksBtn"', 'data-tab="lessons"',
                'data-tab="checks"', 'data-tab="rules"', '/api/workshop',
                'data-tab="jobs"', 'data-tab="health"', 'data-tab="brief"', 'data-tab="usage"', 'id="viewTitle"', 'id="healthChip"'):
