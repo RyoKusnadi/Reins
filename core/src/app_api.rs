@@ -1447,7 +1447,6 @@ pub fn github_approve_ready(repo: &Path, job: &crate::board::Job) -> bool {
         && !job.commit_hash.is_empty()
 }
 
-/// Merge and Undo: a human click only. Nothing on a timer or in a night run calls these.
 fn board_route_reply(result: Result<crate::board::Job, (u16, String)>) -> (u16, String, String, Vec<u8>) {
     match result {
         Ok(job) => {
@@ -1543,6 +1542,7 @@ fn handle_job_enqueue(repo: &Path, raw_id: &str) -> (u16, String, String, Vec<u8
     board_route_reply(crate::merge_queue::enqueue_verified(repo, &id))
 }
 
+/// Merge and Undo: a human click only. Nothing on a timer or in a night run calls these.
 fn handle_button_merge(repo: &Path, raw_id: &str, undo: bool) -> (u16, String, String, Vec<u8>) {
     let id = match decode_percent_segment(raw_id) {
         Ok(id) => id,

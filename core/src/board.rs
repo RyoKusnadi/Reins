@@ -1019,6 +1019,30 @@ mod tests {
     }
 
     #[test]
+    fn guarded_move_refuses_done_and_merge_queue_jobs_and_runs_before_under_the_lock() {
+        let repo = std::env::temp_dir().join(format!("reins-board-guarded-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&repo);
+        fs::create_dir_all(&repo).unwrap();
+        init_board(&repo).unwrap();
+        for id in ["fin", "queued", "stuck"] {
+            add_job(&repo, id, Some("low"), vec![format!("{id}.txt")], vec![], false, false).unwrap();
+        }
+        transition_job(&repo, "fin", "done", None, None).unwrap();
+        transition_job(&repo, "queued", "merge_queue", None, None).unwrap();
+        transition_job(&repo, "stuck", "parked", None, None).unwrap();
+        for id in ["fin", "queued"] {
+            let err = guarded_move(&repo, id, &["parked"], "ready", "x", || panic!("before must not run")).unwrap_err();
+            assert_eq!(err.0, 409);
+        }
+        let err = guarded_move(&repo, "stuck", &["parked"], "ready", "x", || Err("no".to_string())).unwrap_err();
+        assert_eq!(err, (409, "no".to_string()));
+        assert_eq!(load_board(&repo).unwrap().find("stuck").unwrap().status, "parked");
+        let held = guarded_move(&repo, "stuck", &["parked"], "ready", "again", || Ok(())).unwrap();
+        assert_eq!((held.status.as_str(), held.note.as_str()), ("ready", "again"));
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
     fn dropped_is_a_retired_status_and_dependants_say_so() {
         let repo = std::env::temp_dir().join(format!("reins-board-dropped-{}", std::process::id()));
         let _ = fs::remove_dir_all(&repo);

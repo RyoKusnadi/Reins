@@ -407,6 +407,35 @@ mod tests {
         v.get("legs").unwrap().as_array().unwrap().iter().map(|l| l.get("state").unwrap().as_str().unwrap().to_string()).collect()
     }
 
+    fn parked_with_state(name: &str, state: &str) -> (PathBuf, Job) {
+        let repo = temp_repo(name);
+        add_job(&repo, "j", Some("low"), vec!["a.txt".into()], vec![], false, false).unwrap();
+        transition_job(&repo, "j", "parked", None, Some("note text")).unwrap();
+        fs::create_dir_all(repo.join(".reins/state")).unwrap();
+        fs::write(repo.join(".reins/state/j.json"), state).unwrap();
+        let job = load_board(&repo).unwrap().find("j").unwrap().clone();
+        (repo, job)
+    }
+
+    #[test]
+    fn stop_info_reads_the_sign_and_humans_only_from_the_state_file() {
+        let (repo, job) = parked_with_state("stop-a", r#"{"status":"stopped (sign 2)","reason":"stuck","humans_only":false}"#);
+        let s = stop_info(&repo, &job);
+        assert_eq!(s.get("sign").unwrap().as_str(), Some("2"));
+        assert_eq!(s.get("can_retry").unwrap().as_bool(), Some(true));
+        assert_eq!(s.get("command").unwrap().as_str(), Some(""));
+        let (repo3, job3) = parked_with_state("stop-b", r#"{"status":"stopped (sign 3)","reason":"r"}"#);
+        let s3 = stop_info(&repo3, &job3);
+        assert_eq!(s3.get("sign").unwrap().as_str(), Some("3"));
+        assert_eq!(s3.get("can_retry").unwrap().as_bool(), Some(false));
+        let (repo_h, job_h) = parked_with_state("stop-c", r#"{"status":"stopped (sign 2)","stop_kind":2,"humans_only":true}"#);
+        let sh = stop_info(&repo_h, &job_h);
+        assert_eq!(sh.get("humans_only").unwrap().as_bool(), Some(true));
+        assert_eq!(sh.get("can_retry").unwrap().as_bool(), Some(false));
+        assert!(sh.get("command").unwrap().as_str().unwrap().ends_with("&& REINS_HANDS_ON=1 claude"));
+        assert_eq!(stop_info(&repo, &Job { status: "ready".into(), ..job.clone() }), Value::Null);
+    }
+
     #[test]
     fn every_status_maps_to_legs() {
         let at = |status: &str, plan: bool, decision: &str| {
