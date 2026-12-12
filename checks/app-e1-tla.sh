@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The Part E1 board routes in TLA+. The guarded model must pass. Two naive models must fail by TLC's own exit status
-# (1) and by the rule TLC names as broken. When Java or the pinned jar is missing, the last line is "SKIP: ..." and the check exits 0.
+# (1) and by the rule TLC names as broken. When Java or the pinned jar is missing, the check fails, like formal-check.sh.
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 fc="$root/.agents/skills/formal-check/run"
@@ -12,7 +12,7 @@ fail() { echo "FAIL: $1"; exit 1; }
 "$fc" "$spec/e1/ModelE1.tla" "$tmp/ok" >"$tmp/ok.log" 2>&1
 status=$?
 if [ $status -eq 2 ] && grep -qE "Java not found|tla2tools.jar|pinned build|is missing or empty" "$tmp/ok.log"; then
-  echo "SKIP: $(tail -n 1 "$tmp/ok.log")"; exit 0
+  fail "the TLA+ checker is missing, so this check proves nothing: $(tail -n 1 "$tmp/ok.log")"
 fi
 [ $status -eq 0 ] || fail "the guarded E1 model did not pass TLC (exit $status): $(tail -n 1 "$tmp/ok.log")"
 

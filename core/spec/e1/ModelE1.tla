@@ -6,89 +6,98 @@
 (* Enqueue runs its guard and its write in one board lock section.         *)
 EXTENDS Naturals
 
-VARIABLES status, by, stage, live, lockOk, sign3
+VARIABLES status, by, stage, live, lockOk, stopRec
 
-vars == <<status, by, stage, live, lockOk, sign3>>
+(* stopRec is what the state file says about the last stop. A kind file is   *)
+(* written by the autopilot. A legacy file has only the status text, and a   *)
+(* missing file has nothing. Sign 3 is the truth that the file may not show. *)
+Sign3 == stopRec \in {"kind3", "legacy3", "missing3"}
+(* Try again fails closed: only a file that says sign 1 or 2 passes. *)
+Retryable == stopRec = "kind2"
+
+vars == <<status, by, stage, live, lockOk, stopRec>>
 
 TypeOK == /\ status \in {"inbox", "ready", "paused", "verified", "merge_queue", "merging", "done", "parked", "dropped"}
           /\ by \in {"none", "button", "queue"}
           /\ stage \in {"idle", "claimed", "merged"}
           /\ live \in 0..3
           /\ lockOk \in BOOLEAN
-          /\ sign3 \in BOOLEAN
+          /\ stopRec \in {"none", "kind2", "kind3", "legacy2", "legacy3", "missing2", "missing3"}
 
 Init == /\ status \in {"inbox", "ready"} /\ by = "none" /\ stage = "idle"
-        /\ live = 0 /\ lockOk = TRUE /\ sign3 = FALSE
+        /\ live = 0 /\ lockOk = TRUE /\ stopRec = "none"
 
-Promote == /\ status = "inbox" /\ status' = "ready" /\ UNCHANGED <<by, stage, live, lockOk, sign3>>
+Promote == /\ status = "inbox" /\ status' = "ready" /\ UNCHANGED <<by, stage, live, lockOk, stopRec>>
 
-Verify == /\ status = "ready" /\ status' = "verified" /\ UNCHANGED <<by, stage, live, lockOk, sign3>>
+Verify == /\ status = "ready" /\ status' = "verified" /\ UNCHANGED <<by, stage, live, lockOk, stopRec>>
 
-Pause == /\ status = "ready" /\ status' = "paused" /\ UNCHANGED <<by, stage, live, lockOk, sign3>>
+Pause == /\ status = "ready" /\ status' = "paused" /\ UNCHANGED <<by, stage, live, lockOk, stopRec>>
 
-Wake == /\ status = "paused" /\ status' = "ready" /\ UNCHANGED <<by, stage, live, lockOk, sign3>>
+Wake == /\ status = "paused" /\ status' = "ready" /\ UNCHANGED <<by, stage, live, lockOk, stopRec>>
 
 ButtonClaim == /\ stage = "idle" /\ status = "verified" /\ lockOk
                /\ status' = "merging" /\ by' = "button" /\ stage' = "claimed"
-               /\ UNCHANGED <<live, lockOk, sign3>>
+               /\ UNCHANGED <<live, lockOk, stopRec>>
 
 ButtonGit == /\ stage = "claimed" /\ status = "merging" /\ by = "button" /\ lockOk
              /\ live' = live + 1 /\ stage' = "merged"
-             /\ UNCHANGED <<status, by, lockOk, sign3>>
+             /\ UNCHANGED <<status, by, lockOk, stopRec>>
 
 ButtonGitFails == /\ stage = "claimed" /\ status = "merging" /\ by = "button"
                   /\ status' = "verified" /\ by' = "none" /\ stage' = "idle"
-                  /\ UNCHANGED <<live, lockOk, sign3>>
+                  /\ UNCHANGED <<live, lockOk, stopRec>>
 
 ButtonRecord == /\ stage = "merged" /\ status = "merging" /\ by = "button"
                 /\ status' = "done" /\ by' = "none" /\ stage' = "idle"
-                /\ UNCHANGED <<live, lockOk, sign3>>
+                /\ UNCHANGED <<live, lockOk, stopRec>>
 
 (* The Enqueue route: the guard and the write are one step under the board lock. *)
 Enqueue == /\ status = "verified" /\ lockOk
-           /\ status' = "merge_queue" /\ UNCHANGED <<by, stage, live, lockOk, sign3>>
+           /\ status' = "merge_queue" /\ UNCHANGED <<by, stage, live, lockOk, stopRec>>
 
 QueueClaim == /\ stage = "idle" /\ status = "merge_queue" /\ lockOk
               /\ status' = "merging" /\ by' = "queue" /\ stage' = "claimed"
-              /\ UNCHANGED <<live, lockOk, sign3>>
+              /\ UNCHANGED <<live, lockOk, stopRec>>
 
 QueueGit == /\ stage = "claimed" /\ status = "merging" /\ by = "queue" /\ lockOk
             /\ live' = live + 1 /\ stage' = "merged"
-            /\ UNCHANGED <<status, by, lockOk, sign3>>
+            /\ UNCHANGED <<status, by, lockOk, stopRec>>
 
 QueueGitFails == /\ stage = "claimed" /\ status = "merging" /\ by = "queue"
                  /\ status' = "verified" /\ by' = "none" /\ stage' = "idle"
-                 /\ UNCHANGED <<live, lockOk, sign3>>
+                 /\ UNCHANGED <<live, lockOk, stopRec>>
 
 QueueRecord == /\ stage = "merged" /\ status = "merging" /\ by = "queue"
                /\ status' = "done" /\ by' = "none" /\ stage' = "idle"
-               /\ UNCHANGED <<live, lockOk, sign3>>
+               /\ UNCHANGED <<live, lockOk, stopRec>>
 
 QueueSkip == /\ status = "merge_queue"
-             /\ status' = "verified" /\ UNCHANGED <<by, stage, live, lockOk, sign3>>
+             /\ status' = "verified" /\ UNCHANGED <<by, stage, live, lockOk, stopRec>>
 
 Undo == /\ status = "done"
-        /\ status' = "parked" /\ live' = 0 /\ UNCHANGED <<by, stage, lockOk, sign3>>
+        /\ status' = "parked" /\ live' = 0 /\ UNCHANGED <<by, stage, lockOk, stopRec>>
 
 (* The autopilot stops a job: sign 1 or 2 may be tried again, sign 3 may not. *)
 Park == /\ status = "ready"
-        /\ status' = "parked" /\ UNCHANGED <<by, stage, live, lockOk, sign3>>
+        /\ status' = "parked" /\ stopRec' \in {"kind2", "legacy2", "missing2"} /\ UNCHANGED <<by, stage, live, lockOk>>
 
 StopSign3 == /\ status = "ready"
-             /\ status' = "parked" /\ sign3' = TRUE /\ UNCHANGED <<by, stage, live, lockOk>>
+             /\ status' = "parked" /\ stopRec' \in {"kind3", "legacy3", "missing3"} /\ UNCHANGED <<by, stage, live, lockOk>>
 
-(* Try again: any parked job except a sign 3 one. It needs no check of main. *)
-Reset == /\ status = "parked" /\ ~sign3
-         /\ status' = "ready" /\ UNCHANGED <<by, stage, live, lockOk, sign3>>
+(* Try again: only a state file that says sign 1 or 2. It needs no check of main. *)
+Reset == /\ status = "parked" /\ Retryable
+         /\ status' = "ready" /\ UNCHANGED <<by, stage, live, lockOk, stopRec>>
+
+(* The generic transition route and voice refuse parked to ready, so there is no such action here. *)
 
 Drop == /\ status \in {"parked", "paused", "ready", "inbox"}
-        /\ status' = "dropped" /\ UNCHANGED <<by, stage, live, lockOk, sign3>>
+        /\ status' = "dropped" /\ UNCHANGED <<by, stage, live, lockOk, stopRec>>
 
 BreakLock == /\ lockOk /\ status \notin {"done", "merging"}
-             /\ lockOk' = FALSE /\ UNCHANGED <<status, by, stage, live, sign3>>
+             /\ lockOk' = FALSE /\ UNCHANGED <<status, by, stage, live, stopRec>>
 
 Relock == /\ ~lockOk /\ status \in {"verified", "ready"}
-          /\ lockOk' = TRUE /\ UNCHANGED <<status, by, stage, live, sign3>>
+          /\ lockOk' = TRUE /\ UNCHANGED <<status, by, stage, live, stopRec>>
 
 Next == \/ Promote \/ Verify \/ Pause \/ Wake
         \/ ButtonClaim \/ ButtonGit \/ ButtonGitFails \/ ButtonRecord
@@ -110,5 +119,5 @@ OnlyVerifiedIsEnqueued ==
 BoardRoutesLeaveMergesAlone ==
     [][(Park \/ StopSign3 \/ Reset \/ Drop) => status \notin {"merging", "merge_queue", "done"}]_vars
 TryAgainNeverResetsSign3 ==
-    [][Reset => ~sign3]_vars
+    [][(status = "parked" /\ status' = "ready") => ~Sign3]_vars
 ================================================================================
