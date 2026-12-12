@@ -252,6 +252,11 @@ check("unsaved lesson" in notes.read_text(), "the rollback wiped uncommitted not
 check(not (repo / "rbk.txt").exists(), "the failed merge left the job's file on main")
 speeds.unlink()
 git("checkout", "--", "memory/lessons.md")
+
+# Part C review 3: a job parked by Undo cannot be queued, so it cannot be marked done with nothing merged.
+r = run(board, "--repo", str(repo), "enqueue", "good", "--commit", git("rev-parse", "job/good"))
+check(r.returncode != 0, "the queue took a job that Undo parked")
+check(board_job("good")["status"] == "parked", "a refused enqueue changed the parked job")
 PY
 
 # Undo in another project runs the workshop's record-lesson, never the project's own.

@@ -118,7 +118,10 @@ commit_job_branch() {
   git -C "$wt" -c commit.gpgsign=false commit -q -m "commit $job"
   mkdir -p "$d/reviews"
   printf 'pass\n' > "$d/reviews/$job.rounds"
-  git -C "$wt" rev-parse HEAD
+  local sha
+  sha=$(git -C "$wt" rev-parse HEAD)
+  "$bin" --repo "$d" transition "$job" verified --commit "$sha" >/dev/null 2>&1 || true
+  printf '%s\n' "$sha"
 }
 
 r1="$tmp/bisect"

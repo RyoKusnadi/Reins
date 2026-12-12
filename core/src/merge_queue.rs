@@ -368,6 +368,9 @@ pub fn enqueue_job(
     if job.status == "done" {
         return Err(format!("job '{job_id}' is already merged, so the queue will not take it"));
     }
+    if job.status != "verified" {
+        return Err(format!("job '{job_id}' is {}, not verified, so the queue will not take it", job.status));
+    }
     job.commit_hash = resolved_commit;
     if let Some(b) = base {
         job.base_hash = b.to_string();
