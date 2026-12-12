@@ -272,6 +272,8 @@ escape_link.unlink()
 ah = {"X-Reins-Nonce": nonce}
 st, _, _ = req("POST", "/api/jobs", {"id": "evil", "risk": "low", "areas": ["tripwires/"], "second_yes": True}, headers=ah)
 assert st == 403, f"second_yes via HTTP returned {st}"
+st, _, body = req("POST", "/api/jobs", {"id": "t0", "risk": "low", "areas": ["docs/"]}, headers=ah)
+assert st == 200, (st, body)
 st, _, body = req("POST", "/api/jobs", {"id": "t1", "risk": "low", "areas": ["web/"], "depends_on": ["t0"]}, headers=ah)
 assert st == 200, (st, body)
 st, _, body = req("POST", "/api/jobs/t1/transition", {"status": "ready"}, headers=ah)
