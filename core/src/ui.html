@@ -1265,7 +1265,7 @@ function renderJobPage(d) {
     const st = Object.hasOwn(LEG_WORD, l.state) ? l.state : '';
     return `<div class="leg ${st || 'wait'}"><div class="dotc"><b>${i + 1}</b><i></i></div><div class="card">
       <div class="card-head"><h3>${esc(l.name)}</h3><span class="who">${esc(l.who)}</span><span class="tag ${LEG_TONE[st]}">${esc(t(LEG_WORD[st]))}</span></div>
-      ${l.file ? `<div class="mono muted">${esc(l.file)}</div>` : ''}
+      ${l.file && (l.excerpt || st !== 'done') ? `<div class="mono muted">${esc(l.file)}</div>` : ''}
       ${l.excerpt ? `<pre>${esc(l.excerpt)}</pre>` : (st === 'done' ? `<p class="muted" style="margin-top:8px">${esc(t(l.key === 'merge' ? 'Done.' : 'Done. Nothing was written down for this step.'))}</p>` : l.file && st ? '<p class="muted" style="margin-top:8px">No file yet</p>' : '')}
       ${(l.tags || []).length ? `<div class="row" style="margin-top:12px">${l.tags.map(x => `<span class="tag">${esc(x)}</span>`).join('')}</div>` : ''}</div></div>`;
   }).join('');
