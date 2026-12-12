@@ -66,7 +66,7 @@ fn mask_userinfo(text: &str) -> String {
     while let Some(at) = rest.find("://") {
         let (head, tail) = rest.split_at(at + 3);
         out.push_str(head);
-        let end = tail.find(|c: char| c.is_whitespace() || c == '/' || c == '"' || c == '\'').unwrap_or(tail.len());
+        let end = tail.find(|c: char| c.is_whitespace() || c == '"' || c == '\'').unwrap_or(tail.len());
         match tail[..end].rfind('@') {
             Some(i) => {
                 out.push_str("***");
@@ -79,8 +79,32 @@ fn mask_userinfo(text: &str) -> String {
     out
 }
 
+const SECRET_WORDS: [&str; 7] = ["token", "secret", "password", "passwd", "key", "sig", "auth"];
+
+fn has_aws_key_id(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.windows(20).enumerate().any(|(i, w)| {
+        w.starts_with(b"AKIA")
+            && w[4..].iter().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            && !(i > 0 && bytes[i - 1].is_ascii_alphanumeric())
+    })
+}
+
+/// A `name=value` piece, in a URL query or loose text, whose name holds a secret word and whose value is not empty.
+fn has_secret_assignment(text: &str) -> bool {
+    text.split(|c: char| c.is_whitespace() || matches!(c, '&' | '?' | ';' | ',' | '"' | '\'')).any(|piece| {
+        piece.split_once('=').is_some_and(|(name, value)| {
+            let name = name.to_ascii_lowercase();
+            !value.is_empty() && SECRET_WORDS.iter().any(|w| name.contains(w))
+        })
+    })
+}
+
 fn has_secret_inside(text: &str) -> bool {
-    for marker in ["ghp_", "gho_", "ghs_", "github_pat_", "sk-", "xox"] {
+    if text.to_ascii_lowercase().contains("bearer ") || has_aws_key_id(text) || has_secret_assignment(text) {
+        return true;
+    }
+    for marker in ["ghp_", "gho_", "ghs_", "github_pat_", "sk-", "xoxb-", "xoxp-", "xoxa-", "xoxs-", "xoxr-"] {
         let mut from = 0;
         while let Some(i) = text[from..].find(marker) {
             let at = from + i;
@@ -106,7 +130,7 @@ fn has_secret_inside(text: &str) -> bool {
 
 fn looks_secret(name: &str, text: &str) -> bool {
     let low = name.to_ascii_lowercase();
-    if ["token", "secret", "password", "passwd", "apikey", "api_key"].iter().any(|w| low.contains(w)) || low.ends_with("key") {
+    if SECRET_WORDS.iter().any(|w| low.contains(w) && *w != "sig") {
         return true;
     }
     has_secret_inside(text)
@@ -354,6 +378,23 @@ mod tests {
             assert!(!text.contains(secret), "{secret} leaked: {text}");
         }
         assert_eq!(mask_userinfo("https://user:pass@host/x"), "https://***@host/x");
+    }
+
+    #[test]
+    fn short_secrets_of_every_kind_are_hidden() {
+        let d = repo("short");
+        fs::write(
+            d.join(".reins/settings.json"),
+            r#"{"odd":{"a":"Authorization: Bearer abc123def","b":"bearer zz9","c":"id AKIAIOSFODNN7EXAMPLE end","d":"https://x.example/y?token=abc12345","e":"https://x.example/y?a=1&key=short9","f":"https://x.example/y?secret=s3cr3tval","g":"https://x.example/y?password=hunter2","h":"https://x.example/y?sig=sigval77","i":"https://x.example/y?auth=authval88","j":"run with password=hunter3 now","k":"https://u:pa/ss9word@host.example/x","m":"harmless","session_token":"tok11","client_secret":"sec22","db_password":"pw33","signing_key":"key44","auth_header":"auth55","apiKEY":"key66"}}"#,
+        )
+        .unwrap();
+        let text = settings_view(&d, &d, (0, 0)).to_pretty_string();
+        for secret in [
+            "abc123def", "zz9", "AKIAIOSFODNN7EXAMPLE", "abc12345", "short9", "s3cr3tval", "hunter2", "sigval77", "authval88", "hunter3", "ss9word", "pa/", "tok11", "sec22", "pw33", "key44", "auth55", "key66",
+        ] {
+            assert!(!text.contains(secret), "{secret} leaked: {text}");
+        }
+        assert!(text.contains("harmless"));
     }
 
     #[test]
