@@ -649,8 +649,8 @@ fn merge_guard(repo: &Path, job: &Job) -> Result<(), String> {
 }
 
 /// Says whether Merge shows for this job, and why not when it does not. Only a read.
+/// For reading only: board writes are atomic, so this never waits for the board lock while a merge holds it.
 pub fn merge_readiness(repo: &Path, job_id: &str) -> Result<(), String> {
-    let _lock = BoardLock::acquire(repo)?;
     let board = load_board(repo)?;
     let job = board.find(job_id).ok_or_else(|| format!("job '{job_id}' not found on board"))?;
     merge_guard(repo, job)

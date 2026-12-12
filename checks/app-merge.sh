@@ -290,6 +290,17 @@ st, res = call("POST", "/api/jobs/und1/undo")
 check(st == 200, f"undo got {st} {res}")
 check(low_streak() == streak_before, f"undo left the streak at {low_streak()}, not {streak_before}")
 
+# Part C review 6: reading the job list never waits for the board lock, even while a merge holds it.
+import fcntl, time
+make_job("lockread")
+with open(repo / ".reins" / "board" / "board.lock", "a") as held:
+    fcntl.flock(held, fcntl.LOCK_EX)
+    t0 = time.time()
+    st, _ = call("GET", "/api/jobs", nonce=None)
+    took = time.time() - t0
+    fcntl.flock(held, fcntl.LOCK_UN)
+check(st == 200 and took < 3, f"the job list waited {took:.1f}s for the board lock")
+
 # Part C review 6: Merge and Undo only work on the project's main branch, never on another branch it happens to be on.
 make_job("side1")
 git("checkout", "-q", "-b", "feature-x")
