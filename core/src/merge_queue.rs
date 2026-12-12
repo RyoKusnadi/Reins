@@ -656,6 +656,23 @@ pub fn merge_readiness(repo: &Path, job_id: &str) -> Result<(), String> {
     merge_guard(repo, job)
 }
 
+/// The branch the project is on, but only when it is the project's main branch ("main", else "master").
+pub fn current_main_branch(repo: &Path) -> Result<String, String> {
+    let out = safe_git(repo, &["symbolic-ref", "--short", "-q", "HEAD"])?;
+    let current = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let exists = |name: &str| {
+        safe_git(repo, &["rev-parse", "--verify", "-q", &format!("refs/heads/{name}")])
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    };
+    let main = if exists("main") { "main" } else { "master" };
+    if out.status.success() && current == main {
+        Ok(current)
+    } else {
+        Err("The project is not on its main branch".to_string())
+    }
+}
+
 /// True when `git status --porcelain` output lists a change outside the notes folders.
 fn code_changed(porcelain: &[u8]) -> bool {
     let notes_only = ["plans/", "research/", "reviews/", "memory/", "harness-map/"];
@@ -672,11 +689,7 @@ pub fn button_merge(repo: &Path, job_id: &str) -> Result<Value, (u16, String)> {
     let board = load_board(repo).map_err(|e| (500, e))?;
     let job = board.find(job_id).ok_or_else(|| (404, format!("job '{job_id}' not found on board")))?.clone();
     merge_guard(repo, &job).map_err(|e| (409, e))?;
-    let branch_out = safe_git(repo, &["symbolic-ref", "--short", "-q", "HEAD"]).map_err(|e| (500, e))?;
-    let target_branch = String::from_utf8_lossy(&branch_out.stdout).trim().to_string();
-    if !branch_out.status.success() || target_branch.is_empty() || target_branch.starts_with("job/") {
-        return Err((409, "The project is not on its main branch, so nothing was merged.".to_string()));
-    }
+    let target_branch = current_main_branch(repo).map_err(|_| (409, "The project is not on its main branch, so nothing was merged.".to_string()))?;
     let dirty = safe_git(repo, &["status", "--porcelain", "--untracked-files=no"]).map_err(|e| (500, e))?;
     if !dirty.status.success() || code_changed(&dirty.stdout) {
         return Err((409, "The project has uncommitted changes, so nothing was merged. Save or undo them first.".to_string()));

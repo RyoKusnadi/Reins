@@ -289,6 +289,17 @@ git("reset", "-q", "--hard", merged_sha)
 st, res = call("POST", "/api/jobs/und1/undo")
 check(st == 200, f"undo got {st} {res}")
 check(low_streak() == streak_before, f"undo left the streak at {low_streak()}, not {streak_before}")
+
+# Part C review 6: Merge and Undo only work on the project's main branch, never on another branch it happens to be on.
+make_job("side1")
+git("checkout", "-q", "-b", "feature-x")
+side_head = git("rev-parse", "HEAD")
+st, res = merge("side1")
+check(st == 409 and git("rev-parse", "HEAD") == side_head, f"a merge while on another branch got {st} {res}")
+check(board_job("side1")["status"] == "verified", "a refused merge changed the job")
+st, res = call("POST", "/api/jobs/und1/undo")
+check(st == 409, f"undo while on another branch got {st} {res}")
+git("checkout", "-q", "main")
 PY
 
 # Undo in another project runs the workshop's record-lesson, never the project's own.

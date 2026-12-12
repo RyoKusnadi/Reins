@@ -1450,8 +1450,8 @@ fn handle_button_merge(repo: &Path, raw_id: &str, undo: bool) -> (u16, String, S
         return json_error(400, "Bad Request", &e);
     }
     let result = if undo {
-        let branch = match crate::board::safe_git(repo, &["symbolic-ref", "--short", "-q", "HEAD"]) {
-            Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().to_string(),
+        let branch = match crate::merge_queue::current_main_branch(repo) {
+            Ok(b) => b,
             _ => return json_error(409, "Conflict", "The project is not on its main branch, so nothing was undone."),
         };
         crate::merge_queue::undo_merge(repo, &id, &branch).map_err(|e| {
