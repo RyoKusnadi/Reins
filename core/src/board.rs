@@ -781,6 +781,35 @@ pub fn transition_job(
     Ok(updated)
 }
 
+/// The board-changing routes (Park, Try again, Drop) move a job in one board-lock section:
+/// the status check, `before` and the write all happen under the lock, so a merge claim can't slip between them.
+/// A job that is merging, queued or done is never in `from`. If `before` fails, the job is left alone.
+pub fn guarded_move(
+    repo: &Path,
+    id: &str,
+    from: &[&str],
+    to: &str,
+    note: &str,
+    before: impl FnOnce() -> Result<(), String>,
+) -> Result<Job, (u16, String)> {
+    let _lock = BoardLock::acquire(repo).map_err(|e| (500, e))?;
+    let mut board = load_board(repo).map_err(|e| (500, e))?;
+    let job = board
+        .find_mut(id)
+        .ok_or_else(|| (404, format!("job '{id}' not found on board")))?;
+    if !from.contains(&job.status.as_str()) {
+        return Err((409, format!("The job is {}, so it can't be moved to {to}.", job.status)));
+    }
+    before().map_err(|e| (409, e))?;
+    job.status = to.to_string();
+    job.owner = None;
+    job.note = note.to_string();
+    job.updated_at = now_epoch();
+    let updated = job.clone();
+    save_board(repo, &board).map_err(|e| (500, e))?;
+    Ok(updated)
+}
+
 pub const PAUSED: &str = "paused";
 pub const WOKE_NOTE: &str = "usage limit reset; resuming";
 

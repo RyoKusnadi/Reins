@@ -1441,6 +1441,76 @@ pub fn github_approve_ready(repo: &Path, job: &crate::board::Job) -> bool {
 }
 
 /// Merge and Undo: a human click only. Nothing on a timer or in a night run calls these.
+fn board_route_reply(result: Result<crate::board::Job, (u16, String)>) -> (u16, String, String, Vec<u8>) {
+    match result {
+        Ok(job) => {
+            let mut root = BTreeMap::new();
+            root.insert("ok".to_string(), Value::Bool(true));
+            root.insert("job".to_string(), job.to_value());
+            json_ok(200, "OK", Value::Object(root))
+        }
+        Err((400, e)) => json_error(400, "Bad Request", &e),
+        Err((404, e)) => json_error(404, "Not Found", &e),
+        Err((409, e)) => json_error(409, "Conflict", &e),
+        Err((_, e)) => json_error(500, "Internal Server Error", &e),
+    }
+}
+
+fn route_job_id(raw_id: &str) -> Result<String, (u16, String, String, Vec<u8>)> {
+    let id = decode_percent_segment(raw_id).map_err(|e| json_error(400, "Bad Request", &e))?;
+    validate_job_id(&id).map_err(|e| json_error(400, "Bad Request", &e))?;
+    Ok(id)
+}
+
+/// Try again: the job-state reset (fresh round caps), then the job goes back to ready. One board-lock section.
+fn handle_job_reset(repo: &Path, raw_id: &str) -> (u16, String, String, Vec<u8>) {
+    let id = match route_job_id(raw_id) {
+        Ok(id) => id,
+        Err(reply) => return reply,
+    };
+    let reset_state = || -> Result<(), String> {
+        if !repo.join(".reins").join("state").join(format!("{id}.json")).is_file() {
+            return Ok(());
+        }
+        let job_state = crate::captain::trusted_script(&["gates", "job-state"])?;
+        let mut cmd = Command::new("python3");
+        cmd.arg(&job_state)
+            .args(["reset", &id])
+            .env("REINS_HANDS_ON", "1")
+            .env("REINS_MAIN", repo);
+        match run_command_with_timeout(&mut cmd, 20) {
+            Ok((0, _)) => Ok(()),
+            Ok(_) => Err("The job's round count could not be reset, so it was not moved.".to_string()),
+            Err(e) => Err(format!("The job's round count could not be reset ({e}), so it was not moved.")),
+        }
+    };
+    board_route_reply(crate::board::guarded_move(repo, &id, &["parked"], "ready", "Trying again", reset_state))
+}
+
+/// Drop job: the job is set aside for good (status "dropped"). It never touches a job that is merging, queued or merged.
+fn handle_job_drop(repo: &Path, raw_id: &str) -> (u16, String, String, Vec<u8>) {
+    let id = match route_job_id(raw_id) {
+        Ok(id) => id,
+        Err(reply) => return reply,
+    };
+    board_route_reply(crate::board::guarded_move(
+        repo,
+        &id,
+        &["parked", "paused", "ready", "inbox"],
+        "dropped",
+        "Dropped by you",
+        || Ok(()),
+    ))
+}
+
+fn handle_job_enqueue(repo: &Path, raw_id: &str) -> (u16, String, String, Vec<u8>) {
+    let id = match route_job_id(raw_id) {
+        Ok(id) => id,
+        Err(reply) => return reply,
+    };
+    board_route_reply(crate::merge_queue::enqueue_verified(repo, &id))
+}
+
 fn handle_button_merge(repo: &Path, raw_id: &str, undo: bool) -> (u16, String, String, Vec<u8>) {
     let id = match decode_percent_segment(raw_id) {
         Ok(id) => id,
@@ -2257,6 +2327,9 @@ fn handle_client(mut stream: TcpStream, config: Arc<AppConfig>, bound_port: u16)
             Err((404, e)) => json_error(404, "Not Found", &e),
             Err((_, e)) => json_error(500, "Internal Server Error", &e),
         },
+        ("POST", ["api", "jobs", raw_id, "reset"]) => handle_job_reset(&repo, raw_id),
+        ("POST", ["api", "jobs", raw_id, "drop"]) => handle_job_drop(&repo, raw_id),
+        ("POST", ["api", "jobs", raw_id, "enqueue"]) => handle_job_enqueue(&repo, raw_id),
         ("POST", ["api", "jobs", raw_id, "merge"]) => handle_button_merge(&repo, raw_id, false),
         ("POST", ["api", "jobs", raw_id, "undo"]) => handle_button_merge(&repo, raw_id, true),
         ("GET", ["api", "workshop"]) => match crate::workshop::workshop(&repo) {

@@ -398,6 +398,18 @@ pub fn enqueue_job(
     Ok(updated)
 }
 
+/// The Enqueue route: puts a verified job in the merge queue. It runs the same guard as the Merge button
+/// (verified commit, plan lock, passing review, approvers) and then `enqueue_job`, which re-checks `verified` under the board lock.
+pub fn enqueue_verified(repo: &Path, job_id: &str) -> Result<Job, (u16, String)> {
+    validate_job_id(job_id).map_err(|e| (400, e))?;
+    let board = load_board(repo).map_err(|e| (500, e))?;
+    let job = board
+        .find(job_id)
+        .ok_or_else(|| (404, format!("job '{job_id}' not found on board")))?;
+    merge_guard(repo, job).map_err(|e| (409, e))?;
+    enqueue_job(repo, job_id, &job.commit_hash, None, false, false).map_err(|e| (409, e))
+}
+
 pub fn github_on(repo: &Path) -> bool {
     let Ok(meta) = fs::metadata(repo.join(".reins").join("settings.json")) else {
         return false;
