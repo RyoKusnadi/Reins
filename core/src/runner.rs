@@ -80,6 +80,9 @@ pub fn dispatch_job(repo: &Path, max_workers: usize, tool: Option<&str>, only_jo
                 .arg("--repo")
                 .arg(&repo_p)
                 .arg("--allow-main-advance");
+            if let Some(v) = crate::captain::hands_on_for_token_login(&repo_p) {
+                cmd.env("REINS_HANDS_ON", v);
+            }
             if let Some(ref t) = tool_s {
                 cmd.args(["--tool", t]);
             }
@@ -435,6 +438,37 @@ mod tests {
         assert_eq!(board.find("one-a").unwrap().status, "ready");
         assert_ne!(board.find("one-b").unwrap().status, "ready");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dispatch_hands_the_saved_human_flag_to_run_job_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("reins-dispatch-hands-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let skills = root.join("shop").join(".agents").join("skills").join("autopilot");
+        std::fs::create_dir_all(&skills).unwrap();
+        let run_job = skills.join("run-job");
+        std::fs::write(&run_job, "#!/bin/sh\nprintf '%s' \"${REINS_HANDS_ON-unset}\" > \"$REINS_MAIN/hands.out\"\nprintenv > \"$REINS_MAIN/env.out\"\nexit 0\n").unwrap();
+        std::fs::set_permissions(&run_job, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let dir = root.join("proj");
+        std::fs::create_dir_all(dir.join(".reins")).unwrap();
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["-c", "user.email=t@example.com", "-c", "user.name=T", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "base"],
+        ] {
+            assert!(Command::new("git").arg("-C").arg(&dir).args(&args).status().unwrap().success());
+        }
+        std::fs::write(dir.join(".reins").join("settings.json"), "{\"autopilot\": {\"claude_login\": \"token\"}}").unwrap();
+        init_board(&dir).unwrap();
+        add_job(&dir, "hands-a", Some("low"), vec!["a.txt".into()], vec![], false, false).unwrap();
+        crate::board::transition_job(&dir, "hands-a", "ready", None, None).unwrap();
+        crate::captain::set_trusted(&root.join("shop"));
+        std::env::set_var("REINS_HANDS_ON", "1");
+        crate::captain::take_hands_on();
+        assert!(std::env::var_os("REINS_HANDS_ON").is_none());
+        dispatch_job(&dir, 1, Some("claude"), Some("hands-a")).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("hands.out")).unwrap(), "1");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

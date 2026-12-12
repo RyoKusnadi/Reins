@@ -372,6 +372,15 @@ fn token_saved(skills: &Path) -> bool {
     matches!(crate::app_api::run_command_with_timeout(&mut cmd, 30), Ok((0, _)))
 }
 
+/// The human's saved flag, for a trusted run-job that needs the Keychain (token login). The sandbox still strips it for the AI.
+pub fn hands_on_for_token_login(repo: &Path) -> Option<std::ffi::OsString> {
+    if token_login(repo) {
+        hands_on_at_start()
+    } else {
+        None
+    }
+}
+
 fn token_login(repo: &Path) -> bool {
     read_json(&repo.join(".reins").join("settings.json"))
         .and_then(|s| s.get("autopilot").and_then(|a| a.get("claude_login")).and_then(|v| v.as_str()).map(|v| v == "token"))
