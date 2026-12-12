@@ -263,6 +263,7 @@ video{width:100%;border-radius:10px;background:var(--surface-2)}
 .loopstrip li{--c:var(--border-2);display:flex;flex-direction:column;gap:6px;align-items:flex-start;padding:10px 10px 9px;border-radius:10px;background:var(--surface);border:1px solid var(--border);border-top:2px solid var(--c);font-size:12.5px;color:var(--text-3);min-width:0}
 .loopstrip li b{font:500 11px var(--mono);color:var(--c)}
 .loopstrip li.wait b,.leg.wait .dotc b{color:var(--text-2)}
+@media(max-width:640px){#tab-settings table,#tab-settings tbody,#tab-settings tr,#tab-settings td{display:block;width:100%}#tab-settings thead{display:none}#tab-settings tr{padding:10px 16px;border-top:1px solid var(--border,#2a2a2a)}#tab-settings td{padding:2px 0;border:0}#tab-settings td.muted{padding-top:4px}}
 @media(max-width:640px){#tab-health th:nth-child(n+3):nth-child(-n+4),#tab-health td:nth-child(n+3):nth-child(-n+4){display:none}}
 @media(max-width:640px){#tab-projects th{white-space:normal;line-height:1.3}#projectsBody .what .mono{max-width:80px}#tab-projects th,#tab-projects td{padding-left:8px;padding-right:8px}}
 @media(max-width:640px){#jobsBody .linkbtn{white-space:normal;overflow-wrap:anywhere}
@@ -542,6 +543,7 @@ video{width:100%;border-radius:10px;background:var(--surface-2)}
       <h6>System</h6>
       <button class="item" data-tab="health" type="button">Health</button>
       <button class="item" data-tab="usage" type="button">Usage</button>
+      <button class="item" data-tab="settings" type="button">Settings</button>
       <button class="item" data-tab="projects" type="button">Projects</button>
     </nav>
   </div>
@@ -621,6 +623,14 @@ video{width:100%;border-radius:10px;background:var(--surface-2)}
     <div id="healthReal" class="card flush">
       <div class="card-head"><h3>Workers</h3><span id="healthSummary" class="tag">Checking</span><span class="spacer"></span><button id="repairBtn" class="sec sm" type="button">Run repair check</button></div>
       <div class="tablewrap"><table><thead><tr><th>Job</th><th>Status</th><th>Stage</th><th>Owner</th><th>Process</th><th>Heartbeat</th></tr></thead><tbody id="healthBody"></tbody></table></div>
+    </div>
+  </section>
+  <section id="tab-settings" class="view">
+    <div id="settingsDemo" class="card empty" hidden>The demo has no settings.</div>
+    <div id="settingsReal">
+      <div class="card flush" style="margin-bottom:16px"><div class="card-head"><h3>Set up</h3></div><div class="tablewrap"><table><tbody id="settingsSetup"></tbody></table></div></div>
+      <div class="card flush" style="margin-bottom:16px"><div class="card-head"><h3>Timers</h3></div><div class="tablewrap"><table><thead><tr><th>Timer</th><th>Runs</th><th>Next run</th></tr></thead><tbody id="settingsTimers"></tbody></table></div></div>
+      <div class="card flush"><div class="card-head"><h3>Settings</h3><span class="muted">Read only. Secret values are never shown.</span></div><div class="tablewrap"><table><thead><tr><th>Setting</th><th>Meaning</th><th>Value</th></tr></thead><tbody id="settingsKeys"></tbody></table></div></div>
     </div>
   </section>
   <section id="tab-brief" class="view">
@@ -1455,6 +1465,12 @@ function renderPlans(plansData) {
   $('plansBody').innerHTML = plans.map(p => `<tr><td class="what"><b>${esc(planName(p))}</b><span class="mono muted">plans/${esc(p.id)}/plan.md</span></td><td>${riskTag(p.risk)}</td><td><span class="tag ${DECISION_TONE[p.decision] || ''}">${esc(t(label(p.decision)))}</span></td><td class="num">${p.decision === 'pending' ? `<button class="btn sm" data-plan-id="${esc(p.id)}" data-plan-mode="approve"${planBlocked(p) ? ' disabled' : ''}>${esc(t('Approve'))}</button>` : ''}</td></tr>`).join('') || emptyRow(4, 'No plans yet. Describe a change on this page to start one.');
 }
 let lastHealth = null;
+function renderSettings(s) {
+  $('settingsSetup').innerHTML = (s.setup || []).map(r => `<tr data-setup="${esc(r.name)}" data-set="${r.set}"><td>${esc(r.name)}</td><td><span class="tag ${r.set ? 'success' : ''}">${esc(r.set ? 'Set up' : 'Not set up')}</span></td><td class="muted">${esc(r.how)}</td></tr>`).join('');
+  const timers = s.timers || [];
+  $('settingsTimers').innerHTML = timers.length ? timers.map(r => `<tr data-timer="${esc(r.label)}"><td class="mono">${esc(r.label)}</td><td>${esc(r.schedule)}</td><td>${esc(r.next)}</td></tr>`).join('') : `<tr><td colspan="3" class="muted">No timers installed.</td></tr>`;
+  $('settingsKeys').innerHTML = (s.keys || []).map(r => `<tr data-key="${esc(r.key)}" data-set="${r.set}"><td class="mono">${esc(r.key)}</td><td>${esc(r.meaning)}</td><td>${esc(r.value)}</td></tr>`).join('');
+}
 function renderHealth(h) {
   lastHealth = h;
   const stale = h.stale_jobs || [], workers = h.active_jobs || [];
@@ -1726,15 +1742,19 @@ async function refreshAll(forceAll = true) {
     const needUsage = !lastUsageDone || activeTab === 'usage';
     const needJobPage = real && activeTab === 'job' && openJobId;
     const needWorkshop = WORKSHOP_TABS.includes(activeTab);
-    const [jobsData, healthData, plansData, briefData, usageData, jobPageData, workshopData] = await Promise.all([
+    const needSettings = real && activeTab === 'settings';
+    $('settingsDemo').hidden = real; $('settingsReal').hidden = !real;
+    const [jobsData, healthData, plansData, briefData, usageData, jobPageData, workshopData, settingsData] = await Promise.all([
       needJobs ? api('/api/jobs') : Promise.resolve(null),
       real ? api('/api/health') : api('/api/health', { root: true }),
       needPlans ? Promise.all([api('/api/plans'), api('/api/asks'), api('/api/posts')]).then(([p, a, q]) => Object.assign(p, { asks: a.asks || [], posts: (q && q.posts) || [] })) : Promise.resolve(null),
       needBrief ? api('/api/brief') : Promise.resolve(null),
       needUsage ? api('/api/usage', real ? {} : { root: true }) : Promise.resolve(null),
       needJobPage ? api('/api/jobs/' + encodeURIComponent(openJobId) + '/page') : Promise.resolve(null),
-      needWorkshop ? api('/api/workshop', { root: true }) : Promise.resolve(null)
+      needWorkshop ? api('/api/workshop', { root: true }) : Promise.resolve(null),
+      needSettings ? api('/api/settings') : Promise.resolve(null)
     ]);
+    if (settingsData) renderSettings(settingsData);
     if (jobPageData) renderJobPage(jobPageData);
     if (workshopData) renderWorkshop(workshopData);
     if (jobsData) {

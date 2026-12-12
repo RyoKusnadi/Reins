@@ -917,6 +917,14 @@ fn collect_read_only_health(repo: &Path) -> Value {
     Value::Object(root)
 }
 
+fn handle_get_settings(repo: &Path) -> (u16, String, String, Vec<u8>) {
+    let home = std::env::var("HOME").map(PathBuf::from).unwrap_or_default();
+    let local_clock = std::process::Command::new("date").arg("+%H:%M").output().ok().and_then(|o| String::from_utf8(o.stdout).ok()).unwrap_or_default();
+    let mut parts = local_clock.trim().split(':').filter_map(|p| p.parse::<u32>().ok());
+    let now = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+    json_ok(200, "OK", crate::settings::settings_view(repo, &home, now))
+}
+
 fn handle_get_health(repo: &Path) -> (u16, String, String, Vec<u8>) {
     json_ok(200, "OK", collect_read_only_health(repo))
 }
@@ -2394,6 +2402,7 @@ fn handle_client(mut stream: TcpStream, config: Arc<AppConfig>, bound_port: u16)
             Ok(shop) => json_ok(200, "OK", shop),
             Err(e) => json_error(500, "Internal Server Error", &e),
         },
+        ("GET", ["api", "settings"]) => handle_get_settings(&repo),
         ("GET", ["api", "health"]) => handle_get_health(&repo),
         ("POST", ["api", "health"]) => handle_post_health(&repo, &req.body),
         ("GET", ["api", "plans"]) => handle_get_plans(&repo),

@@ -9,5 +9,6 @@ pub mod lang;
 pub mod merge_queue;
 pub mod projects;
 pub mod runner;
+pub mod settings;
 pub mod setup;
 pub mod workshop;
