@@ -1704,7 +1704,7 @@ async function refreshAll(forceAll = true) {
       if (activeTab === 'job') renderDemoJob();
       renderPlans({ plans: [], asks: [], posts: [], jobs: [] });
       $('needsBox').hidden = true;
-
+      $('countJobs').textContent = '';
       renderSideJobs();
     } else {
       $('needsBox').hidden = false;

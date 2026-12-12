@@ -188,11 +188,33 @@ async function e1Screens(browser, tmp, shots) {
     must(!/Idle/.test(chip) && /need you/.test(chip), name + ': the header chip says "' + chip + '" while jobs are stopped');
     const jobCards = await page.evaluate(() => document.querySelectorAll('#needsList .need').length);
     must(Number((await page.locator('#countPlans').innerText()).trim()) === jobCards, name + ': the Home badge does not match the cards');
-    const listedJobs = await page.evaluate(() => document.querySelectorAll('#jobsBody tr:not(:has(.empty))').length);
+    const heldBtn = lane.locator('[data-merge-row="held-one"] button[data-enqueue-job]');
+    must(await heldBtn.isDisabled(), name + ': the held verified job has an enabled merge queue button');
+    must((await heldBtn.getAttribute('title') || '').length > 5, name + ': the held button has no merge_why title');
+    const sent = [];
+    page.on('request', r => { if (r.method() === 'POST') sent.push(r); });
+    await page.evaluate(() => { const b = document.querySelector('[data-merge-row="held-one"] button[data-enqueue-job]'); b.removeAttribute('disabled'); b.click(); });
+    await page.waitForTimeout(500);
+    const enq = sent.filter(r => r.url().endsWith('/api/jobs/held-one/enqueue'));
+    must(enq.length === 1, name + ': clicking Add to the merge queue sent ' + enq.length + ' POSTs');
+    const enqHeaders = await enq[0].allHeaders();
+    must(enqHeaders['x-reins-nonce'] === 'homenonce', name + ': the enqueue POST has no nonce');
+    must((enqHeaders['origin'] || '') === base.replace(/\/$/, ''), name + ': the enqueue POST has the wrong Origin: ' + enqHeaders['origin']);
+    sent.length = 0;
+    await page.evaluate(() => showView('plans'));
+    await page.waitForTimeout(800);
+    await page.evaluate(() => document.querySelector('#needsList .need[data-need="stuck-two"] button[data-stop-act="drop"]').click());
+    await page.waitForSelector('#dlgInput', { timeout: 5000 });
+    await page.fill('#dlgInput', 'not-the-name', { timeout: 5000 });
+    await page.evaluate(() => document.querySelector('[data-act=dlgOk]').click());
+    await page.waitForTimeout(500);
+    must(sent.filter(r => r.url().includes('/drop')).length === 0, name + ': a wrong name still sent a Drop POST');
+    must((await page.locator('#needsList .need[data-need="stuck-two"]').count()) === 1, name + ': a wrong name dropped the job');
+    const listedJobs =await page.evaluate(() => document.querySelectorAll('#jobsBody tr:not(:has(.empty))').length);
     must(Number((await page.locator('#countJobs').innerText()).trim()) === listedJobs, name + ': the Jobs badge does not match the jobs listed');
 
-    await page.evaluate(() => { project = { demo: true, name: DEMO_NAME, launch: false }; renderSwitcher(); showView('jobs'); });
-    await page.waitForTimeout(700);
+    await page.evaluate(() => { project = { demo: true, name: DEMO_NAME, launch: false }; renderSwitcher(); showView('jobs'); lastPlansSig = ''; refreshAll(); });
+    await page.waitForTimeout(1500);
     must((await page.locator('#countJobs').innerText()).trim() === '', name + ': the demo Jobs badge shows the real count: ' + await page.locator('#countJobs').innerText());
   }
 }

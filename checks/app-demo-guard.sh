@@ -63,7 +63,7 @@ const base = 'http://127.0.0.1:' + process.argv[3] + '/';
   await page.waitForTimeout(500);
   const blocked = await page.evaluate(async () => {
     const out = [];
-    for (const [p, o] of [['/api/ask', {}], ['/api/setup/checks', { root: true }], ['/api/projects/add', { root: true }], ['/api/jobs/promote', {}]]) {
+    for (const [p, o] of [['/api/ask', {}], ['/api/setup/checks', { root: true }], ['/api/projects/add', { root: true }], ['/api/jobs/promote', {}], ['/api/jobs/x/enqueue', {}], ['/api/jobs/x/reset', {}], ['/api/jobs/x/drop', {}], ['/api/jobs/x/merge', {}]]) {
       try { await post(p, {}, o); out.push('went through ' + p); } catch (e) { out.push(e.message); }
     }
     return out;
