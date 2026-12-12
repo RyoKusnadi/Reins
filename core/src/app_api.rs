@@ -746,12 +746,10 @@ fn app_transition_job_from(
         return Err((409, format!("job '{id}' is waiting for its plan")));
     }
     if cur.status == "parked" && new_status == "ready" {
-        let state_file = repo.join(".reins").join("state").join(format!("{id}.json"));
-        let stopped_by_autopilot = state_file.exists();
         if !after_approval {
             return Err((409, format!("job '{id}' is parked. Use Try again on its page to restart it.")));
         }
-        if stopped_by_autopilot && !crate::job_page::retry_allowed_for(repo, id) {
+        if !crate::job_page::retry_allowed_for(repo, id) {
             return Err((409, ONLY_YOU_MESSAGE.to_string()));
         }
     }
@@ -1081,6 +1079,10 @@ pub fn record_plan_decision(
         }
         if load_board(repo).is_err() {
             return Err("the board can't be read, so nothing was approved".to_string());
+        }
+        let parked = load_board(repo).ok().and_then(|b| b.find(id).map(|j| j.status == "parked")).unwrap_or(false);
+        if parked && !crate::job_page::retry_allowed_for(repo, id) {
+            return Err(ONLY_YOU_PREFIX.to_string());
         }
         {
             let mut cmd = Command::new("python3");

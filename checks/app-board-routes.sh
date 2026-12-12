@@ -321,6 +321,35 @@ for line in hands_on_log().splitlines():
 st, res = call("POST", "/api/plans/ap-plain/approve", {})
 check(st != 200, "approve with a missing plan passed")
 
+# Approve of a parked job needs a readable state file that says sign 1 or 2. All checks run before lock-job.
+def approve_refused(job, why):
+    env_log.write_text("")
+    st, res = call("POST", f"/api/plans/{job}/approve", {})
+    check(st == 409, f"approve of parked {job} ({why}) got {st} {res}")
+    check(board_job(job)["status"] == "parked", f"approve of parked {job} ({why}) moved it")
+    check(hands_on_log() == "", f"approve of parked {job} ({why}) ran something first: {hands_on_log()}")
+
+# The review's scenario: sign 3 raised before job-state init, the runner parks "run-job failed", no state file.
+make_job("early3", status="ready", review=None)
+r = run(board, "--repo", str(repo), "transition", "early3", "parked", "--note", "run-job failed")
+check(r.returncode == 0, f"board park early3: {r.stderr}")
+check(not state_file("early3").exists(), "early3 has a state file")
+approve_refused("early3", "no state file")
+park_with_stop("dang2", sign="2")
+state_file("dang2").unlink()
+state_file("dang2").symlink_to(repo / "nowhere.json")
+approve_refused("dang2", "dangling state symlink")
+park_with_stop("unread2", sign="2")
+state_file("unread2").chmod(0)
+approve_refused("unread2", "unreadable state file")
+state_file("unread2").chmod(0o600)
+park_with_stop("sign3b", sign="3")
+approve_refused("sign3b", "sign 3")
+park_with_stop("ok2", sign="2")
+env_log.write_text("")
+st, res = call("POST", "/api/plans/ok2/approve", {})
+check(st == 200 and board_job("ok2")["status"] == "ready", f"approve of a parked sign 2 job got {st} {res}")
+
 # Add job: waits-for names must be real jobs, not the job itself, not a circle.
 for body, word in (({"depends_on": ["no-such-job"]}, "not on the board"), ({"depends_on": ["dep-self"]}, "itself")):
     st, res = call("POST", "/api/jobs", {"id": "dep-self", "risk": "low", "areas": ["dep.txt"], **body})
