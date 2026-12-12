@@ -242,6 +242,18 @@ video{width:100%;border-radius:10px;background:var(--surface-2)}
 .leg .dotc b{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font:500 12px var(--mono);color:var(--c);border:1px solid var(--c);background:var(--surface-2)}
 .leg .dotc i{flex:1;width:1px;background:var(--border-2);margin:4px 0}
 .leg:last-child .dotc i{display:none}
+.loopstrip{list-style:none;display:grid;grid-template-columns:repeat(8,1fr);gap:6px;margin:0 0 16px;padding:0}
+.loopstrip li{--c:var(--border-2);display:flex;flex-direction:column;gap:6px;align-items:flex-start;padding:10px 10px 9px;border-radius:10px;background:var(--surface);border:1px solid var(--border);border-top:2px solid var(--c);font-size:12.5px;color:var(--text-3);min-width:0}
+.loopstrip li b{font:500 11px var(--mono);color:var(--c)}
+.loopstrip li span{color:var(--text-2);overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.loopstrip li.done{--c:var(--green)}.loopstrip li.now{--c:var(--accent)}.loopstrip li.waits,.loopstrip li.paused{--c:var(--amber)}.loopstrip li.parked{--c:var(--red)}
+.loopstrip li.now span,.loopstrip li.waits span{color:var(--text)}
+.where{margin:0 0 16px;display:flex;flex-direction:column;gap:10px}
+.where .kicker{font-size:12px;color:var(--text-3);text-transform:uppercase;letter-spacing:.06em}
+.where .at{font-size:16px;font-weight:600}
+.where .say{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.where .why{color:var(--amber);font-size:13px}
+@media(max-width:640px){.loopstrip{grid-template-columns:repeat(4,1fr)}}
 .leg .card{margin:0 0 12px;padding:14px 18px}
 .leg.wait .card{opacity:.7}
 .leg h3{font-size:14px}.leg .who{flex:1;color:var(--text-3);font-size:12.5px}
@@ -1158,6 +1170,7 @@ $('tab-plans').addEventListener('click', async e => {
   lastPlansSig = ''; refreshAll();
 });
 $('tab-plans').addEventListener('click', e => { const b = e.target.closest('#needsList button[data-job-id]'); if (b) openJob(b.dataset.jobId); });
+$('tab-plans').addEventListener('click', e => { const b = e.target.closest('#needsList button[data-merge-job]'); if (b) mergeJob(b.dataset.mergeJob, b); });
 $('tab-plans').addEventListener('click', async e => {
   const btn = e.target.closest('#needsList button[data-ready-id]');
   if (!btn) return;
@@ -1174,7 +1187,32 @@ $('needsList').addEventListener('click', async e => {
   if (!res || !res.ok) toast((res && res.error) || 'Could Not Approve Post');
   refreshAll();
 });
+async function mergeJob(id, btn) {
+  btn.disabled = true;
+  const res = await post('/api/jobs/' + encodeURIComponent(id) + '/merge');
+  toast(res && res.ok ? 'Added to your project' : ((res && res.error) || 'Could not add it to your project'));
+  refreshAll();
+}
 $('tab-job').addEventListener('click', async e => {
+  const undo = e.target.closest('button[data-undo-job]');
+  if (undo) {
+    undo.disabled = true;
+    const res = await post('/api/jobs/' + encodeURIComponent(undo.dataset.undoJob) + '/undo');
+    toast(res && res.ok ? 'Taken back' : ((res && res.error) || 'Could not undo'));
+    return refreshAll();
+  }
+  const mergeBtn = e.target.closest('button[data-merge-job]');
+  if (mergeBtn) return mergeJob(mergeBtn.dataset.mergeJob, mergeBtn);
+  const nextBtn = e.target.closest('button[data-next-act]');
+  if (nextBtn) {
+    nextBtn.disabled = true;
+    const id = nextBtn.dataset.job, what = nextBtn.dataset.nextAct;
+    const res = what === 'dispatch' ? await post('/api/jobs/dispatch', { max_workers: 1 })
+      : what === 'approve' ? await post('/api/plans/' + encodeURIComponent(id) + '/approve')
+      : await post('/api/asks/' + encodeURIComponent(id) + '/plan', { tool: 'claude' });
+    if (!res || !res.ok) toast((res && res.error) || 'That did not work');
+    return refreshAll();
+  }
   const btn = e.target.closest('button[data-github-approve]');
   if (!btn) return;
   btn.disabled = true;
@@ -1193,7 +1231,19 @@ function renderJobPage(d) {
   if (!d || !d.ok) { head.innerHTML = ''; body.innerHTML = `<div class="card empty">${esc(d?.error || 'Job Not Found')}</div>`; return; }
   const j = d.job;
   head.innerHTML = `<h2>${esc(j.id)}</h2><div class="row">${riskTag(j.risk)}${statusTag(j.status)}${previewLink(d.preview)}${d.github_approve ? `<button class="sec sm" data-github-approve="${esc(j.id)}">${esc(t('Approve On GitHub'))}</button>` : ''}</div>${j.note ? `<span class="muted">${esc(j.note)}</span>` : ''}`;
-  body.innerHTML = (d.legs || []).map((l, i) => {
+  const legs = d.legs || [];
+  const nowAt = legs.findIndex(l => l.state !== 'done');
+  const strip = `<ol class="loopstrip" id="jobSteps">${legs.map((l, i) => `<li class="${esc(l.state || 'wait')}"><b>${i + 1}</b><span>${esc(l.name)}</span></li>`).join('')}</ol>`;
+  const next = d.next || {}, mg = d.merge || {};
+  const here = nowAt < 0 ? 'Finished' : legs[nowAt].name;
+  const act = { 'merge': `<button class="btn" data-merge-job="${esc(j.id)}"${mg.ready ? '' : ' disabled'}>${esc(t('Add to your project'))}</button>`,
+    'dispatch': `<button class="btn" data-next-act="dispatch" data-job="${esc(j.id)}">${esc(t(next.label || 'Start the build'))}</button>`,
+    'approve': `<button class="btn" data-next-act="approve" data-job="${esc(j.id)}">${esc(t(next.label || 'Approve the plan'))}</button>`,
+    'write-plan': `<button class="btn" data-next-act="write-plan" data-job="${esc(j.id)}">${esc(t(next.label || 'Write the plan'))}</button>` }[next.action] || `<span class="muted">${esc(t(next.label || ''))}</span>`;
+  const undo = mg.undo ? `<button class="sec" data-undo-job="${esc(j.id)}">${esc(t('Undo'))}</button><span class="muted">${esc(t('Added to your project. You can still take it back.'))}</span>` : '';
+  const whyNot = next.action === 'merge' && !mg.ready && mg.why ? `<span class="why">${esc(mg.why)}</span>` : '';
+  const where = `<div class="card where" id="jobNext"><span class="kicker">${esc(t('Where it is'))}</span><span class="at">${esc(t(here))}</span><div class="say">${act}${undo}${whyNot}</div></div>`;
+  body.innerHTML = strip + where + legs.map((l, i) => {
     const st = Object.hasOwn(LEG_WORD, l.state) ? l.state : '';
     return `<div class="leg ${st || 'wait'}"><div class="dotc"><b>${i + 1}</b><i></i></div><div class="card">
       <div class="card-head"><h3>${esc(l.name)}</h3><span class="who">${esc(l.who)}</span><span class="tag ${LEG_TONE[st]}">${esc(t(LEG_WORD[st]))}</span></div>
@@ -1247,7 +1297,7 @@ function planRow(p, planBody) {
   return needRow('list', body, action, p.id);
 }
 function jobRow(j) {
-  if (j.status === 'verified') return needRow('check', `<b class="mono">${esc(j.id)}</b><div class="row">${riskTag(j.risk)}<span class="muted">Checked and ready to merge</span></div>`, `<div class="need-act"><button class="btn sm" disabled title="Part C">Merge</button></div>`);
+  if (j.status === 'verified') return needRow('check', `<b class="mono">${esc(j.id)}</b><div class="row">${riskTag(j.risk)}<span class="muted">Checked and ready to merge</span></div>`, `<div class="need-act"><button class="btn sm" data-merge-job="${esc(j.id)}">Merge</button></div>`);
   return needRow('list', `<b class="mono">${esc(j.id)}</b><div class="row">${statusTag(j.status)}<span class="muted">${esc(j.note || (j.status === 'paused' ? 'Paused until its limit resets' : 'Set aside'))}</span></div>`, `<div class="need-act"><button class="sec sm" data-job-id="${esc(j.id)}">Look</button><button class="btn sm" data-ready-id="${esc(j.id)}">Resume</button></div>`);
 }
 function renderPlans(plansData) {
