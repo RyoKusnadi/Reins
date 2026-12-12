@@ -752,10 +752,42 @@ pub fn button_merge(repo: &Path, job_id: &str) -> Result<Value, (u16, String)> {
             Ok(Value::Object(out))
         }
         Err(e) => {
-            let _ = safe_git(repo, &["reset", "-q", "--keep", &before]);
-            Err((500, format!("The merge could not be recorded, so it was taken back: {e}")))
+            Err((500, take_back_merge(repo, &before, &e)))
         }
     }
+}
+
+/// Moves main back to `before` after a record failure, and says plainly if git refused.
+fn take_back_merge(repo: &Path, before: &str, cause: &str) -> String {
+    match safe_git(repo, &["reset", "-q", "--keep", before]) {
+        Ok(o) if o.status.success() => format!("The merge could not be recorded, so it was taken back: {cause}"),
+        Ok(o) => format!(
+            "The merge could not be recorded AND could not be taken back: git refused ({}). The merge is still in main, so run `git reset --keep {before}` by hand. Cause: {cause}",
+            String::from_utf8_lossy(&o.stderr).trim()
+        ),
+        Err(e) => format!(
+            "The merge could not be recorded AND could not be taken back ({e}). The merge is still in main, so run `git reset --keep {before}` by hand. Cause: {cause}"
+        ),
+    }
+}
+
+/// Writes the speeds, then the board. If the board write fails, the speeds go back to what they were, so a failed record never leaves a raised streak.
+fn write_record(
+    repo: &Path,
+    board: &crate::board::Board,
+    new_speeds: &crate::board::Speeds,
+    old_speeds: &crate::board::Speeds,
+    put_speeds: &dyn Fn(&Path, &crate::board::Speeds) -> Result<(), String>,
+    put_board: &dyn Fn(&Path, &crate::board::Board) -> Result<(), String>,
+) -> Result<(), String> {
+    put_speeds(repo, new_speeds)?;
+    if let Err(e) = put_board(repo, board) {
+        return match put_speeds(repo, old_speeds) {
+            Ok(()) => Err(e),
+            Err(e2) => Err(format!("{e}; the speeds could not be put back either: {e2}")),
+        };
+    }
+    Ok(())
 }
 
 fn record_merge_held(
@@ -800,12 +832,12 @@ fn record_merge_held(
         job_snap.locked_risk.clone()
     };
 
+    let old_speeds = speeds.clone();
     if unmodified {
         speeds.record_clean(&eff_risk);
     } else {
         speeds.reset_streak(&eff_risk);
     }
-    save_speeds(repo, &speeds)?;
 
     if let Some(job) = board.find_mut(job_id) {
         job.status = "done".to_string();
@@ -815,7 +847,7 @@ fn record_merge_held(
         job.updated_at = now_epoch();
     }
     board.promote();
-    save_board(repo, &board)?;
+    write_record(repo, &board, &speeds, &old_speeds, &save_speeds, &save_board)?;
 
     let mut out = BTreeMap::new();
     out.insert("job".to_string(), Value::Str(job_id.to_string()));
@@ -946,5 +978,105 @@ mod approver_tests {
         assert!(github_on(&d));
         assert!(!approvers_allow_merge(&d, "demo", "low", "abc"));
         let _ = fs::remove_dir_all(&d);
+    }
+}
+
+#[cfg(test)]
+mod record_tests {
+    use super::*;
+    use crate::board::{Board, Speeds};
+
+    fn git(d: &Path, args: &[&str]) {
+        let ok = Command::new("git")
+            .arg("-C")
+            .arg(d)
+            .args(["-c", "user.email=t@example.com", "-c", "user.name=T", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?} failed");
+    }
+
+    fn repo_on(branch: &str) -> PathBuf {
+        let d = temp_dir("record-test").unwrap();
+        git(&d, &["init", "-q", "-b", branch]);
+        git(&d, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        d
+    }
+
+    #[test]
+    fn a_failed_speeds_write_never_reaches_the_board_write() {
+        let d = repo_on("main");
+        let (old, new) = (Speeds::default(), Speeds::default());
+        let board_calls = std::cell::Cell::new(0);
+        let r = write_record(
+            &d,
+            &Board::default(),
+            &new,
+            &old,
+            &|_, _| Err("speeds disk full".to_string()),
+            &|_, _| {
+                board_calls.set(board_calls.get() + 1);
+                Ok(())
+            },
+        );
+        assert_eq!(r.unwrap_err(), "speeds disk full");
+        assert_eq!(board_calls.get(), 0);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_failed_board_write_puts_the_streak_back() {
+        let d = repo_on("main");
+        let mut old = Speeds::default();
+        old.record_clean("low");
+        save_speeds(&d, &old).unwrap();
+        let mut new = old.clone();
+        new.record_clean("low");
+        let r = write_record(&d, &Board::default(), &new, &old, &save_speeds, &|_, _| Err("board disk full".to_string()));
+        assert_eq!(r.unwrap_err(), "board disk full");
+        assert_eq!(load_speeds(&d).unwrap().get("low").streak, old.get("low").streak);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_refused_reset_is_reported_as_not_taken_back() {
+        let d = repo_on("main");
+        let before = git_rev(&d, "HEAD").unwrap();
+        fs::write(d.join(".git").join("index.lock"), "").unwrap();
+        let said = take_back_merge(&d, &before, "board write failed");
+        assert!(said.contains("could not be taken back"), "{said}");
+        assert!(said.contains("board write failed"), "{said}");
+        fs::remove_file(d.join(".git").join("index.lock")).unwrap();
+        assert!(take_back_merge(&d, &before, "x").contains("was taken back"));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_main_branch_follows_the_project() {
+        let trunk = repo_on("trunk");
+        assert!(current_main_branch(&trunk).is_err(), "trunk is unknown without a setting");
+        fs::create_dir_all(trunk.join(".reins")).unwrap();
+        fs::write(trunk.join(".reins").join("settings.json"), "{\"main_branch\": \"trunk\"}").unwrap();
+        assert_eq!(project_main_branch(&trunk), "trunk");
+        assert_eq!(current_main_branch(&trunk).unwrap(), "trunk");
+
+        let dev = repo_on("develop");
+        git(&dev, &["update-ref", "refs/remotes/origin/develop", "HEAD"]);
+        git(&dev, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop"]);
+        fs::create_dir_all(dev.join(".reins")).unwrap();
+        fs::write(dev.join(".reins").join("settings.json"), "{\"main_branch\": \"other\"}").unwrap();
+        assert_eq!(project_main_branch(&dev), "develop", "origin/HEAD wins over the setting");
+        assert_eq!(current_main_branch(&dev).unwrap(), "develop");
+
+        let old = repo_on("master");
+        assert_eq!(project_main_branch(&old), "master");
+        let both = repo_on("main");
+        git(&both, &["branch", "master"]);
+        assert_eq!(project_main_branch(&both), "main");
+        for d in [trunk, dev, old, both] {
+            let _ = fs::remove_dir_all(&d);
+        }
     }
 }

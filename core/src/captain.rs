@@ -355,6 +355,7 @@ fn run(repo: &Path, id: &str, tool: &str, note: &str, ask: &str, guard: &mut Run
         Ok(out) => return Outcome::Failed(format!("could not make the Captain's copy: {}", flat(&String::from_utf8_lossy(&out.stderr)))),
         Err(e) => return Outcome::Failed(format!("could not make the Captain's copy: {e}")),
     }
+    record_copy(repo, &dir_name);
     guard.copy = Some((job_dir.clone(), branch.clone()));
     let outcome = run_in_copy(repo, id, tool, note, ask, &dir_name, &job_dir, &branch);
     guard.remove_copy();
@@ -585,22 +586,62 @@ fn copy_back(repo: &Path, id: &str, job_dir: &Path) {
     }
 }
 
-/// Removes Captain copies and branches that an earlier run left behind. Called once at startup, before any run can be going.
+fn made_list(repo: &Path) -> PathBuf {
+    repo.join(".reins").join("state").join("captain").join(".made")
+}
+
+fn plain_copy_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Notes in `.reins/state/` that this app made the copy `<name>`, so a later startup removes only what it made.
+pub fn record_copy(repo: &Path, name: &str) {
+    record_copy_for(repo, name, std::process::id());
+}
+
+fn record_copy_for(repo: &Path, name: &str, pid: u32) {
+    if !plain_copy_name(name) {
+        return;
+    }
+    let path = made_list(repo);
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "{pid} {name}");
+    }
+}
+
+fn process_is_running(pid: u32) -> bool {
+    Command::new("kill").args(["-0", &pid.to_string()]).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
+}
+
+/// Removes the Captain copies and branches this app made and an earlier run left behind. Anything it did not record stays,
+/// and so does a copy whose app is still running. Called once at startup.
 pub fn clean_leftover_copies(repo: &Path) {
     let root = repo.join(".reins").join("state").join("captain");
-    if let Ok(entries) = fs::read_dir(&root) {
-        for entry in entries.flatten() {
-            let dir_arg = entry.path().to_string_lossy().to_string();
-            let _ = crate::board::safe_git(repo, &["worktree", "remove", "--force", &dir_arg]);
-            let _ = fs::remove_dir_all(entry.path());
+    let list = made_list(repo);
+    let Ok(text) = fs::read_to_string(&list) else {
+        return;
+    };
+    let mut kept = String::new();
+    for line in text.lines() {
+        let Some((pid, name)) = line.split_once(' ') else { continue };
+        let (Ok(pid), true) = (pid.parse::<u32>(), plain_copy_name(name)) else { continue };
+        if pid != std::process::id() && process_is_running(pid) {
+            kept.push_str(line);
+            kept.push('\n');
+            continue;
         }
+        let dir = root.join(name);
+        let _ = crate::board::safe_git(repo, &["worktree", "remove", "--force", &dir.to_string_lossy()]);
+        let _ = fs::remove_dir_all(&dir);
+        let _ = crate::board::safe_git(repo, &["branch", "-D", &format!("captain/{name}")]);
     }
     let _ = crate::board::safe_git(repo, &["worktree", "prune"]);
-    if let Ok(out) = crate::board::safe_git(repo, &["for-each-ref", "--format=%(refname:short)", "refs/heads/captain/"]) {
-        for branch in String::from_utf8_lossy(&out.stdout).lines().filter(|b| b.starts_with("captain/")) {
-            let _ = crate::board::safe_git(repo, &["branch", "-D", branch]);
-        }
-    }
+    let _ = atomic_write(&list, kept.as_bytes());
 }
 
 #[cfg(test)]
@@ -630,10 +671,24 @@ mod leftover_tests {
         let job = dir.join(".reins/jobs/real");
         git(&dir, &["worktree", "add", "-q", old.to_str().unwrap(), "-b", "captain/old-1"]);
         git(&dir, &["worktree", "add", "-q", job.to_str().unwrap(), "-b", "job/real"]);
+        record_copy(&dir, "old-1");
+        let theirs = dir.join(".reins/state/captain/theirs-1");
+        git(&dir, &["worktree", "add", "-q", theirs.to_str().unwrap(), "-b", "captain/theirs-1"]);
+        git(&dir, &["branch", "captain/mine"]);
+        let mut live = Command::new("sleep").arg("30").spawn().unwrap();
+        let busy = dir.join(".reins/state/captain/busy-1");
+        git(&dir, &["worktree", "add", "-q", busy.to_str().unwrap(), "-b", "captain/busy-1"]);
+        record_copy_for(&dir, "busy-1", live.id());
         clean_leftover_copies(&dir);
+        let _ = live.kill();
+        let _ = live.wait();
         assert!(!old.exists(), "the leftover Captain copy is still there");
         let branches = Command::new("git").arg("-C").arg(&dir).args(["branch", "--list", "captain/*"]).output().unwrap();
-        assert!(String::from_utf8_lossy(&branches.stdout).trim().is_empty(), "a Captain branch was left");
+        let left = String::from_utf8_lossy(&branches.stdout).to_string();
+        assert!(!left.contains("old-1"), "a recorded Captain branch was left: {left}");
+        assert!(left.contains("captain/mine"), "the user's own captain/ branch was deleted: {left}");
+        assert!(left.contains("theirs-1") && theirs.exists(), "a copy this app never recorded was removed");
+        assert!(left.contains("busy-1") && busy.exists(), "a copy of a running app was removed");
         assert!(job.exists(), "a real job copy was removed");
         let _ = fs::remove_dir_all(&dir);
     }
