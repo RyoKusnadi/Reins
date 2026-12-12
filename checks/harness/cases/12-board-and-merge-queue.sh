@@ -39,7 +39,8 @@ if "$bin" --repo "$repo" claim w2 --job j2 >/dev/null 2>&1; then
   exit 1
 fi
 head_sha=$(git -C "$repo" rev-parse HEAD)
-"$bin" --repo "$repo" transition j1 ready >/dev/null
+"$bin" --repo "$repo" transition j1 verified >/dev/null
+"$bin" --repo "$repo" transition j2 verified >/dev/null
 "$bin" --repo "$repo" enqueue j1 --commit "$head_sha" >/dev/null
 if "$bin" --repo "$repo" enqueue j2 --commit "$head_sha" >/dev/null 2>&1; then
   echo "overlapping area enqueue allowed"
