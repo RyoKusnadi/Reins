@@ -1240,9 +1240,10 @@ function renderJobPage(d) {
     'dispatch': `<button class="btn" data-next-act="dispatch" data-job="${esc(j.id)}">${esc(t(next.label || 'Start the build'))}</button>`,
     'approve': `<button class="btn" data-next-act="approve" data-job="${esc(j.id)}">${esc(t(next.label || 'Approve the plan'))}</button>`,
     'write-plan': `<button class="btn" data-next-act="write-plan" data-job="${esc(j.id)}">${esc(t(next.label || 'Write the plan'))}</button>` }[next.action] || `<span class="muted">${esc(t(next.label || ''))}</span>`;
+  const quiet = mg.undo ? '' : act;
   const undo = mg.undo ? `<button class="sec" data-undo-job="${esc(j.id)}">${esc(t('Undo'))}</button><span class="muted">${esc(t('Added to your project. You can still take it back.'))}</span>` : '';
   const whyNot = next.action === 'merge' && !mg.ready && mg.why ? `<span class="why">${esc(mg.why)}</span>` : '';
-  const where = `<div class="card where" id="jobNext"><span class="kicker">${esc(t('Where it is'))}</span><span class="at">${esc(t(here))}</span><div class="say">${act}${undo}${whyNot}</div></div>`;
+  const where = `<div class="card where" id="jobNext"><span class="kicker">${esc(t('Where it is'))}</span><span class="at">${esc(t(here))}</span><div class="say">${quiet}${undo}${whyNot}</div></div>`;
   body.innerHTML = strip + where + legs.map((l, i) => {
     const st = Object.hasOwn(LEG_WORD, l.state) ? l.state : '';
     return `<div class="leg ${st || 'wait'}"><div class="dotc"><b>${i + 1}</b><i></i></div><div class="card">
