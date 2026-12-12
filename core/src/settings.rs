@@ -203,7 +203,7 @@ pub fn settings_view(repo: &Path, home: &Path, now: (u32, u32)) -> Value {
     let mut all = Vec::new();
     leaves("", &settings, &mut all);
     for path in all.iter().filter(|p| !p.is_empty() && !p.starts_with("posting.") && !known.contains(p)) {
-        keys.push(row(path, "No description yet.", Kind::Plain, digs(&settings, path)));
+        keys.push(row(path, "Not in the list of known settings.", Kind::Plain, digs(&settings, path)));
     }
     let github = digs(&settings, "hands.github.on").and_then(|v| v.as_bool()).unwrap_or(false)
         && digs(&settings, "hands.github.command").and_then(|v| v.as_str()).is_some_and(|c| !c.trim().is_empty());
@@ -255,7 +255,7 @@ mod tests {
         assert_eq!(find(&view, "hands.github.on").get("value").unwrap().as_str(), Some("On"));
         assert_eq!(find(&view, "hands.github.command").get("value").unwrap().as_str(), Some("Set. The command is hidden."));
         assert_eq!(find(&view, "preview.env").get("value").unwrap().as_str(), Some("API_TOKEN (values hidden)"));
-        assert_eq!(find(&view, "odd.thing").get("meaning").unwrap().as_str(), Some("No description yet."));
+        assert_eq!(find(&view, "odd.thing").get("meaning").unwrap().as_str(), Some("Not in the list of known settings."));
         assert_eq!(find(&view, "odd.api_key").get("value").unwrap().as_str(), Some("Set. The value is hidden."));
         assert_eq!(find(&view, "posting.targets.blog.command").get("set").unwrap().as_bool(), Some(true));
         assert_eq!(find(&view, "main_branch").get("value").unwrap().as_str(), Some("Not set"));

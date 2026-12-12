@@ -1351,7 +1351,7 @@ function renderWorkshop(w) {
   const failed = checks.filter(c => c.result === 'fail').length;
   const notRun = checks.filter(c => c.result === 'not run').length;
   $('checksSummary').innerHTML = statTile('Checks', checks.length, 'info') + statTile('Pass', checks.length - failed - notRun, 'success') + statTile('Fail', failed, failed ? 'danger' : 'muted') + statTile('Not run', notRun, notRun ? 'warning' : 'muted');
-  $('checksBody').innerHTML = checks.map(c => `<tr><td class="mono" data-proves="${esc(c.proves || '')}">${esc(c.name)}</td><td class="proves">${c.proves ? esc(c.proves) : `<span class="muted">${esc(t('No description yet'))}</span>`}</td><td><span class="tag ${RESULT_TONE[c.result] || ''}">${esc(t(label(c.result)))}</span></td><td class="muted">${esc(c.detail)}</td></tr>`).join('') || emptyRow(4, 'No checks yet. Add checks/name.sh. It exits 0 on pass.');
+  $('checksBody').innerHTML = checks.map(c => `<tr><td class="mono" data-proves="${esc(c.proves || '')}">${esc(c.name)}</td><td class="proves">${c.proves ? esc(c.proves) : `<span class="muted">${esc(t('The script has no comment'))}</span>`}</td><td><span class="tag ${RESULT_TONE[c.result] || ''}">${esc(t(label(c.result)))}</span></td><td class="muted">${esc(c.detail)}</td></tr>`).join('') || emptyRow(4, 'No checks yet. Add checks/name.sh. It exits 0 on pass.');
   const ruleCards = [];
   for (const g of w.rules || []) {
     let card = ruleCards.find(c => c.heading === g.heading);
