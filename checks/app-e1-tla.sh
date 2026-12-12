@@ -27,4 +27,6 @@ must_break() {
 must_break "$spec/e1-naive/ModelE1Naive.tla" naive ClaimIsOwned Invariant
 must_break "$spec/e1-naive-reset/ModelE1NaiveReset.tla" reset TryAgainNeverResetsSign3 "Action property|Temporal property"
 
+must_break "$spec/e1-naive-approve/ModelE1NaiveApprove.tla" approve TryAgainNeverResetsSign3 "Action property|Temporal property"
+
 echo "app-e1-tla ok"

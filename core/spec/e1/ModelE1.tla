@@ -88,6 +88,10 @@ StopSign3 == /\ status = "ready"
 Reset == /\ status = "parked" /\ Retryable
          /\ status' = "ready" /\ UNCHANGED <<by, stage, live, lockOk, stopRec>>
 
+(* Approve of a parked job, checked before lock-job: the same proof as Try again. A missing record is refused too. *)
+Approve == /\ status = "parked" /\ Retryable
+           /\ status' = "ready" /\ UNCHANGED <<by, stage, live, lockOk, stopRec>>
+
 (* The generic transition route and voice refuse parked to ready, so there is no such action here. *)
 
 Drop == /\ status \in {"parked", "paused", "ready", "inbox"}
@@ -102,7 +106,7 @@ Relock == /\ ~lockOk /\ status \in {"verified", "ready"}
 Next == \/ Promote \/ Verify \/ Pause \/ Wake
         \/ ButtonClaim \/ ButtonGit \/ ButtonGitFails \/ ButtonRecord
         \/ Enqueue \/ QueueClaim \/ QueueGit \/ QueueGitFails \/ QueueRecord \/ QueueSkip
-        \/ Undo \/ Park \/ StopSign3 \/ Reset \/ Drop \/ BreakLock \/ Relock
+        \/ Undo \/ Park \/ StopSign3 \/ Reset \/ Approve \/ Drop \/ BreakLock \/ Relock
 
 MergedAtMostOnce == live <= 1
 StatusMatchesMain == /\ status = "done" => live = 1
@@ -117,7 +121,7 @@ QueueMergesOnlyWhenClaimed ==
 OnlyVerifiedIsEnqueued ==
     [][Enqueue => (status = "verified" /\ lockOk)]_vars
 BoardRoutesLeaveMergesAlone ==
-    [][(Park \/ StopSign3 \/ Reset \/ Drop) => status \notin {"merging", "merge_queue", "done"}]_vars
+    [][(Park \/ StopSign3 \/ Reset \/ Approve \/ Drop) => status \notin {"merging", "merge_queue", "done"}]_vars
 TryAgainNeverResetsSign3 ==
     [][(status = "parked" /\ status' = "ready") => ~Sign3]_vars
 ================================================================================
