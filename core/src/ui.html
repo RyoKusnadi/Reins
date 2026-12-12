@@ -1325,9 +1325,12 @@ function askRow(a) {
   const action = `<div class="need-act"><select data-captain-tool="${esc(a.id)}" aria-label="Who writes the plan"><option value="claude" ${tool === 'claude' ? 'selected' : ''}>Claude</option><option value="agy" ${tool === 'agy' ? 'selected' : ''}>Antigravity</option></select><button class="btn sm" data-write-plan="${esc(a.id)}" ${writing || used >= 3 ? 'disabled' : ''}>${writing ? 'Writing…' : c && c.state === 'failed' ? 'Try again' : 'Write the plan'}</button></div>`;
   return needRow('doc', body, action, a.id);
 }
+const planBad = p => !!(p.check && p.check.ok === false);
+const planWriting = p => !!(p.captain && p.captain.state === 'writing');
+const planBlocked = p => planBad(p) || planWriting(p);
 function planRow(p, planBody) {
-  const bad = p.check && p.check.ok === false;
-  const writing = p.captain && p.captain.state === 'writing';
+  const bad = planBad(p);
+  const writing = planWriting(p);
   const diagram = p.has_svg ? `<div class="diagram-img"><img src="/api/plans/${encodeURIComponent(p.id)}/svg${project.demo || project.launch || !project.name ? '' : '?project=' + encodeURIComponent(project.name)}" alt="TLA+ picture"></div>` : '';
   const body = `<b>${esc(planName(p))}</b><div class="row">${riskTag(p.risk)}<span class="muted">A plan to read</span><span class="mono muted">plans/${esc(p.id)}/plan.md</span></div>${bad ? `<div class="problem">This plan can't be approved yet: ${esc(p.check.reason)}</div>` : ''}${p.captain && p.captain.state === 'writing' ? captainNote(p.captain) : ''}<div class="plan-ask">${planBody(p)}</div>${diagram}`;
   const action = `<div class="need-act"><button class="btn sm" data-plan-id="${esc(p.id)}" data-plan-mode="approve" ${bad || writing ? 'disabled' : ''}>Approve</button><button class="sec sm" data-plan-id="${esc(p.id)}" data-plan-mode="request-change">Change</button></div>`;
@@ -1353,7 +1356,7 @@ function renderPlans(plansData) {
   const rows = [...asks.map(askRow), ...waiting.map(p => planRow(p, planBody)), ...jobRows, ...postRows];
   $('needsList').innerHTML = rows.join('') || `<div class="empty-need">Nothing is waiting on you. Describe a change above to start one.</div>`;
   $('countPlans').textContent = rows.length || '';
-  $('plansBody').innerHTML = plans.map(p => `<tr><td class="what"><b>${esc(planName(p))}</b><span class="mono muted">plans/${esc(p.id)}/plan.md</span></td><td>${riskTag(p.risk)}</td><td><span class="tag ${DECISION_TONE[p.decision] || ''}">${esc(t(label(p.decision)))}</span></td><td class="num">${p.decision === 'pending' ? `<button class="btn sm" data-plan-id="${esc(p.id)}" data-plan-mode="approve">${esc(t('Approve'))}</button>` : ''}</td></tr>`).join('') || emptyRow(4, 'No plans yet. Describe a change on this page to start one.');
+  $('plansBody').innerHTML = plans.map(p => `<tr><td class="what"><b>${esc(planName(p))}</b><span class="mono muted">plans/${esc(p.id)}/plan.md</span></td><td>${riskTag(p.risk)}</td><td><span class="tag ${DECISION_TONE[p.decision] || ''}">${esc(t(label(p.decision)))}</span></td><td class="num">${p.decision === 'pending' ? `<button class="btn sm" data-plan-id="${esc(p.id)}" data-plan-mode="approve"${planBlocked(p) ? ' disabled' : ''}>${esc(t('Approve'))}</button>` : ''}</td></tr>`).join('') || emptyRow(4, 'No plans yet. Describe a change on this page to start one.');
 }
 function renderHealth(h) {
   const stale = h.stale_jobs || [], workers = h.active_jobs || [];

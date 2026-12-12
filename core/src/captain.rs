@@ -215,7 +215,7 @@ pub fn plan_check(_repo: &Path, plan: &Path) -> Result<(), String> {
     if reasons.is_empty() {
         return Err("check-plan did not pass this plan".to_string());
     }
-    Err(reasons.join("; "))
+    Err(reasons.iter().map(|r| r.replace("## ", "")).collect::<Vec<_>>().join("; "))
 }
 
 pub struct StartRequest<'a> {

@@ -141,6 +141,12 @@ const settle = async id => {
     const failedRow = page.locator('#needsList .need', { hasText: 'Needs your yes' });
     must(await failedRow.count() === 1, name + ': the failed plan should show its reason');
     must(await failedRow.locator('button[data-plan-mode="approve"]').isDisabled(), name + ': a failing plan can be approved');
+    const failedText = await failedRow.innerText();
+    must(!failedText.includes('##') && failedText.includes('missing part'), name + ': the check error shows raw markdown or is missing: ' + failedText.slice(0, 200));
+    const tableFailed = page.locator(`#plansBody button[data-plan-id="${failedAsk}"][data-plan-mode="approve"]`);
+    must(await tableFailed.count() === 1 && await tableFailed.isDisabled(), name + ': All plans lets a failing plan be approved');
+    const tableGood = page.locator(`#plansBody button[data-plan-id="${goodAsk}"][data-plan-mode="approve"]`);
+    must(name !== '1280' || (await tableGood.count() === 1 && await tableGood.isEnabled()), name + ': All plans cannot approve a good plan');
     await failedRow.scrollIntoViewIfNeeded();
     await snap('failed-plan');
 
