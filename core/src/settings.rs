@@ -59,12 +59,57 @@ fn digs<'a>(root: &'a Value, path: &str) -> Option<&'a Value> {
     path.split('.').try_fold(root, |v, k| v.get(k))
 }
 
+/// `https://user:pass@host` becomes `https://***@host`, wherever a URL sits in the text.
+fn mask_userinfo(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("://") {
+        let (head, tail) = rest.split_at(at + 3);
+        out.push_str(head);
+        let end = tail.find(|c: char| c.is_whitespace() || c == '/' || c == '"' || c == '\'').unwrap_or(tail.len());
+        match tail[..end].rfind('@') {
+            Some(i) => {
+                out.push_str("***");
+                rest = &tail[i..];
+            }
+            None => rest = tail,
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn has_secret_inside(text: &str) -> bool {
+    for marker in ["ghp_", "gho_", "ghs_", "github_pat_", "sk-", "xox"] {
+        let mut from = 0;
+        while let Some(i) = text[from..].find(marker) {
+            let at = from + i;
+            if !text[..at].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric()) {
+                return true;
+            }
+            from = at + marker.len();
+        }
+    }
+    let mut run = 0;
+    for c in text.chars().chain(std::iter::once(' ')) {
+        if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+' | '=') {
+            run += 1;
+            if run >= 32 {
+                return true;
+            }
+        } else {
+            run = 0;
+        }
+    }
+    false
+}
+
 fn looks_secret(name: &str, text: &str) -> bool {
     let low = name.to_ascii_lowercase();
     if ["token", "secret", "password", "passwd", "apikey", "api_key"].iter().any(|w| low.contains(w)) || low.ends_with("key") {
         return true;
     }
-    text.starts_with("sk-") || text.starts_with("ghp_") || text.starts_with("xox") || (text.len() >= 32 && !text.contains(' ') && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+    has_secret_inside(text)
 }
 
 fn shown(path: &str, kind: Kind, value: Option<&Value>) -> (bool, String) {
@@ -76,8 +121,14 @@ fn shown(path: &str, kind: Kind, value: Option<&Value>) -> (bool, String) {
         (Kind::Names, Value::Object(m)) => (!m.is_empty(), if m.is_empty() { "Not set".to_string() } else { format!("{} (values hidden)", m.keys().cloned().collect::<Vec<_>>().join(", ")) }),
         (_, Value::Bool(b)) => (*b, if *b { "On" } else { "Off" }.to_string()),
         (_, Value::Int(n)) => (true, n.to_string()),
-        (_, Value::Str(s)) if looks_secret(name, s) => (true, "Set. The value is hidden.".to_string()),
-        (_, Value::Str(s)) => (!s.is_empty(), if s.is_empty() { "Not set".to_string() } else { s.chars().take(80).collect() }),
+        (_, Value::Str(s)) => {
+            let masked = mask_userinfo(s);
+            if looks_secret(name, &masked) {
+                (true, "Set. The value is hidden.".to_string())
+            } else {
+                (!s.is_empty(), if s.is_empty() { "Not set".to_string() } else { masked.chars().take(80).collect() })
+            }
+        }
         (_, Value::Array(a)) => (!a.is_empty(), format!("{} listed", a.len())),
         (_, Value::Object(m)) => (!m.is_empty(), format!("{} entries", m.len())),
         _ => (true, "Set".to_string()),
@@ -141,8 +192,13 @@ fn timer_row(file: &str, text: &str, now: (u32, u32)) -> Value {
     let (schedule, next) = if let Some(every) = xml_int(text, "StartInterval") {
         (format!("Every {every} seconds"), format!("Within {every} seconds"))
     } else if let (Some(h), Some(m)) = (xml_int(text, "Hour"), xml_int(text, "Minute")) {
-        let later_today = (h, m) > now;
-        (format!("Every day at {}", clock(h, m)), format!("{} at {}", if later_today { "Today" } else { "Tomorrow" }, clock(h, m)))
+        if let Some(day) = xml_int(text, "Weekday") {
+            let name = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"].get(day as usize).copied().unwrap_or("one day a week");
+            (format!("Every {name} at {}", clock(h, m)), format!("Next {name} at {}", clock(h, m)))
+        } else {
+            let later_today = (h, m) > now;
+            (format!("Every day at {}", clock(h, m)), format!("{} at {}", if later_today { "Today" } else { "Tomorrow" }, clock(h, m)))
+        }
     } else {
         ("No schedule found".to_string(), "Unknown".to_string())
     };
@@ -154,6 +210,8 @@ fn timer_row(file: &str, text: &str, now: (u32, u32)) -> Value {
     Value::Object(m)
 }
 
+const MAX_PLISTS: usize = 50;
+
 fn timers(home: &Path, now: (u32, u32)) -> Vec<Value> {
     let dir = home.join("Library").join("LaunchAgents");
     let mut names: Vec<String> = fs::read_dir(&dir)
@@ -163,6 +221,7 @@ fn timers(home: &Path, now: (u32, u32)) -> Vec<Value> {
     names.sort();
     names
         .iter()
+        .take(MAX_PLISTS)
         .filter_map(|n| {
             let meta = fs::symlink_metadata(dir.join(n)).ok()?;
             if !meta.is_file() || meta.len() > 65536 {
@@ -280,6 +339,38 @@ mod tests {
         assert_eq!(at(&early, 0, "next"), "Today at 02:30");
         assert_eq!(at(&late, 0, "next"), "Tomorrow at 02:30");
         assert_eq!(at(&early, 1, "schedule"), "Every 60 seconds");
+    }
+
+    #[test]
+    fn a_token_inside_a_value_or_a_url_is_hidden() {
+        let d = repo("urltoken");
+        fs::write(
+            d.join(".reins/settings.json"),
+            r#"{"main_branch":"https://user:ghp_PLANTED1234567890@github.com/o/r.git","hands":{"github":{"base":"see https://bob:pw9@host.example/x and keep"}},"odd":{"a":"x github_pat_ABCDEF y","b":"use sk-live123 now","c":"to xoxb-1-2 ok","d":"hex 0123456789abcdef0123456789abcdef0123 end","e":"b64 QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo= end"}}"#,
+        )
+        .unwrap();
+        let text = settings_view(&d, &d, (0, 0)).to_pretty_string();
+        for secret in ["ghp_PLANTED", "bob:pw9", "user:", "github_pat_", "sk-live", "xoxb", "0123456789abcdef0123", "QUJDREVG"] {
+            assert!(!text.contains(secret), "{secret} leaked: {text}");
+        }
+        assert_eq!(mask_userinfo("https://user:pass@host/x"), "https://***@host/x");
+    }
+
+    #[test]
+    fn a_weekday_plist_shows_the_day_and_the_folder_is_capped() {
+        let d = repo("weekday");
+        let agents = d.join("Library/LaunchAgents");
+        fs::create_dir_all(&agents).unwrap();
+        fs::write(agents.join("com.reins.week.plist"), "<plist><dict><key>Label</key><string>com.reins.week</string><key>StartCalendarInterval</key><dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>2</integer><key>Minute</key><integer>30</integer></dict></dict></plist>").unwrap();
+        let view = settings_view(&d, &d, (1, 0));
+        let row = &view.get("timers").unwrap().as_array().unwrap()[0];
+        assert_eq!(row.get("schedule").unwrap().as_str(), Some("Every Monday at 02:30"));
+        assert!(row.get("next").unwrap().as_str().unwrap().contains("Monday"));
+        for i in 0..80 {
+            fs::write(agents.join(format!("com.reins.n{i:02}.plist")), "<plist><dict><key>StartInterval</key><integer>60</integer></dict></plist>").unwrap();
+        }
+        fs::write(agents.join("com.reins.zbig.plist"), format!("<plist>{}</plist>", " ".repeat(70000))).unwrap();
+        assert_eq!(settings_view(&d, &d, (1, 0)).get("timers").unwrap().as_array().unwrap().len(), 50);
     }
 
     #[test]
