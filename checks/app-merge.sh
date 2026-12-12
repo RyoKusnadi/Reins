@@ -237,6 +237,21 @@ st, res = call("POST", "/api/jobs/building/undo")
 check(st == 409, f"undoing a job that was never merged got {st}")
 st, _ = call("POST", "/api/jobs/race/undo", nonce=None)
 check(st == 403, f"undo without the nonce got {st}")
+
+# Part C review 2: a merge that cannot be recorded is taken back without wiping uncommitted notes.
+make_job("rbk")
+speeds = repo / ".reins" / "board" / "speeds.json"
+speeds.write_text("not json at all")
+notes = repo / "memory" / "lessons.md"
+notes.write_text(notes.read_text() + "unsaved lesson\n")
+head_before = git("rev-parse", "main")
+st, res = merge("rbk")
+check(st == 500, f"a merge that cannot be recorded got {st} {res}")
+check(git("rev-parse", "main") == head_before, "the failed merge was not taken back")
+check("unsaved lesson" in notes.read_text(), "the rollback wiped uncommitted notes")
+check(not (repo / "rbk.txt").exists(), "the failed merge left the job's file on main")
+speeds.unlink()
+git("checkout", "--", "memory/lessons.md")
 PY
 
 # Undo in another project runs the workshop's record-lesson, never the project's own.

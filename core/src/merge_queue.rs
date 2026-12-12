@@ -695,7 +695,7 @@ pub fn button_merge(repo: &Path, job_id: &str) -> Result<Value, (u16, String)> {
             Ok(Value::Object(out))
         }
         Err(e) => {
-            let _ = safe_git(repo, &["reset", "-q", "--hard", &before]);
+            let _ = safe_git(repo, &["reset", "-q", "--keep", &before]);
             Err((500, format!("The merge could not be recorded, so it was taken back: {e}")))
         }
     }
