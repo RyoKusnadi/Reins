@@ -196,6 +196,8 @@ check(s3.get("stop_kind") == 3 and s3.get("humans_only") is False, f"job-state s
 park_with_stop("trip2", sign="2", file="tripwires/gate.py", builder="antigravity")
 t2 = json.loads(state_file("trip2").read_text())
 check(t2.get("stop_kind") == 2 and t2.get("humans_only") is True, f"a job that touches tripwires/ is not humans_only: {t2}")
+park_with_stop("claude3", sign="3", file="CLAUDE.md")
+check(json.loads(state_file("claude3").read_text()).get("humans_only") is True, "a sign 3 stop on a plan naming CLAUDE.md is not humans_only")
 park_with_stop("calm2", sign="2", file="docs.txt")
 check(json.loads(state_file("calm2").read_text()).get("humans_only") is False, "a plain job is humans_only")
 park_with_stop("wordy", sign="2", file="note.txt")

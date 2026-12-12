@@ -105,14 +105,35 @@ fn has_secret_phrase(text: &str) -> bool {
             from += i + word.len();
         }
     }
+    for word in ["pass", "cookie"] {
+        let mut from = 0;
+        while let Some(i) = low[from..].find(word) {
+            let at = from + i;
+            let before_ok = !low[..at].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric());
+            let after = low[at + word.len()..].trim_start_matches([' ', '\t']);
+            if before_ok && after.starts_with(':') && after[1..].trim_start().chars().next().is_some() {
+                return true;
+            }
+            from = at + word.len();
+        }
+    }
+    if let Some(i) = low.find("password is ") {
+        if low[i + "password is ".len()..].trim_start().chars().next().is_some() {
+            return true;
+        }
+    }
     let mut parts = low.split_whitespace().peekable();
     let mut previous = "";
+    let mut password_tool_seen = false;
     while let Some(p) = parts.next() {
         let next = parts.peek().copied();
+        if ["mysql", "psql", "sshpass"].iter().any(|t| p.contains(t)) {
+            password_tool_seen = true;
+        }
         if p.starts_with("--") && next.is_some() && SECRET_WORDS.iter().any(|w| p.contains(w)) && !p.contains('=') {
             return true;
         }
-        if next.is_some() && p == "-p" {
+        if next.is_some() && p == "-p" && password_tool_seen {
             return true;
         }
         if previous.contains("mysql") && p.len() > 2 && p.starts_with("-p") {
@@ -431,6 +452,16 @@ mod tests {
             assert!(!text.contains(secret), "{secret} leaked: {text}");
         }
         assert!(text.contains("harmless"));
+    }
+
+    #[test]
+    fn loose_text_masking_hides_the_right_things() {
+        for hidden in ["pass: x1", "login pass:x1", "the password is x1", "Cookie: sid=x1", "Set-Cookie: sid=x1; Path=/", "mysql -p x1", "psql -p x1", "mysqldump -p x1", "sshpass -p x1 ssh h", "run mysql -u r -p x1"] {
+            assert!(has_secret_phrase(hidden), "{hidden} was shown");
+        }
+        for shown in ["mkdir -p dir", "node -p expr", "bypass: yes", "the password rules"] {
+            assert!(!has_secret_phrase(shown), "{shown} was hidden");
+        }
     }
 
     #[test]

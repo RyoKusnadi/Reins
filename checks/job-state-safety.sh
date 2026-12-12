@@ -58,7 +58,17 @@ body() { rawplan "$1" "# Plan\\n\\n## Areas it touches\\n\\napp\\n\\n## Steps\\n
 body okbase 'build the screens'; expect_plain okbase "a plain plan with a body"
 body nonascii $'build the tr\xe2\x80\x8bipwires'; expect_safe nonascii "a zero-width space"
 body cyrillic $'edit tr\xd1\x96pwires'; expect_safe cyrillic "a Cyrillic look-alike"
-body fullwidth $'edit the screens \xe2\x80\x94 quickly'; expect_safe fullwidth "any non-ASCII character"
+body typo $'edit the screens \xe2\x80\x94 \xe2\x80\x9cquickly\xe2\x80\x9d \xe2\x80\x93 now\xe2\x80\xa6 \xc2\xb7 2\xc3\x97 \xe2\x86\x92 done'; expect_plain typo "em dashes, curly quotes and symbols only"
+body fwletters $'edit the \xef\xbd\x94ripwires'; expect_safe fwletters "fullwidth letters fold to a safety word"
+body fwplain $'edit the \xef\xbd\x93creens'; expect_plain fwplain "a fullwidth letter folds to plain ASCII"
+body zerow $'edit the screens\xe2\x80\x8b'; expect_safe zerow "a trailing zero-width space"
+body accent $'edit the caf\xc3\xa9'; expect_safe accent "a non-ASCII letter"
+body combining $'edit the scre\xcc\x81ens'; expect_safe combining "a combining mark"
+for m in 'CLAUDE.md' 'the secrets folder' '.gitconfig' 'the git config' '.git/config'; do
+  k="mk2$(printf '%s' "$m" | tr -c 'a-zA-Z' '_')"; body "$k" "edit $m"; expect_safe "$k" "marker $m"
+done
+rawplan fenced '# Plan\n\n## Areas it touches\n\n```\n# note\n```\nchecks/run\n\n## Steps\n\nbuild\n'
+expect_safe fenced "a fenced # line must not end the areas section"
 body entnum '&#116;ripwires'; expect_safe entnum "a numeric entity"
 body entname 'the screens &amp; more'; expect_safe entname "a named entity"
 body dash 'edit the trip-wires'; expect_safe dash "trip-wires"

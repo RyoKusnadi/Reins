@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -83,19 +84,41 @@ SAFETY_MARKERS = ("tripwires/", ".claude/", ".claude", "hooks.json", ".cursor/",
 
 
 def plan_touches_safety_files(main_dir: Path, job: str) -> bool:
-    """True when the plan's "Areas it touches" names the safety scripts or the files that switch them on."""
-    try:
-        text = (main_dir / "plans" / job / "plan.md").read_text(encoding="utf-8")
-    except OSError:
-        return False
-    section = text.split("## Areas it touches", 1)
-    if len(section) < 2:
-        return False
-    areas = section[1].split("\n## ", 1)[0].lower()
-    return any(m in areas for m in SAFETY_MARKERS)
+    """Same answer as touches-safety, so a stop and a reset agree."""
+    return touches_safety_answer(main_dir, job) == "safety"
 
 
-SAFETY_WORDS = ("tripwire", "trip wire", "hook", ".claude", "settings.json", "hooks.json", "reins_hands_on", ".git/", ".agents/skills/gates", "agents.md", ".reins/locks", ".reins/state", "guard.py", "locks.py", ".mcp.json")
+SAFETY_WORDS = ("tripwire", "trip wire", "hook", ".claude", "settings.json", "hooks.json", "reins_hands_on", ".git/", ".git/config", ".gitconfig", "git config", "claude.md", ".agents/skills/gates", "agents.md", ".reins/locks", ".reins/state", "guard.py", "locks.py", ".mcp.json")
+
+
+def has_suspicious_character(text: str) -> bool:
+    """A non-ASCII letter or digit, a format character or a combining mark. Typographic punctuation and symbols are fine."""
+    for ch in text:
+        if ch.isascii():
+            continue
+        cat = unicodedata.category(ch)
+        if cat[0] in "LN" or cat in ("Cf", "Mn"):
+            return True
+    return False
+
+
+def areas_sections(text: str, headings) -> list[str] | None:
+    """The text under each areas heading, up to the next real heading (fenced code lines do not count). None when one is empty."""
+    sections = []
+    for h in headings:
+        lines = text[h.end():].split("\n")
+        kept, fenced = [], False
+        for line in lines:
+            if re.match(r"\s*(```|~~~)", line):
+                fenced = not fenced
+            elif not fenced and re.match(r"#{1,6}[ \t]", line):
+                break
+            kept.append(line)
+        section = "\n".join(kept)
+        if not section.strip():
+            return None
+        sections.append(section)
+    return sections
 
 
 def touches_safety_answer(main_dir: Path, job: str) -> str:
@@ -107,21 +130,20 @@ def touches_safety_answer(main_dir: Path, job: str) -> str:
         text = plan.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return "safety"
-    if not text.strip() or not text.isascii() or re.search(r"&#?\w*;", text):
+    text = unicodedata.normalize("NFKC", text)
+    if not text.strip() or has_suspicious_character(text) or re.search(r"&#?\w*;", text):
         return "safety"
     headings = list(re.finditer(r"(?im)^#{2,6}[ \t]+areas it touches\b.*$", text))
     if not headings:
         return "safety"
-    areas = ""
-    for h in headings:
-        nxt = re.search(r"(?m)^#{1,6}[ \t]", text[h.end():])
-        section = text[h.end():h.end() + nxt.start() if nxt else None]
-        if not section.strip():
-            return "safety"
-        areas += section.lower()
-    if "checks/" in areas:
+    sections = areas_sections(text, headings)
+    if sections is None:
+        return "safety"
+    if "checks/" in "".join(sections).lower():
         return "safety"
     lowered = text.lower()
+    if re.search(r"\bsecrets\b", lowered):
+        return "safety"
     squeezed = re.sub(r"[\s_-]+", "", lowered)
     terms = SAFETY_MARKERS + SAFETY_WORDS
     if any(t in lowered or re.sub(r"[\s_-]+", "", t) in squeezed for t in terms):
