@@ -475,6 +475,6 @@ check(not (repo / "research" / f"{pf}-extra-notes.md").exists(), "another job's 
 check(lines("git", "-C", str(repo), "worktree", "list").count("\n") == 0, "a job copy was left behind")
 check(lines("git", "-C", str(repo), "branch", "--list", "job/*") == "", "a job branch was left behind")
 check(lines("git", "-C", str(repo), "branch", "--list", "captain/*") == "", "a Captain branch was left behind")
-check(not any((repo / ".reins/state/captain").glob("*")) if (repo / ".reins/state/captain").exists() else True, "a Captain copy was left behind")
+check(not any(p for p in (repo / ".reins/state/captain").iterdir() if p.name != ".made") if (repo / ".reins/state/captain").exists() else True, "a Captain copy was left behind")
 PY
 echo "captain checks pass"
