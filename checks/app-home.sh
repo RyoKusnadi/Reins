@@ -210,6 +210,16 @@ async function e1Screens(browser, tmp, shots) {
     await page.waitForTimeout(500);
     must(sent.filter(r => r.url().includes('/drop')).length === 0, name + ': a wrong name still sent a Drop POST');
     must((await page.locator('#needsList .need[data-need="stuck-two"]').count()) === 1, name + ': a wrong name dropped the job');
+    fs.mkdirSync(repo + '/checks', { recursive: true });
+    fs.writeFileSync(repo + '/checks/demo.sh', '#!/usr/bin/env bash\nexit 0\n');
+    await page.evaluate(() => showView('checks'));
+    await page.waitForTimeout(1200);
+    const fit = await page.evaluate(() => { const w = document.querySelector('#tab-checks .tablewrap'); return { scroll: w.scrollWidth, client: w.clientWidth, proves: document.querySelector('#checksBody .proves').getBoundingClientRect().height }; });
+    must(fit.scroll <= fit.client + 1, name + ': the Checks table scrolls sideways (' + fit.scroll + ' > ' + fit.client + ')');
+    must(fit.proves < 90, name + ': the Proves cell is ' + fit.proves + 'px tall');
+    must(!(await page.locator('#checksBody .proves').allInnerTexts()).some(t => /checks\/\S+\.sh/.test(t)), name + ': Proves shows a raw script path');
+    await snap('checks');
+    await page.evaluate(() => showView('plans'));
     const listedJobs =await page.evaluate(() => document.querySelectorAll('#jobsBody tr:not(:has(.empty))').length);
     must(Number((await page.locator('#countJobs').innerText()).trim()) === listedJobs, name + ': the Jobs badge does not match the jobs listed');
 

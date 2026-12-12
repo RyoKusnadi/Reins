@@ -265,7 +265,13 @@ video{width:100%;border-radius:10px;background:var(--surface-2)}
 .loopstrip li.wait b,.leg.wait .dotc b{color:var(--text-2)}
 @media(max-width:640px){#tab-health th:nth-child(n+3):nth-child(-n+4),#tab-health td:nth-child(n+3):nth-child(-n+4){display:none}}
 @media(max-width:640px){#tab-projects th{white-space:normal;line-height:1.3}#projectsBody .what .mono{max-width:80px}#tab-projects th,#tab-projects td{padding-left:8px;padding-right:8px}}
-@media(max-width:640px){#jobsBody .linkbtn{white-space:normal;overflow-wrap:anywhere}}
+@media(max-width:640px){#jobsBody .linkbtn{white-space:normal;overflow-wrap:anywhere}
+#tab-checks table{table-layout:fixed;width:100%}
+#tab-checks th:first-child{width:92px!important}
+#tab-checks th:nth-child(3){width:64px!important}
+#tab-checks td,#tab-checks th{white-space:normal;overflow-wrap:anywhere;padding-left:8px;padding-right:8px}
+#tab-checks th:nth-child(2),#tab-checks td:nth-child(2){display:none}
+#tab-checks td:nth-child(1)::after{content:attr(data-proves);display:block;font-family:inherit;color:var(--muted);margin-top:4px}}
 @media(max-width:640px){#tab-jobs th:nth-child(n+4):nth-child(-n+5),#tab-jobs td:nth-child(n+4):nth-child(-n+5){display:none}}
 .loopstrip li span{color:var(--text-2);overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .loopstrip li.done{--c:var(--green)}.loopstrip li.now{--c:var(--accent)}.loopstrip li.waits,.loopstrip li.paused{--c:var(--amber)}.loopstrip li.parked{--c:var(--red)}
@@ -1320,7 +1326,7 @@ function renderWorkshop(w) {
   const failed = checks.filter(c => c.result === 'fail').length;
   const notRun = checks.filter(c => c.result === 'not run').length;
   $('checksSummary').innerHTML = statTile('Checks', checks.length, 'info') + statTile('Pass', checks.length - failed - notRun, 'success') + statTile('Fail', failed, failed ? 'danger' : 'muted') + statTile('Not run', notRun, notRun ? 'warning' : 'muted');
-  $('checksBody').innerHTML = checks.map(c => `<tr><td class="mono">${esc(c.name)}</td><td class="proves">${c.proves ? esc(c.proves) : `<span class="mono muted">checks/${esc(c.name)}.sh</span>`}</td><td><span class="tag ${RESULT_TONE[c.result] || ''}">${esc(t(label(c.result)))}</span></td><td class="muted">${esc(c.detail)}</td></tr>`).join('') || emptyRow(4, 'No checks yet. Add checks/name.sh. It exits 0 on pass.');
+  $('checksBody').innerHTML = checks.map(c => `<tr><td class="mono" data-proves="${esc(c.proves || '')}">${esc(c.name)}</td><td class="proves">${c.proves ? esc(c.proves) : `<span class="muted">${esc(t('No description yet'))}</span>`}</td><td><span class="tag ${RESULT_TONE[c.result] || ''}">${esc(t(label(c.result)))}</span></td><td class="muted">${esc(c.detail)}</td></tr>`).join('') || emptyRow(4, 'No checks yet. Add checks/name.sh. It exits 0 on pass.');
   const ruleCards = [];
   for (const g of w.rules || []) {
     let card = ruleCards.find(c => c.heading === g.heading);
