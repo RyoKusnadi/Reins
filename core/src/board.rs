@@ -657,6 +657,33 @@ pub fn validate_job_id(id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A new job may wait only for jobs that are on the board, never for itself, and never in a circle.
+fn check_depends_on(board: &Board, id: &str, depends_on: &[String]) -> Result<(), String> {
+    for dep in depends_on {
+        if dep == id {
+            return Err(format!("job '{id}' cannot wait for itself"));
+        }
+        if board.find(dep).is_none() {
+            return Err(format!("job '{dep}' is not on the board, so '{id}' cannot wait for it"));
+        }
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    let mut todo: Vec<&str> = depends_on.iter().map(String::as_str).collect();
+    while let Some(next) = todo.pop() {
+        if next == id {
+            return Err(format!("job '{id}' cannot wait for a job that waits for it (a circle of waiting)"));
+        }
+        if seen.contains(&next) {
+            continue;
+        }
+        seen.push(next);
+        if let Some(job) = board.find(next) {
+            todo.extend(job.depends_on.iter().map(String::as_str));
+        }
+    }
+    Ok(())
+}
+
 pub fn add_job(
     repo: &Path,
     id: &str,
@@ -672,6 +699,7 @@ pub fn add_job(
     if board.find(id).is_some() {
         return Err(format!("job '{id}' already exists on board"));
     }
+    check_depends_on(&board, id, &depends_on)?;
     let (plan_risk, plan_areas) = parse_plan_metadata(repo, id);
     let final_risk = match risk {
         Some(r) => parse_risk(r).ok_or_else(|| format!("unknown risk '{r}'"))?,
@@ -1000,6 +1028,30 @@ mod tests {
         assert!(validate_job_id("../etc").is_err());
         assert!(validate_job_id("..").is_err());
         assert!(validate_job_id("a/b").is_err());
+    }
+
+    #[test]
+    fn depends_on_must_name_known_jobs_without_loops() {
+        let repo = std::env::temp_dir().join(format!("reins-board-deps-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&repo);
+        fs::create_dir_all(&repo).unwrap();
+        init_board(&repo).unwrap();
+        add_job(&repo, "base", Some("low"), vec!["b.txt".into()], vec![], false, false).unwrap();
+        let unknown = add_job(&repo, "kid", Some("low"), vec!["k.txt".into()], vec!["ghost".into()], false, false).unwrap_err();
+        assert!(unknown.contains("ghost") && unknown.contains("not on the board"), "{unknown}");
+        let own = add_job(&repo, "me", Some("low"), vec!["m.txt".into()], vec!["me".into()], false, false).unwrap_err();
+        assert!(own.contains("itself"), "{own}");
+        assert!(load_board(&repo).unwrap().find("kid").is_none() && load_board(&repo).unwrap().find("me").is_none());
+        let mut board = load_board(&repo).unwrap();
+        let mut old = board.find("base").unwrap().clone();
+        old.id = "old".to_string();
+        old.depends_on = vec!["newer".to_string()];
+        board.jobs.push(old);
+        save_board(&repo, &board).unwrap();
+        let cycle = add_job(&repo, "newer", Some("low"), vec!["n.txt".into()], vec!["old".into()], false, false).unwrap_err();
+        assert!(cycle.contains("circle") || cycle.contains("loop"), "{cycle}");
+        assert!(add_job(&repo, "fine", Some("low"), vec!["f.txt".into()], vec!["base".into()], false, false).is_ok());
+        let _ = fs::remove_dir_all(&repo);
     }
 
     #[test]

@@ -321,6 +321,12 @@ for line in hands_on_log().splitlines():
 st, res = call("POST", "/api/plans/ap-plain/approve", {})
 check(st != 200, "approve with a missing plan passed")
 
+# Add job: waits-for names must be real jobs, not the job itself, not a circle.
+for body, word in (({"depends_on": ["no-such-job"]}, "not on the board"), ({"depends_on": ["dep-self"]}, "itself")):
+    st, res = call("POST", "/api/jobs", {"id": "dep-self", "risk": "low", "areas": ["dep.txt"], **body})
+    check(st == 400 and word in res.get("error", ""), f"add job with {body} got {st} {res}")
+check(not any(j["id"] == "dep-self" for j in call("GET", "/api/jobs")[1]["jobs"]), "a refused job is on the board")
+
 # Drop: only parked, paused, ready or inbox jobs. Never verified, queued or merged.
 park_with_stop("stuck2", sign="1")
 st, res = call("POST", "/api/jobs/stuck2/drop")
