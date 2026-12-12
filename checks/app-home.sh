@@ -163,10 +163,14 @@ async function e1Screens(browser, tmp, shots) {
       await page.waitForTimeout(300);
       await page.screenshot({ path: `${shots}/${n}-${name}.png`, fullPage: true });
     };
-    const fitCheck = async (where, scope) => {
-      const bad = await page.evaluate(sc => {
+    const fitCheck = async (where, scope, wantControls = 1, wantCells = 1) => {
+      const bad = await page.evaluate(({ sc, wantControls, wantCells }) => {
         const out = [], w = window.innerWidth;
         if (document.documentElement.scrollWidth > w) out.push(`page is ${document.documentElement.scrollWidth - w}px wider than the screen`);
+        const seen = (q) => [...document.querySelectorAll(q)].filter(e => e.getClientRects().length).length;
+        const controls = seen(`${sc} button, ${sc} .tag, ${sc} .linkbtn`), cells = seen(`${sc} td, ${sc} .need-text, ${sc} .stopbox`);
+        if (controls < wantControls) out.push(`only ${controls} visible buttons or tags in ${sc}, wanted ${wantControls}`);
+        if (cells < wantCells) out.push(`only ${cells} visible cells in ${sc}, wanted ${wantCells}`);
         for (const el of document.querySelectorAll(`${sc} button, ${sc} .tag, ${sc} .linkbtn`)) {
           if (!el.getClientRects().length) continue;
           const r = el.getBoundingClientRect();
@@ -179,7 +183,7 @@ async function e1Screens(browser, tmp, shots) {
           if (r.right > w + 0.5) out.push(`a cell leaves the screen (${Math.round(r.right)})`);
         }
         return out;
-      }, scope);
+      }, { sc: scope, wantControls, wantCells });
       must(bad.length === 0, `${name} ${where}: ${bad.slice(0, 3).join('; ')}`);
     };
     const card = id => page.locator(`#needsList .need[data-need="${id}"]`);
