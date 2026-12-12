@@ -371,6 +371,13 @@ pub fn enqueue_job(
     if job.status != "verified" {
         return Err(format!("job '{job_id}' is {}, not verified, so the queue will not take it", job.status));
     }
+    let main_branch = project_main_branch(repo);
+    let in_main = safe_git(repo, &["merge-base", "--is-ancestor", &resolved_commit, &format!("refs/heads/{main_branch}")])
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if in_main {
+        return Err(format!("cannot enqueue '{job_id}': the commit is already in {main_branch}, so there is nothing to merge"));
+    }
     job.commit_hash = resolved_commit;
     if let Some(b) = base {
         job.base_hash = b.to_string();
@@ -656,17 +663,47 @@ pub fn merge_readiness(repo: &Path, job_id: &str) -> Result<(), String> {
     merge_guard(repo, job)
 }
 
-/// The branch the project is on, but only when it is the project's main branch ("main", else "master").
-pub fn current_main_branch(repo: &Path) -> Result<String, String> {
-    let out = safe_git(repo, &["symbolic-ref", "--short", "-q", "HEAD"])?;
-    let current = String::from_utf8_lossy(&out.stdout).trim().to_string();
+/// The project's main branch: origin's default if set, else `main_branch` in .reins/settings.json, else "main", else "master".
+pub fn project_main_branch(repo: &Path) -> String {
     let exists = |name: &str| {
         safe_git(repo, &["rev-parse", "--verify", "-q", &format!("refs/heads/{name}")])
             .map(|o| o.status.success())
             .unwrap_or(false)
     };
-    let main = if exists("main") { "main" } else { "master" };
-    if out.status.success() && current == main {
+    if let Ok(o) = safe_git(repo, &["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"]) {
+        if o.status.success() {
+            let text = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            if let Some(name) = text.strip_prefix("origin/").filter(|n| !n.is_empty()) {
+                return name.to_string();
+            }
+        }
+    }
+    let settings = repo.join(".reins").join("settings.json");
+    let small = fs::metadata(&settings).map(|m| m.len() <= 1_000_000).unwrap_or(false);
+    if small {
+        let named = fs::read_to_string(&settings)
+            .ok()
+            .and_then(|t| json::parse(&t).ok())
+            .and_then(|v| v.get("main_branch").and_then(|b| b.as_str()).map(str::to_string))
+            .filter(|b| !b.is_empty() && b.chars().all(|c| c.is_ascii_alphanumeric() || "._/-".contains(c)) && !b.starts_with('-'));
+        if let Some(name) = named {
+            return name;
+        }
+    }
+    if exists("main") {
+        "main".to_string()
+    } else if exists("master") {
+        "master".to_string()
+    } else {
+        "main".to_string()
+    }
+}
+
+/// The branch the project is on, but only when it is the project's main branch.
+pub fn current_main_branch(repo: &Path) -> Result<String, String> {
+    let out = safe_git(repo, &["symbolic-ref", "--short", "-q", "HEAD"])?;
+    let current = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if out.status.success() && current == project_main_branch(repo) {
         Ok(current)
     } else {
         Err("The project is not on its main branch".to_string())
