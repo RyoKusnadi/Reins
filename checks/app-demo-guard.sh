@@ -43,7 +43,7 @@ const base = 'http://127.0.0.1:' + process.argv[3] + '/';
   await page.addInitScript(() => { window.__REINS_NONCE__ = 'demononce'; });
   await page.goto(base);
   await page.waitForFunction(() => typeof project !== 'undefined' && project.demo === true);
-  const views = ['plans', 'jobs', 'brief', 'playbook', 'lessons', 'checks', 'rules', 'health', 'usage', 'projects', 'start'];
+  const views = ['plans', 'jobs', 'brief', 'recipes', 'howworks', 'lessons', 'checks', 'rules', 'health', 'usage', 'projects', 'start'];
   for (const v of views) {
     await page.evaluate(v => showView(v), v);
     await page.waitForTimeout(150);

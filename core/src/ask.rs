@@ -8,7 +8,6 @@ pub const WAITING_FOR_PLAN: &str = "waiting for its plan";
 const TRIPWIRES: &str = "tripwires/";
 
 const AREA_RULES: &[(&[&str], &str)] = &[
-    (&["ui", "page", "screen", "button", "card", "layout", "design", "picture"], "core/src/ui.html"),
     (&["merge", "merges", "queue"], "core/src/merge_queue.rs"),
     (&["board", "filter", "filters", "status", "job", "jobs"], "core/src/board.rs"),
     (&["health", "heartbeat", "heartbeats", "worker", "workers"], "core/src/health.rs"),
@@ -43,6 +42,7 @@ const FORMAL_WORDS: &[&str] = &[
     "race", "twice", "double", "at once", "lock", "queue", "money", "payment", "heartbeat",
     "heartbeats",
 ];
+const USER_SEES_WORDS: &[&str] = &["ui", "page", "screen", "button", "card", "layout", "design", "picture"];
 const TINY_WORDS: &[&str] = &["typo", "rename", "spelling", "wording", "title", "label", "color", "colour"];
 const UNWATCHED_WORDS: &[&str] = &["night", "overnight", "unattended", "unwatched"];
 const TINY_MAX_WORDS: usize = 9;
@@ -239,7 +239,7 @@ pub fn read_ask(text: &str, board: Option<&Board>) -> Reading {
         ("high", "Runs Unwatched".to_string())
     } else if areas.len() > 1 {
         ("medium", "More Than One Area".to_string())
-    } else if areas.iter().any(|a| a == "core/src/ui.html") && !tiny {
+    } else if first_match(&spaced, USER_SEES_WORDS).is_some() && !tiny {
         ("medium", "Users See It".to_string())
     } else if areas.iter().any(|a| a.starts_with("core/src/")) && !tiny {
         ("medium", "New Behaviour".to_string())
@@ -563,12 +563,12 @@ mod tests {
     fn busy_lists_open_jobs_on_the_same_files() {
         let board = Board {
             jobs: vec![
-                job("open-ui", "building", &["core/src/ui.html"]),
-                job("old-ui", "done", &["core/src/ui.html"]),
-                job("other", "ready", &["core/src/health.rs"]),
+                job("open-ui", "building", &["core/src/health.rs"]),
+                job("old-ui", "done", &["core/src/health.rs"]),
+                job("other", "ready", &["core/src/board.rs"]),
             ],
         };
-        let r = read_ask("Make the button bigger", Some(&board));
+        let r = read_ask("Make the heartbeat faster", Some(&board));
         assert_eq!(r.busy, vec!["open-ui"]);
         let steps = recipe(&r, &Options::default());
         assert!(steps.iter().any(|s| s.why == "Starts after open-ui"));
