@@ -1,17 +1,30 @@
 #!/usr/bin/env bash
-# The Part E1 board routes (Enqueue, Park, Try again, Drop) in TLA+: the guarded model passes, the one with no guard fails. Skips with a plain line when Java or the pinned jar is missing.
+# The Part E1 board routes in TLA+. The guarded model must pass. Two naive models must fail by TLC's own exit status
+# (1) and by the rule TLC names as broken. When Java or the pinned jar is missing, the last line is "SKIP: ..." and the check exits 0.
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 fc="$root/.agents/skills/formal-check/run"
+spec="$root/core/spec"
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
+fail() { echo "FAIL: $1"; exit 1; }
 
-"$fc" "$root/plans/reins-app-flow/e1/ModelE1.tla" "$tmp/ok" >"$tmp/ok.log" 2>&1
+"$fc" "$spec/e1/ModelE1.tla" "$tmp/ok" >"$tmp/ok.log" 2>&1
 status=$?
-if [ $status -eq 2 ]; then echo "skipped: $(tail -n 1 "$tmp/ok.log")"; exit 0; fi
-[ $status -eq 0 ] || { echo "the guarded E1 model failed: $(tail -n 1 "$tmp/ok.log")"; exit 1; }
-if "$fc" "$root/plans/reins-app-flow/e1-naive/ModelE1Naive.tla" "$tmp/bad" >"$tmp/bad.log" 2>&1; then
-  echo "the unguarded E1 model passed, so the check proves nothing"; exit 1
+if [ $status -eq 2 ] && grep -qE "Java not found|tla2tools.jar|pinned build|is missing or empty" "$tmp/ok.log"; then
+  echo "SKIP: $(tail -n 1 "$tmp/ok.log")"; exit 0
 fi
-grep -q "OnlyVerifiedIsEnqueued" "$tmp/bad.log" || { echo "the unguarded E1 model failed for the wrong reason: $(tail -n 1 "$tmp/bad.log")"; exit 1; }
+[ $status -eq 0 ] || fail "the guarded E1 model did not pass TLC (exit $status): $(tail -n 1 "$tmp/ok.log")"
+
+must_break() {
+  local model=$1 out=$2 rule=$3 kind=$4
+  "$fc" "$model" "$tmp/$out" >"$tmp/$out.log" 2>&1
+  local code=$?
+  [ $code -eq 1 ] || fail "$(basename "$model") should fail with TLC exit 1, got $code: $(tail -n 1 "$tmp/$out.log")"
+  head -n 1 "$tmp/$out.log" | grep -q "^FAIL $rule breaks" || fail "$(basename "$model") broke the wrong rule: $(head -n 1 "$tmp/$out.log")"
+  grep -qE "$kind $rule (is|was) violated" "$tmp/$out/tlc.txt" || fail "TLC did not print the violated line for $rule"
+}
+must_break "$spec/e1-naive/ModelE1Naive.tla" naive ClaimIsOwned Invariant
+must_break "$spec/e1-naive-reset/ModelE1NaiveReset.tla" reset TryAgainNeverResetsSign3 "Action property|Temporal property"
+
 echo "app-e1-tla ok"
