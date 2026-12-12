@@ -238,4 +238,22 @@ check(st == 409, f"undoing a job that was never merged got {st}")
 st, _ = call("POST", "/api/jobs/race/undo", nonce=None)
 check(st == 403, f"undo without the nonce got {st}")
 PY
+
+# Undo in another project runs the workshop's record-lesson, never the project's own.
+shop="$tmp/shop"
+mkdir -p "$shop/.agents/skills" "$tmp/home2/.reins"
+cp -R "$root/.agents/skills/." "$shop/.agents/skills/"
+git -C "$shop" init -q -b main
+printf '{"projects":[{"name":"proj","path":"%s"}]}\n' "$repo" > "$tmp/home2/.reins/projects.json"
+printf '#!/usr/bin/env bash\ntouch "%s/project-script-ran"\n' "$tmp" > "$repo/.agents/skills/memory/record-lesson"
+chmod +x "$repo/.agents/skills/memory/record-lesson"
+env -u REINS_HANDS_ON HOME="$tmp/home2" "$app" --repo "$shop" --host 127.0.0.1 --port 0 --port-file "$tmp/port2" --nonce undononce >"$tmp/out2" 2>"$tmp/err2" &
+pid2=$!
+trap '[ -n "$pid2" ] && { kill "$pid2" 2>/dev/null || true; }; cleanup' EXIT
+for _ in $(seq 50); do [ -s "$tmp/port2" ] && break; sleep 0.1; done
+[ -s "$tmp/port2" ] || fail "second reins-app didn't start: $(tail -n 1 "$tmp/err2")"
+port2=$(cat "$tmp/port2")
+code=$(curl -s -o "$tmp/undo.json" -w '%{http_code}' -X POST -H "X-Reins-Nonce: undononce" -H "Origin: http://127.0.0.1:$port2" "http://127.0.0.1:$port2/api/jobs/race/undo?project=proj")
+[ "$code" = 200 ] || fail "undo in another project got $code $(cat "$tmp/undo.json")"
+[ ! -e "$tmp/project-script-ran" ] || fail "undo ran the project's own record-lesson"
 exit 0

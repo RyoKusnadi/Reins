@@ -827,7 +827,8 @@ pub fn undo_merge(repo: &Path, job_id: &str, target_branch: &str) -> Result<Valu
     }
     save_board(repo, &board)?;
 
-    let lesson_bin = repo.join(".agents").join("skills").join("memory").join("record-lesson");
+    let skills = crate::captain::trusted_skills().unwrap_or_else(|_| repo.join(".agents").join("skills"));
+    let lesson_bin = skills.join("memory").join("record-lesson");
     if lesson_bin.is_file() {
         let _ = Command::new(&lesson_bin)
             .env("REINS_MAIN", repo)
