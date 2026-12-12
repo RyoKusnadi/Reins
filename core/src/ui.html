@@ -196,6 +196,7 @@ td.empty{text-align:center}
 .need-act select{height:30px;border-radius:8px;border:1px solid var(--border-2);background:var(--surface-2);color:var(--text-2);font:13px var(--font);padding:0 6px}
 .need .row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .problem{color:var(--red);font-size:13px;line-height:1.45;overflow-wrap:anywhere}
+.stop-note{font-size:12px;color:var(--text-3)}
 .stopbox{display:flex;flex-direction:column;gap:6px;margin-top:6px}
 .stopbox .why-stopped{font-size:13px;line-height:1.45;color:var(--text-2);overflow-wrap:anywhere}
 .stopbox pre{max-height:9rem;overflow:auto;margin:2px 0 0}
@@ -680,6 +681,15 @@ const $ = id => document.getElementById(id);
 const titleCase = s => String(s).replace(/\b\w/g, c => c.toUpperCase());
 const label = s => { const x = String(s ?? '').replace(/_/g, ' ').toLowerCase(); return x.charAt(0).toUpperCase() + x.slice(1); };
 const cap = s => s ? s.charAt(0).toUpperCase() + s.slice(1) : '';
+function groupWaiting(lines) {
+  const out = [], shared = [];
+  for (const w of lines) {
+    const m = /^Shares files with (.+)$/.exec(w);
+    if (m) shared.push(m[1]); else out.push(cap(w));
+  }
+  if (shared.length) out.push('Shares files with ' + (shared.length > 1 ? shared.slice(0, -1).join(', ') + ' and ' + shared[shared.length - 1] : shared[0]));
+  return out;
+}
 const IC = {
   spark:'<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M6 18l2.5-2.5M15.5 8.5L18 6"/>',
   lock:'<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
@@ -1309,7 +1319,7 @@ function renderJobPage(d) {
   const head = $('jobPageHead'), body = $('jobPageBody');
   if (!d || !d.ok) { head.innerHTML = ''; body.innerHTML = `<div class="card empty">${esc(d?.error || 'This job is not on the board.')}</div>`; return; }
   const j = d.job;
-  head.innerHTML = `<h2>${esc(j.id)}</h2><div class="row">${riskTag(j.risk)}${statusTag(j.status)}${previewLink(d.preview)}${d.github_approve ? `<button class="sec sm" data-github-approve="${esc(j.id)}">${esc(t('Approve on GitHub'))}</button>` : ''}</div>${j.note ? `<span class="muted">${esc(j.note)}</span>` : ''}`;
+  head.innerHTML = `<h2>${esc(j.id)}</h2><div class="row">${riskTag(j.risk)}${statusTag(j.status)}${previewLink(d.preview)}${d.github_approve ? `<button class="sec sm" data-github-approve="${esc(j.id)}">${esc(t('Approve on GitHub'))}</button>` : ''}</div>${j.note ? `<span class="muted">${esc(cap(j.note))}</span>` : ''}`;
   const legs = d.legs || [];
   const nowAt = legs.findIndex(l => l.state !== 'done');
   const strip = `<ol class="loopstrip" id="jobSteps">${legs.map((l, i) => `<li class="${esc(l.state || 'wait')}"><b>${i + 1}</b><span>${esc(l.name)}</span></li>`).join('')}</ol>`;
@@ -1415,13 +1425,14 @@ function planRow(p, planBody) {
   const action = `<div class="need-act"><button class="btn sm" data-plan-id="${esc(p.id)}" data-plan-mode="approve" ${bad || writing ? 'disabled' : ''}>Approve</button><button class="sec sm" data-plan-id="${esc(p.id)}" data-plan-mode="request-change">Change</button></div>`;
   return needRow('list', body, action, p.id);
 }
-const SIGN_WORD = { '1': 'The plan changed after it was approved', '2': 'It got stuck', '3': 'This step cannot be undone, so it needs your yes' };
+const SIGN_WORD = { '1': 'The plan changed after it was approved', '2': 'It reached its round limit', '3': 'This step cannot be undone, so it needs your yes' };
 const SIGN_TAG = { '1': 'Plan changed', '2': 'Stuck', '3': 'Needs you' };
 function stopBlock(id, s) {
   const sign = s && s.sign ? s.sign : '';
-  const head = `<div class="row"><span class="tag danger" data-stop-sign="${esc(sign)}">${esc(t(SIGN_TAG[sign] || 'Stopped'))}${sign ? ' (sign ' + esc(sign) + ')' : ''}</span><b>${esc(t(SIGN_WORD[sign] || 'Stopped'))}</b></div>`;
-  const why = s && s.reason ? `<div class="why-stopped">${esc(s.reason)}</div>` : '';
-  const rep = s && s.report ? `<pre class="stop-report">${esc(s.report)}</pre>` : '';
+  const head = `<div class="row"><span class="tag danger" data-stop-sign="${esc(sign)}">${esc(t(SIGN_TAG[sign] || 'Stopped'))}${sign ? ' (sign ' + esc(sign) + ')' : ''}</span></div>`;
+  const reason = s && s.reason ? cap(s.reason.replace(/^stuck:\s*/i, '').trim()) : '';
+  const why = `<div class="why-stopped">${esc(reason || t(SIGN_WORD[sign] || 'Stopped'))}</div>`;
+  const rep = s && s.report ? `<pre class="stop-report">${esc(s.report.replace(/^#{1,6}[ \t]*/gm, ''))}</pre>` : '';
   const only = s && s.humans_only ? `<div class="only-you"><b>${esc(t('Only you can do this'))}</b><span class="muted">${esc(t('This changes the safety scripts. Only you can approve it.'))} ${esc(t('The app will not restart it. To go on, open a terminal and run this yourself:'))}</span><code>${esc(s.command)}</code></div>` : '';
   const acts = `<div class="need-act"><button class="btn sm" data-stop-act="change" data-stop-id="${esc(id)}">${esc(t('Change the plan'))}</button><span class="stop-note">${esc(t('Starts the planner'))}</span>${s && s.can_retry === false ? '' : `<button class="sec sm" data-stop-act="reset" data-stop-id="${esc(id)}">${esc(t('Try again'))}</button>`}<button class="sec sm" data-stop-act="drop" data-stop-id="${esc(id)}">${esc(t('Drop job'))}</button></div>`;
   return `<div class="stopbox">${head}${why}${rep}${only}${acts}</div>`;
@@ -1796,7 +1807,7 @@ async function refreshAll(forceAll = true) {
       const jobs = jobsData.jobs || [];
       realJobs = jobs; projectJobCount = jobs.length;
       $('countJobs').textContent = project.demo ? '' : jobs.length || '';
-      $('jobsBody').innerHTML = jobs.map(j => `<tr><td><button class="linkbtn mono" data-job-id="${esc(j.id)}">${esc(j.id)}</button>${j.note ? `<div class="muted">${esc(j.note)}</div>` : ''}${(j.waiting || []).map(w => `<div class="muted" data-waiting>${esc(w)}</div>`).join('')}</td><td>${statusTag(j.status)}</td><td>${riskTag(j.shown_risk || j.risk)}</td><td class="mono">${esc((j.areas || []).join(', '))}</td><td>${esc(j.owner || '-')}</td><td class="num">${j.status === 'parked' ? `<button class="sec sm" data-job-id="${esc(j.id)}">${esc(t('Look'))}</button>` : (j.status === 'inbox' || j.status === 'paused') ? `<button class="sec sm" data-ready-id="${esc(j.id)}">${esc(t('Ready'))}</button><button class="sec sm" data-park-id="${esc(j.id)}">${esc(t('Park'))}</button>` : j.status === 'ready' ? `<button class="sec sm" data-park-id="${esc(j.id)}">${esc(t('Park'))}</button>` : ''}</td></tr>`).join('') || emptyRow(6, 'No jobs yet. Describe a change on Home to start one.');
+      $('jobsBody').innerHTML = jobs.map(j => `<tr><td><button class="linkbtn mono" data-job-id="${esc(j.id)}">${esc(j.id)}</button>${j.note ? `<div class="muted">${esc(cap(j.note))}</div>` : ''}${groupWaiting(j.waiting || []).map(w => `<div class="muted" data-waiting>${esc(w)}</div>`).join('')}</td><td>${statusTag(j.status)}</td><td>${riskTag(j.shown_risk || j.risk)}</td><td class="mono">${esc((j.areas || []).join(', '))}</td><td>${esc(j.owner || '-')}</td><td class="num">${j.status === 'parked' ? `<button class="sec sm" data-job-id="${esc(j.id)}">${esc(t('Look'))}</button>` : (j.status === 'inbox' || j.status === 'paused') ? `<button class="sec sm" data-ready-id="${esc(j.id)}">${esc(t('Ready'))}</button><button class="sec sm" data-park-id="${esc(j.id)}">${esc(t('Park'))}</button>` : j.status === 'ready' ? `<button class="sec sm" data-park-id="${esc(j.id)}">${esc(t('Park'))}</button>` : ''}</td></tr>`).join('') || emptyRow(6, 'No jobs yet. Describe a change on Home to start one.');
       renderSideJobs();
       renderMerging(jobs);
     }

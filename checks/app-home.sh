@@ -125,7 +125,7 @@ async function e1Screens(browser, tmp, shots) {
     fs.mkdirSync(repo + '/.reins/state', { recursive: true });
     fs.writeFileSync(`${repo}/.reins/state/${id}.json`, JSON.stringify({ status: `stopped (sign ${sign})`, reason, stop_kind: Number(sign), humans_only: sign === '3' }));
     fs.mkdirSync(`${repo}/plans/${id}`, { recursive: true });
-    fs.writeFileSync(`${repo}/plans/${id}/report.md`, `# Report\n\nRound 3 still failed on ${id}.\n`);
+    fs.writeFileSync(`${repo}/plans/${id}/report.md`, `# Report\n\nRound 3 still failed on this job.\n`);
   };
   stopped('stuck-two', '2', 'Stuck: reached round cap');
   stopped('plan-broke', '1', 'The plan no longer fits the files');
@@ -149,6 +149,7 @@ async function e1Screens(browser, tmp, shots) {
     fs.mkdirSync(`${repo}/.reins/runtime/running-one`, { recursive: true });
     fs.writeFileSync(`${repo}/.reins/runtime/running-one/heartbeat.json`, JSON.stringify({ job: 'running-one', stage, round: 2, tokens: 5, updated_at: new Date(Date.now() - secondsAgo * 1000).toISOString().replace('Z', '+00:00') }));
   };
+  b('add', 'wait-shared', '--risk', 'low', '--areas', 'held.txt,line.txt,running.txt');
   beat('proving', 20);
   fs.writeFileSync(`${repo}/.reins/runtime/running-one/last.log`, 'ran 4 checks\nFAIL cart-total: expected 3\n');
   for (const [name, width, height] of [['1280', 1280, 900], ['390', 390, 844]]) {
@@ -160,7 +161,10 @@ async function e1Screens(browser, tmp, shots) {
     const snap = async n => {
       if (!shots) return;
       await page.waitForFunction(() => !document.getElementById('toast').textContent && document.querySelectorAll('.scrim').length === 0, null, { timeout: 8000 }).catch(() => { throw new Error(`${name}: a toast or a dim overlay is still on screen for ${n}`); });
+      await page.mouse.move(0, 0);
       await page.waitForTimeout(300);
+      const hovered = await page.evaluate(() => document.querySelectorAll('tr:hover, .need:hover, button:hover').length);
+      must(hovered === 0, `${name}: the mouse is still over ${hovered} elements, which dims or lights them in the screenshot ${n}`);
       await page.screenshot({ path: `${shots}/${n}-${name}.png`, fullPage: true });
     };
     const fitCheck = async (where, scope, wantControls = 1, wantCells = 1) => {
@@ -204,6 +208,12 @@ async function e1Screens(browser, tmp, shots) {
     must(await card('stuck-two').locator('.only-you').count() === 0, name + ': sign 2 shows "Only you can do this"');
     const only = card('wants-hooks').locator('.only-you');
     must(await only.count() === 1 && (await only.innerText()).includes('Only you can do this') && (await only.innerText()).includes('This changes the safety scripts. Only you can approve it.') && (await only.innerText()).includes('cd ') && (await only.innerText()).includes('REINS_HANDS_ON=1 claude'), name + ': sign 3 lacks the "Only you can do this" card');
+    const stuckBox = await card('stuck-two').locator('.stopbox').innerText();
+    must((stuckBox.match(/stuck/gi) || []).length === 1, `${name}: the stop card says "stuck" ${(stuckBox.match(/stuck/gi) || []).length} times: ${stuckBox.slice(0, 80)}`);
+    must(!/It got stuck/.test(stuckBox), name + ': the stop card still says "It got stuck"');
+    must(!/^#/m.test(stuckBox) && /^Report$/m.test(stuckBox), `${name}: the stop report shows a raw heading mark: ${stuckBox.slice(0, 120)}`);
+    const noteLook = await card('stuck-two').locator('.stop-note').evaluate(n => { const m = document.createElement('span'); m.className = 'muted'; document.body.appendChild(m); const out = { note: getComputedStyle(n).color, muted: getComputedStyle(m).color, size: getComputedStyle(n).fontSize }; m.remove(); return out; });
+    must(noteLook.note === noteLook.muted && parseFloat(noteLook.size) <= 12, `${name}: the "Starts the planner" note is not muted (${noteLook.note} ${noteLook.size}, muted is ${noteLook.muted})`);
     await fitCheck('Home stop cards', '#needsList');
     must(await page.locator('#needsList .stopbox button[data-stop-act="change"]').first().innerText().then(t => t.trim() === 'Change the plan'), name + ': the change button is not plain');
     must((await card('stuck-two').locator('.stop-note').innerText()).includes('Starts the planner'), name + ': the planner note is missing');
@@ -214,6 +224,8 @@ async function e1Screens(browser, tmp, shots) {
     const banner = page.locator('#jobStop');
     must((await banner.locator('[data-stop-sign]').innerText()).trim() === 'Stuck (sign 2)', name + ': the parked banner has the wrong sign');
     must((await banner.locator('button[data-stop-act]').allInnerTexts()).join('|') === 'Change the plan|Try again|Drop job', name + ': the parked banner actions are wrong');
+    const bannerText = await banner.innerText();
+    must((bannerText.match(/stuck/gi) || []).length === 1 && !/^#/m.test(bannerText), `${name}: the parked banner repeats "stuck" or shows a heading mark: ${bannerText.slice(0, 120)}`);
     await snap('parked-banner');
 
     await page.evaluate(() => showView('jobs'));
@@ -226,6 +238,10 @@ async function e1Screens(browser, tmp, shots) {
     await fitCheck('Jobs board', '#tab-jobs');
     must(await page.evaluate(() => [...document.querySelectorAll('#jobsBody .linkbtn')].every(b => b.getBoundingClientRect().height < 48)), name + ': a job name on the Jobs board wraps over several lines');
     must(await page.evaluate(() => [...document.querySelectorAll('#jobsBody tr')].every(r => r.getBoundingClientRect().height < 220)), name + ': a Jobs row is taller than a card');
+    const waitLines = await page.locator('#jobsBody tr', { hasText: 'wait-shared' }).locator('[data-waiting]').allInnerTexts();
+    must(waitLines.length === 1 && waitLines[0].trim() === 'Shares files with held-one, in-line and running-one', `${name}: the waiting lines for wait-shared are ${JSON.stringify(waitLines)}`);
+    const lowerLines = await page.evaluate(() => [...document.querySelectorAll('#jobsBody td > .muted')].map(e => e.innerText.trim()).filter(t => /^[a-z]/.test(t)));
+    must(lowerLines.length === 0, `${name}: Jobs board lines start with a small letter: ${lowerLines.join(' | ')}`);
     await snap('merging-lane');
     const chip = (await page.locator('#healthChip').innerText()).trim();
     must(!/Idle/.test(chip) && /need/.test(chip), name + ': the header chip says "' + chip + '" while jobs are stopped');
@@ -411,7 +427,7 @@ JS
 out=$(node "$tmp/drive.js" "$modules" "http://127.0.0.1:$(cat "$tmp/port")" "$tmp" "${REINS_SHOTS:-}" "$root/core/target/debug/reins-board" 2>&1)
 node_status=$?
 case "$out" in
-  *FAIL*) echo "$out" | tail -n 1; exit 1 ;;
+  *FAIL*) printf '%s' "$out" | rg -U -o 'FAIL[^\x00]*' | tr '\n' ' ' | cut -c1-400; echo; exit 1 ;;
 esac
 [ $node_status -eq 0 ] || { echo "FAIL: the browser script crashed: $(printf '%s' "$out" | rg -m1 'Error' || echo "$out" | head -n 1)"; exit 1; }
 echo "home checks pass"
