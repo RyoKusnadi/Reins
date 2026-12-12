@@ -349,6 +349,8 @@ park_with_stop("ok2", sign="2")
 env_log.write_text("")
 st, res = call("POST", "/api/plans/ok2/approve", {})
 check(st == 200 and board_job("ok2")["status"] == "ready", f"approve of a parked sign 2 job got {st} {res}")
+ok2_log = hands_on_log()
+check(ok2_log != "" and "lock-job --job ok2 HANDS_ON=1" in ok2_log, f"the ok2 approve left no lock log with HANDS_ON=1 (the log may be unwired): {ok2_log!r}")
 
 # Add job: waits-for names must be real jobs, not the job itself, not a circle.
 for body, word in (({"depends_on": ["no-such-job"]}, "not on the board"), ({"depends_on": ["dep-self"]}, "itself")):
