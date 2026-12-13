@@ -3,7 +3,7 @@ import Foundation
 import WebKit
 
 @MainActor
-final class ReinsAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDelegate, NSWindowDelegate {
+final class ReinsAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDelegate, NSWindowDelegate, WKScriptMessageHandlerWithReply {
     private let targetURL: URL
     private let nonce: String
     private var window: NSWindow?
@@ -38,6 +38,7 @@ final class ReinsAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKN
             )
             config.userContentController.addUserScript(script)
         }
+        config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "reinsPickFolder")
         let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 1180, height: 820), configuration: config)
         view.uiDelegate = self
         view.navigationDelegate = self
@@ -59,6 +60,35 @@ final class ReinsAppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKN
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         view.load(URLRequest(url: targetURL))
+    }
+
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage,
+        replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void
+    ) {
+        let origin = message.frameInfo.securityOrigin
+        guard message.name == "reinsPickFolder",
+              message.frameInfo.isMainFrame,
+              matchesTargetOrigin(scheme: origin.protocol, host: origin.host, port: Int(origin.port)),
+              let win = window else {
+            replyHandler(nil, nil)
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = false
+        panel.prompt = "Choose"
+        panel.message = "Pick your project's git folder."
+        panel.beginSheetModal(for: win) { response in
+            if response == .OK, let url = panel.url {
+                replyHandler(url.path, nil)
+            } else {
+                replyHandler(nil, nil)
+            }
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

@@ -507,6 +507,9 @@ video{width:100%;border-radius:10px;background:var(--surface-2)}
 .files div em{font:12px var(--font);font-style:normal;color:var(--text-3)}
 .addform{display:flex;flex-direction:column;gap:10px;margin-top:12px}
 .addform .row{align-items:flex-end}
+.pickrow{display:flex;align-items:center;gap:12px;height:36px;min-width:0}
+.pickrow .sec{flex:none;display:inline-flex;align-items:center;gap:7px}
+.pickpath{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13.5px;color:var(--text)}
 .errmsg{font-size:13px;color:var(--red);margin-top:10px}
 .resline{font-size:13px;color:var(--text-2);margin-top:10px}
 #toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:40;background:var(--surface-2);border:1px solid var(--border-2);padding:10px 16px;border-radius:10px;font-size:13px;color:var(--text)}
@@ -1651,9 +1654,12 @@ function extraRow(id) {
 function addProjectBody() {
   const a = addState, pv = a.preview;
   const list = pv ? `<div class="gs-p">What would be added (nothing is written yet):</div><div class="files">${(pv.write || []).map(f => `<div>${esc(f)}<em>new</em></div>`).join('')}${(pv.kept || []).map(f => `<div>${esc(f)}<em>kept as it is</em></div>`).join('')}</div>${(pv.needs_your_yes || []).length ? `<p class="gs-p">Needs your yes: ${esc(pv.needs_your_yes.join('; '))}</p>` : ''}${(pv.left_out || []).length ? `<p class="gs-p muted">Left out: ${esc(pv.left_out.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join('; '))}</p>` : ''}` : '';
-  return `<p class="gs-p">Type the full path of a git folder. Preview shows every file first.</p>
+  const folder = canPickFolder()
+    ? `<div class="field" style="flex:1;min-width:200px">Folder<div class="pickrow"><button class="sec sm" data-act="addPick" type="button" ${a.picking || a.busy ? 'disabled' : ''}>${svg('folder', 14)}Choose folder</button><span class="pickpath${a.path ? '' : ' muted'}" title="${esc(a.path)}">${a.path ? esc(a.path) : 'No folder chosen'}</span></div></div>`
+    : `<label class="field" style="flex:1;min-width:200px">Folder path<input id="addPath" value="${esc(a.path)}" placeholder="/Users/you/Code/shop-site" autocomplete="off"></label>`;
+  return `<p class="gs-p">${canPickFolder() ? 'Choose your project’s git folder.' : 'Type the full path of a git folder.'} Preview shows every file first.</p>
     <div class="addform">
-      <div class="row"><label class="field" style="flex:1;min-width:200px">Folder path<input id="addPath" value="${esc(a.path)}" placeholder="/Users/you/Code/shop-site" autocomplete="off"></label>
+      <div class="row">${folder}
         <label class="field" style="width:160px">Name<input id="addName" value="${esc(a.name)}" placeholder="shop-site" autocomplete="off"></label></div>
       <label class="ok-line"><input type="checkbox" id="addWorkshop" ${a.workshop ? 'checked' : ''}> Also copy Reins core and the tripwire files</label>
       <div class="row"><button class="sec sm" data-act="addPreview" type="button" ${a.busy ? 'disabled' : ''}>${a.busy ? '<span class="spin"></span>' : 'Preview'}</button>
@@ -1730,6 +1736,7 @@ $('startBody').addEventListener('click', async e => {
   if (act === 'gsDemo') { project = { demo: true, name: DEMO_NAME, launch: false }; renderSwitcher(); return showView('plans'); }
   if (act === 'gsReal') { const p = ((projectsData && projectsData.projects) || []).find(x => !x.launch) || {}; if (p.name) { project = { demo: false, name: p.name, launch: false }; renderSwitcher(); showView('plans'); $('askInput').focus(); } return; }
   if (act === 'checkAgain') return checkAgain();
+  if (act === 'addPick') return addPick();
   if (act === 'addPreview') return addPreview();
   if (act === 'addGo') return addGo();
 });
@@ -1738,6 +1745,20 @@ $('startBody').addEventListener('input', e => {
   if (e.target.id === 'addName') { addState.name = e.target.value; addState.nameTouched = true; addState.preview = null; }
 });
 $('startBody').addEventListener('change', e => { if (e.target.id === 'addWorkshop') { addState.workshop = e.target.checked; addState.preview = null; } });
+const canPickFolder = () => !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.reinsPickFolder);
+async function addPick() {
+  if (addState.picking) return;
+  addState.picking = true; addState.error = ''; renderStart();
+  let path = null;
+  try { path = await window.webkit.messageHandlers.reinsPickFolder.postMessage(null); } catch (e) { addState.error = 'Could not open the folder picker.'; }
+  addState.picking = false;
+  if (typeof path === 'string' && path) {
+    addState.path = path; addState.preview = null;
+    if (!addState.nameTouched) addState.name = baseName(path);
+    return addPreview();
+  }
+  renderStart();
+}
 const baseName = p => String(p).replace(/\/+$/, '').split('/').pop().toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
 async function addPreview() {
   if (!leaveDemoForAdd()) { addState.error = 'Reload the projects first, then try again.'; return renderStart(); }
