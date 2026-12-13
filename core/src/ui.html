@@ -1679,7 +1679,7 @@ function addProjectBody() {
   return `<p class="gs-p">${canPickFolder() ? 'Choose your project’s git folder.' : 'Type the full path of a git folder.'} Preview shows every file first.</p>
     <div class="addform">
       <div class="row">${folder}
-        <label class="field" style="width:160px">Name<input id="addName" value="${esc(a.name)}" placeholder="shop-site" autocomplete="off"></label></div>
+        <label class="field" style="width:160px">Name<input id="addName" value="${esc(a.name)}" placeholder="shop-site" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></label></div>
       <label class="ok-line"><input type="checkbox" id="addWorkshop" ${a.workshop ? 'checked' : ''}> Also copy Reins core and the tripwire files</label>
       <div class="row"><button class="sec sm" data-act="addPreview" type="button" ${a.busy ? 'disabled' : ''}>${a.busy ? '<span class="spin"></span>' : 'Preview'}</button>
         ${pv ? '<button class="btn sm" data-act="addGo" type="button">Add project</button>' : ''}</div>
@@ -1761,7 +1761,11 @@ $('startBody').addEventListener('click', async e => {
 });
 $('startBody').addEventListener('input', e => {
   if (e.target.id === 'addPath') { addState.path = e.target.value; addState.preview = null; if (!addState.nameTouched) { addState.name = baseName(addState.path); $('addName').value = addState.name; } }
-  if (e.target.id === 'addName') { addState.name = e.target.value; addState.nameTouched = true; addState.preview = null; }
+  if (e.target.id === 'addName') {
+    const clean = e.target.value.toLowerCase().replace(/[^a-z0-9-]+/g, '-');
+    if (clean !== e.target.value) { const at = e.target.selectionStart; e.target.value = clean; e.target.setSelectionRange(at, at); }
+    addState.name = clean; addState.nameTouched = true;
+  }
 });
 $('startBody').addEventListener('change', e => {
   if (e.target.id !== 'addWorkshop') return;
@@ -1797,7 +1801,7 @@ async function addGo() {
   if (!a.preview || !leaveDemoForAdd()) return;
   a.busy = true; a.error = ''; renderStart();
   try {
-    const r = await post('/api/projects/add', { name: a.name.trim(), path: a.path.trim(), hash: a.preview.hash, with_workshop: a.workshop }, { root: true });
+    const r = await post('/api/projects/add', { name: a.name.replace(/^-+|-+$/g, ''), path: a.path.trim(), hash: a.preview.hash, with_workshop: a.workshop }, { root: true });
     if (r.ok) { toast(`Added ${r.name}`); addState = { path: '', name: '', preview: null, error: '', busy: false, workshop: false }; gsOpen = undefined; await loadProjects(); }
     else a.error = r.error || 'Could not add that project';
   } catch (e) { a.error = e.message; }
