@@ -48,7 +48,7 @@ git -C "$repo" add -A
 git -C "$repo" commit -q -m "base"
 "$board_bin" --repo "$repo" init >/dev/null
 
-"$bin" --repo "$repo" --host 127.0.0.1 --port 0 --port-file "$tmp/port" --nonce hnonce14 --quota-file "$tmp/quota.json" >/dev/null 2>"$tmp/err" &
+"$bin" --repo "$repo" --host 127.0.0.1 --port 0 --port-file "$tmp/port" --nonce-file <(printf %s hnonce14) --quota-file "$tmp/quota.json" >/dev/null 2>"$tmp/err" &
 server_pid=$!
 i=0
 while [ ! -s "$tmp/port" ] && [ "$i" -lt 50 ]; do

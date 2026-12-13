@@ -226,7 +226,7 @@ pub fn run_health(repo: &Path, stale_seconds: u64) -> Result<Value, String> {
                 continue;
             }
             Some("active") => {
-                let job_state = repo.join(".agents").join("skills").join("gates").join("job-state");
+                let job_state = crate::captain::trusted_script_or_unrunnable(&["gates", "job-state"]);
                 let rs_out = Command::new(&job_state)
                     .env("REINS_MAIN", repo)
                     .args(["restart", &job.id])
@@ -242,7 +242,7 @@ pub fn run_health(repo: &Path, stale_seconds: u64) -> Result<Value, String> {
                     continue;
                 }
 
-                let stop_check = repo.join(".agents").join("skills").join("gates").join("stop-check");
+                let stop_check = crate::captain::trusted_script_or_unrunnable(&["gates", "stop-check"]);
                 let plan_path = repo.join("plans").join(&job.id).join("plan.md");
                 let sc_out = Command::new(&stop_check)
                     .env("REINS_MAIN", repo)

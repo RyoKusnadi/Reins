@@ -108,7 +108,12 @@ func resolveTargetURL() -> URL {
 }
 
 func resolveHexNonce() -> String {
-    guard let raw = ProcessInfo.processInfo.environment["REINS_APP_NONCE"] else {
+    let env = ProcessInfo.processInfo.environment
+    var fromFile: String? = nil
+    if let path = env["REINS_APP_NONCE_FILE"] {
+        fromFile = try? String(contentsOfFile: path, encoding: .utf8)
+    }
+    guard let raw = fromFile ?? env["REINS_APP_NONCE"] else {
         return ""
     }
     let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)

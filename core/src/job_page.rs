@@ -17,9 +17,9 @@ pub const LOOP: &[(&str, &str, &str)] = &[
     ("research", "Research", "Researcher"),
     ("plan", "Plan", "Captain"),
     ("build", "Build", "Autopilot"),
-    ("check", "Check", "Gates"),
+    ("check", "Prove", "Gates"),
     ("review", "Review", "Reviewer"),
-    ("merge", "Merge", "You"),
+    ("merge", "Ship", "You"),
     ("learn", "Learn", "Memory"),
 ];
 
@@ -217,6 +217,131 @@ fn learn_lines(canon_repo: &Path, id: &str) -> String {
     clip(found.iter().map(String::as_str).collect())
 }
 
+/// The one next thing a human can do on this job. `action` names the button; "none" means just wait.
+fn next_step(status: &str, has_plan: bool, decision: &str) -> Value {
+    let (label, place, action) = match status {
+        "inbox" if !has_plan => ("Write the plan", "Plan", "write-plan"),
+        "inbox" if decision == "approved" => ("Start the build", "Build", "dispatch"),
+        "inbox" => ("Approve the plan", "Plan", "approve"),
+        "ready" => ("Start the build", "Build", "dispatch"),
+        "claimed" | "building" => ("The build is running", "Build", "none"),
+        "checking" => ("The checks are running", "Prove", "none"),
+        "review" => ("A second AI is reviewing", "Review", "none"),
+        "verified" => ("Add to your project", "Ship", "merge"),
+        "merge_queue" => ("Waiting in the merge queue", "Ship", "none"),
+        "done" => ("Added to your project", "Learn", "none"),
+        "parked" | "paused" => ("Waiting for you to restart it", "Build", "none"),
+        _ => ("Write the plan", "Plan", "write-plan"),
+    };
+    let mut m = BTreeMap::new();
+    m.insert("label".to_string(), Value::Str(label.to_string()));
+    m.insert("where".to_string(), Value::Str(place.to_string()));
+    m.insert("action".to_string(), Value::Str(action.to_string()));
+    Value::Object(m)
+}
+
+/// The one rule for "the app may restart this stopped job", shared by the job page and the routes. It fails closed: only a state the autopilot wrote with stop_kind 1 or 2 and humans_only false passes. A missing state, a legacy state with no stop_kind, or text that says sign 3 is refused.
+pub fn retry_allowed(state: Option<&Value>) -> bool {
+    let Some(state) = state else { return false };
+    let kind = state.get("stop_kind").and_then(|v| v.as_i64());
+    let humans_only = state.get("humans_only").and_then(|v| v.as_bool());
+    let text_says_sign_3 = state.get("status").and_then(|v| v.as_str()).is_some_and(|s| s.contains("sign 3"));
+    matches!(kind, Some(1) | Some(2)) && humans_only == Some(false) && !text_says_sign_3
+}
+
+/// Reads `.reins/state/<id>.json` and applies `retry_allowed`. An unreadable file counts as not allowed.
+pub fn retry_allowed_for(repo: &Path, id: &str) -> bool {
+    let text = fs::read_to_string(repo.join(".reins").join("state").join(format!("{id}.json"))).ok();
+    retry_allowed(text.and_then(|t| json::parse(&t).ok()).as_ref())
+}
+
+/// Why a parked job stopped, read from the files the autopilot writes:
+/// `.reins/state/<job>.json` (status "stopped (sign N)" and a reason) and `plans/<job>/report.md`.
+/// Null for a job that is not parked. Asks that touch the tripwires are marked humans-only with the command a human runs; the app never runs it.
+pub fn stop_info(canon_repo: &Path, job: &Job) -> Value {
+    if job.status != "parked" {
+        return Value::Null;
+    }
+    let state = read_json(canon_repo, &Path::new(".reins").join("state").join(format!("{}.json", job.id)));
+    let status = state.as_ref().and_then(|s| s.get("status")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let reason = state.as_ref().and_then(|s| s.get("reason")).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let reason = if reason.is_empty() { job.note.clone() } else { reason };
+    let sign = status
+        .split("sign ")
+        .nth(1)
+        .and_then(|rest| rest.chars().next())
+        .filter(|c| matches!(c, '1' | '2' | '3'))
+        .map(|c| c.to_string())
+        .unwrap_or_default();
+    let report = read_inside(canon_repo, &Path::new("plans").join(&job.id).join("report.md")).map(|t| excerpt(&t)).unwrap_or_default();
+    let kind = state.as_ref().and_then(|s| s.get("stop_kind")).and_then(|v| v.as_i64()).map(|k| k.to_string());
+    let sign = kind.unwrap_or(sign);
+    let humans_only = state.as_ref().and_then(|s| s.get("humans_only")).and_then(|v| v.as_bool()).unwrap_or(false);
+    let can_retry = retry_allowed(state.as_ref());
+    let builder = read_json(canon_repo, &Path::new("plans").join(&job.id).join("ask.json"))
+        .and_then(|a| a.get("options").and_then(|o| o.get("builder")).and_then(|b| b.as_str()).map(|b| b.to_string()))
+        .unwrap_or_default();
+    let tool = if builder == "antigravity" { "agy" } else { "claude" };
+    let mut m = BTreeMap::new();
+    m.insert("sign".to_string(), Value::Str(sign));
+    m.insert("reason".to_string(), Value::Str(reason));
+    m.insert("report".to_string(), Value::Str(report));
+    m.insert("humans_only".to_string(), Value::Bool(humans_only));
+    m.insert("can_retry".to_string(), Value::Bool(can_retry));
+    m.insert(
+        "command".to_string(),
+        Value::Str(if humans_only { format!("cd {} && REINS_HANDS_ON=1 {}", canon_repo.display(), tool) } else { String::new() }),
+    );
+    Value::Object(m)
+}
+
+const STALE_HEARTBEAT_SECONDS: i64 = 120;
+
+/// The run in progress, read from the heartbeat file and the job-state file that run-job already writes. Null when no run is on.
+fn live_info(canon_repo: &Path, job: &Job, state: Option<&Value>, now: u64) -> Value {
+    if !matches!(job.status.as_str(), "claimed" | "building" | "checking" | "review") {
+        return Value::Null;
+    }
+    let runtime = Path::new(".reins").join("runtime").join(&job.id);
+    let Some(beat) = json::parse(&read_tail(canon_repo, &runtime.join("heartbeat.json"))).ok() else { return Value::Null };
+    let stage = beat.get("stage").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let round = beat.get("round").and_then(|v| v.as_i64()).unwrap_or(0);
+    let beat_at = beat.get("updated_at").and_then(|v| v.as_str()).and_then(crate::health::parse_iso_utc_epoch).unwrap_or(0);
+    let age = if beat_at == 0 { -1 } else { now.saturating_sub(beat_at) as i64 };
+    let max_rounds = state.and_then(|s| s.get("caps")).and_then(|c| c.get("max_rounds")).and_then(|v| v.as_i64()).unwrap_or(3);
+    let last_check = read_tail(canon_repo, &runtime.join("last.log"))
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .map(|l| l.trim().chars().take(160).collect::<String>())
+        .unwrap_or_default();
+    let mut m = BTreeMap::new();
+    m.insert("stage".to_string(), Value::Str(stage));
+    m.insert("round".to_string(), Value::Int(round));
+    m.insert("max_rounds".to_string(), Value::Int(max_rounds));
+    m.insert("age_seconds".to_string(), Value::Int(age));
+    m.insert("stale".to_string(), Value::Bool(age < 0 || age > STALE_HEARTBEAT_SECONDS));
+    m.insert("last_check".to_string(), Value::Str(last_check));
+    Value::Object(m)
+}
+
+/// The last 8 KB of a small file inside the project, or nothing.
+fn read_tail(canon_repo: &Path, rel: &Path) -> String {
+    let path = canon_repo.join(rel);
+    let Ok(meta) = fs::symlink_metadata(&path) else { return String::new() };
+    if !meta.is_file() || fs::canonicalize(&path).ok().as_deref() != Some(path.as_path()) {
+        return String::new();
+    }
+    let Ok(mut f) = File::open(&path) else { return String::new() };
+    let len = meta.len();
+    if len > 8192 && f.seek(SeekFrom::Start(len - 8192)).is_err() {
+        return String::new();
+    }
+    let mut buf = Vec::new();
+    let _ = f.take(8192).read_to_end(&mut buf);
+    String::from_utf8_lossy(&buf).to_string()
+}
+
 pub fn job_page(repo: &Path, id: &str) -> Result<Value, (u16, String)> {
     validate_job_id(id).map_err(|e| (400, e))?;
     let canon_repo: PathBuf = fs::canonicalize(repo).map_err(|e| (500, format!("can't read the repo: {e}")))?;
@@ -234,7 +359,7 @@ pub fn job_page(repo: &Path, id: &str) -> Result<Value, (u16, String)> {
 
     let ask_leg = match ask.as_ref().and_then(|a| a.get("text")).and_then(|t| t.as_str()) {
         Some(text) => Leg::new(&format!("plans/{id}/ask.json"), excerpt(text)),
-        None => Leg::new(&format!("plans/{id}/plan.md"), excerpt(&section(&plan_text, "Ask"))),
+        None => Leg::new("", excerpt(&section(&plan_text, "Ask"))),
     };
     let research_leg = match research_note(&canon_repo, id, &plan_text) {
         Some((file, text)) => Leg::new(&file, text),
@@ -308,8 +433,21 @@ pub fn job_page(repo: &Path, id: &str) -> Result<Value, (u16, String)> {
     let mut root = BTreeMap::new();
     root.insert("ok".to_string(), Value::Bool(true));
     root.insert("job".to_string(), job.to_value());
+    let now_secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    root.insert("live".to_string(), live_info(&canon_repo, job, state.as_ref(), now_secs));
     root.insert("state".to_string(), state.unwrap_or(Value::Null));
     root.insert("legs".to_string(), Value::Array(leg_values));
+    root.insert("next".to_string(), next_step(&job.status, plan_md.is_some(), &decision));
+    root.insert("stop".to_string(), stop_info(&canon_repo, job));
+    let (ready, why) = match crate::merge_queue::merge_readiness(repo, id) {
+        Ok(()) => (true, String::new()),
+        Err(why) => (false, why),
+    };
+    let mut merge = BTreeMap::new();
+    merge.insert("ready".to_string(), Value::Bool(ready));
+    merge.insert("why".to_string(), Value::Str(why));
+    merge.insert("undo".to_string(), Value::Bool(job.status == "done" && !job.merge_commit.is_empty()));
+    root.insert("merge".to_string(), Value::Object(merge));
     root.insert("github_approve".to_string(), Value::Bool(crate::app_api::github_approve_ready(repo, job)));
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
     root.insert("preview".to_string(), preview_link(&canon_repo, id, now).unwrap_or(Value::Null));
@@ -331,6 +469,82 @@ mod tests {
 
     fn states(v: &Value) -> Vec<String> {
         v.get("legs").unwrap().as_array().unwrap().iter().map(|l| l.get("state").unwrap().as_str().unwrap().to_string()).collect()
+    }
+
+    fn parked_with_state(name: &str, state: &str) -> (PathBuf, Job) {
+        let repo = temp_repo(name);
+        add_job(&repo, "j", Some("low"), vec!["a.txt".into()], vec![], false, false).unwrap();
+        transition_job(&repo, "j", "parked", None, Some("note text")).unwrap();
+        fs::create_dir_all(repo.join(".reins/state")).unwrap();
+        fs::write(repo.join(".reins/state/j.json"), state).unwrap();
+        let job = load_board(&repo).unwrap().find("j").unwrap().clone();
+        (repo, job)
+    }
+
+    fn iso(epoch: u64) -> String {
+        let days = (epoch / 86400) as i64;
+        let secs = epoch % 86400;
+        let z = days + 719468;
+        let era = z / 146097;
+        let doe = z - era * 146097;
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+        format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}+00:00", secs / 3600, secs % 3600 / 60, secs % 60)
+    }
+
+    #[test]
+    fn live_run_shows_the_round_the_heartbeat_age_and_the_last_check_line() {
+        let repo = temp_repo("live");
+        add_job(&repo, "run", Some("low"), vec!["a.txt".into()], vec![], false, false).unwrap();
+        transition_job(&repo, "run", "claimed", None, None).unwrap();
+        fs::create_dir_all(repo.join(".reins/state")).unwrap();
+        fs::write(repo.join(".reins/state/run.json"), r#"{"status":"active","rounds":2,"caps":{"max_rounds":3}}"#).unwrap();
+        let dir = repo.join(".reins/runtime/run");
+        fs::create_dir_all(&dir).unwrap();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        fs::write(dir.join("heartbeat.json"), format!(r#"{{"job":"run","stage":"proving","round":2,"tokens":10,"updated_at":"{}"}}"#, iso(now - 40))).unwrap();
+        fs::write(dir.join("last.log"), "start\nFAIL cart-total: 2 != 3\n\n").unwrap();
+        let page = job_page(&repo, "run").unwrap();
+        let live = page.get("live").expect("a running job has a live block");
+        assert_eq!(live.get("stage").unwrap().as_str(), Some("proving"));
+        assert_eq!(live.get("round").unwrap().as_i64(), Some(2));
+        assert_eq!(live.get("max_rounds").unwrap().as_i64(), Some(3));
+        let age = live.get("age_seconds").unwrap().as_i64().unwrap();
+        assert!((40..60).contains(&age), "age was {age}");
+        assert_eq!(live.get("stale").unwrap().as_bool(), Some(false));
+        assert_eq!(live.get("last_check").unwrap().as_str(), Some("FAIL cart-total: 2 != 3"));
+        fs::write(dir.join("heartbeat.json"), format!(r#"{{"stage":"proving","round":2,"updated_at":"{}"}}"#, iso(now - 400))).unwrap();
+        let old = job_page(&repo, "run").unwrap();
+        assert_eq!(old.get("live").unwrap().get("stale").unwrap().as_bool(), Some(true));
+        transition_job(&repo, "run", "ready", None, None).unwrap();
+        assert_eq!(job_page(&repo, "run").unwrap().get("live"), Some(&Value::Null));
+    }
+
+    #[test]
+    fn stop_info_reads_the_sign_and_humans_only_from_the_state_file() {
+        let (repo, job) = parked_with_state("stop-a", r#"{"status":"stopped (sign 2)","reason":"stuck","stop_kind":2,"humans_only":false}"#);
+        let s = stop_info(&repo, &job);
+        assert_eq!(s.get("sign").unwrap().as_str(), Some("2"));
+        assert_eq!(s.get("can_retry").unwrap().as_bool(), Some(true));
+        let (repo_l, job_l) = parked_with_state("stop-legacy", r#"{"status":"stopped (sign 2)","reason":"old","humans_only":false}"#);
+        assert_eq!(stop_info(&repo_l, &job_l).get("can_retry").unwrap().as_bool(), Some(false));
+        assert!(!retry_allowed(None));
+        assert!(!retry_allowed(json::parse(r#"{"status":"stopped (sign 3)","stop_kind":2,"humans_only":false}"#).ok().as_ref()));
+        assert_eq!(s.get("command").unwrap().as_str(), Some(""));
+        let (repo3, job3) = parked_with_state("stop-b", r#"{"status":"stopped (sign 3)","reason":"r"}"#);
+        let s3 = stop_info(&repo3, &job3);
+        assert_eq!(s3.get("sign").unwrap().as_str(), Some("3"));
+        assert_eq!(s3.get("can_retry").unwrap().as_bool(), Some(false));
+        let (repo_h, job_h) = parked_with_state("stop-c", r#"{"status":"stopped (sign 2)","stop_kind":2,"humans_only":true}"#);
+        let sh = stop_info(&repo_h, &job_h);
+        assert_eq!(sh.get("humans_only").unwrap().as_bool(), Some(true));
+        assert_eq!(sh.get("can_retry").unwrap().as_bool(), Some(false));
+        assert!(sh.get("command").unwrap().as_str().unwrap().ends_with("&& REINS_HANDS_ON=1 claude"));
+        assert_eq!(stop_info(&repo, &Job { status: "ready".into(), ..job.clone() }), Value::Null);
     }
 
     #[test]

@@ -138,7 +138,7 @@ core/target/debug/reins-board --repo "$repo" init >/dev/null
 start_server() {
   local pf="$1"
   rm -f "$pf"
-  "$bin" --repo "$repo" --host 127.0.0.1 --port 0 --port-file "$pf" --nonce testnonce123 --quota-file "$tmp/quota.json" >"$tmp/server.out" 2>"$tmp/server.err" &
+  "$bin" --repo "$repo" --host 127.0.0.1 --port 0 --port-file "$pf" --nonce-file <(printf %s testnonce123) --quota-file "$tmp/quota.json" >"$tmp/server.out" 2>"$tmp/server.err" &
   server_pid=$!
   local i=0
   while [ ! -s "$pf" ] && [ "$i" -lt 50 ]; do
@@ -272,6 +272,8 @@ escape_link.unlink()
 ah = {"X-Reins-Nonce": nonce}
 st, _, _ = req("POST", "/api/jobs", {"id": "evil", "risk": "low", "areas": ["tripwires/"], "second_yes": True}, headers=ah)
 assert st == 403, f"second_yes via HTTP returned {st}"
+st, _, body = req("POST", "/api/jobs", {"id": "t0", "risk": "low", "areas": ["docs/"]}, headers=ah)
+assert st == 200, (st, body)
 st, _, body = req("POST", "/api/jobs", {"id": "t1", "risk": "low", "areas": ["web/"], "depends_on": ["t0"]}, headers=ah)
 assert st == 200, (st, body)
 st, _, body = req("POST", "/api/jobs/t1/transition", {"status": "ready"}, headers=ah)

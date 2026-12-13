@@ -20,14 +20,13 @@ fn parse_and_run() -> Result<(), String> {
     let mut port_file: Option<PathBuf> = None;
     let mut nonce: Option<String> = None;
     let mut quota_file: Option<PathBuf> = None;
-    let mut projects = false;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--help" | "-h" => {
                 println!(
-                    "usage: reins-app [--repo DIR] [--host 127.0.0.1] [--port N] [--port-file FILE] [--nonce HEX] [--quota-file FILE] [--projects]"
+                    "usage: reins-app [--repo DIR] [--host 127.0.0.1] [--port N] [--port-file FILE] [--nonce-file FILE] [--quota-file FILE] [--projects]"
                 );
                 return Ok(());
             }
@@ -42,11 +41,15 @@ fn parse_and_run() -> Result<(), String> {
             "--port-file" => {
                 port_file = Some(PathBuf::from(take_opt(&args, &mut i, "--port-file")?))
             }
-            "--nonce" => nonce = Some(take_opt(&args, &mut i, "--nonce")?),
+            "--nonce-file" => {
+                let path = take_opt(&args, &mut i, "--nonce-file")?;
+                let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read --nonce-file {path}: {e}"))?;
+                nonce = Some(text.trim().to_string());
+            }
             "--quota-file" => {
                 quota_file = Some(PathBuf::from(take_opt(&args, &mut i, "--quota-file")?))
             }
-            "--projects" => projects = true,
+            "--projects" => {}
             other => return Err(format!("unknown option '{other}'")),
         }
         i += 1;
@@ -55,7 +58,7 @@ fn parse_and_run() -> Result<(), String> {
     let repo = resolve_main_repo(repo_arg)?;
     let final_nonce = match nonce {
         Some(n) if !n.trim().is_empty() => n,
-        Some(_) => return Err("--nonce must not be empty".to_string()),
+        Some(_) => return Err("the nonce file is empty".to_string()),
         None => generate_nonce()?,
     };
     run_server(AppConfig {
@@ -65,11 +68,7 @@ fn parse_and_run() -> Result<(), String> {
         port_file,
         nonce: final_nonce,
         quota_file,
-        projects_home: if projects {
-            Some(reins_board::projects::default_home().ok_or("--projects needs a home folder")?)
-        } else {
-            None
-        },
+        projects_home: reins_board::projects::default_home(),
     })
 }
 

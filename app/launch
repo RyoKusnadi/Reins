@@ -66,16 +66,20 @@ runtime_app="$repo/.reins/runtime/app"
 mkdir -p "$runtime_app"
 port_file="$runtime_app/port"
 rm -f "$port_file"
-nonce=$(/usr/bin/python3 -c 'import secrets; print(secrets.token_hex(24))')
+nonce_file="$runtime_app/nonce"
+rm -f "$nonce_file"
+(umask 077; /usr/bin/python3 -c 'import secrets; print(secrets.token_hex(24))' > "$nonce_file")
+chmod 600 "$nonce_file"
+nonce=$(cat "$nonce_file")
 
-server_args=(--repo "$repo" --host 127.0.0.1 --port "$port" --port-file "$port_file" --nonce "$nonce")
+server_args=(--repo "$repo" --host 127.0.0.1 --port "$port" --port-file "$port_file" --nonce-file "$nonce_file")
 if [ -n "$quota_file" ]; then
   server_args+=(--quota-file "$quota_file")
 fi
 
 "$server_bin" "${server_args[@]}" >"$runtime_app/server.out" 2>"$runtime_app/server.err" &
 server_pid=$!
-trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+trap 'kill "$server_pid" 2>/dev/null || true; rm -f "$nonce_file"' EXIT
 
 i=0
 while [ ! -s "$port_file" ] && [ "$i" -lt 50 ]; do
@@ -89,7 +93,7 @@ url="http://127.0.0.1:$bound_port"
 echo "REINS_APP_URL=$url"
 
 if [ "$web_only" -eq 1 ]; then
-  echo "REINS_APP_NONCE=$nonce"
+  echo "REINS_APP_NONCE_FILE=$nonce_file (read it yourself, it is mode 600)"
   wait "$server_pid"
   exit 0
 fi
@@ -121,4 +125,4 @@ mkdir -p "$runtime_app/swift-cache"
 if [ ! -x "$app_bundle/Contents/MacOS/ReinsWindow" ] || [ "$root/app/ReinsWindow.swift" -nt "$app_bundle/Contents/MacOS/ReinsWindow" ]; then
   swiftc -module-cache-path "$runtime_app/swift-cache" -framework AppKit -framework WebKit "$root/app/ReinsWindow.swift" -o "$app_bundle/Contents/MacOS/ReinsWindow"
 fi
-REINS_APP_NONCE="$nonce" "$app_bundle/Contents/MacOS/ReinsWindow" --url "$url"
+REINS_APP_NONCE_FILE="$nonce_file" "$app_bundle/Contents/MacOS/ReinsWindow" --url "$url"

@@ -49,7 +49,7 @@ fn temp_dir(prefix: &str) -> Result<PathBuf, String> {
     Ok(p)
 }
 
-fn is_safety_path(path: &str) -> bool {
+pub(crate) fn is_safety_path(path: &str) -> bool {
     let p = path.trim();
     p.starts_with("checks/")
         || p.starts_with("tripwires/")
@@ -112,28 +112,30 @@ fn lock_verified_for_speed2(repo: &Path, job_id: &str) -> bool {
     {
         return false;
     }
-    let lock_job = repo.join(".agents").join("skills").join("gates").join("lock-job");
+    let Ok(lock_job) = crate::captain::trusted_script(&["gates", "lock-job"]) else {
+        return false;
+    };
     let plan_path = repo.join("plans").join(job_id).join("plan.md");
-    if lock_job.is_file() && plan_path.is_file() {
-        let Ok(out) = Command::new(&lock_job)
-            .env("REINS_MAIN", repo)
-            .args([
-                "--job",
-                job_id,
-                "--repo",
-                repo.to_str().unwrap_or("."),
-                "--verify",
-                plan_path.to_str().unwrap_or("."),
-            ])
-            .output()
-        else {
-            return false;
-        };
-        if !out.status.success() {
-            return false;
-        }
+    if plan_path.is_file() {
+        return run_lock_verify(repo, &lock_job, job_id, &plan_path, SUBPROCESS_SECONDS);
     }
     true
+}
+
+/// Every subprocess a merge guard runs gets a time limit, so a page read can never hang on one.
+const SUBPROCESS_SECONDS: u64 = 15;
+
+fn run_lock_verify(repo: &Path, lock_job: &Path, job_id: &str, plan_path: &Path, seconds: u64) -> bool {
+    let mut cmd = Command::new(lock_job);
+    cmd.env("REINS_MAIN", repo).args([
+        "--job",
+        job_id,
+        "--repo",
+        repo.to_str().unwrap_or("."),
+        "--verify",
+        plan_path.to_str().unwrap_or("."),
+    ]);
+    matches!(crate::app_api::run_command_with_timeout(&mut cmd, seconds), Ok((0, _)))
 }
 
 fn rerated_risk(repo: &Path, job: &Job, target_head: &str) -> String {
@@ -150,7 +152,10 @@ fn rerated_risk(repo: &Path, job: &Job, target_head: &str) -> String {
         return "high".to_string();
     }
     let plan = repo.join("plans").join(&job.id).join("plan.md");
-    let rsize_bin = repo.join(".agents").join("skills").join("reviewer").join("review-size");
+    let Ok(rsize_bin) = crate::captain::trusted_script(&["reviewer", "review-size"]) else {
+        let _ = fs::remove_dir_all(&td);
+        return "high".to_string();
+    };
     let out = Command::new(&rsize_bin).arg(&plan).arg(&diff_file).output();
     let _ = fs::remove_dir_all(&td);
     let Ok(res) = out else {
@@ -184,7 +189,7 @@ fn touches_safety_paths(repo: &Path, target_head: &str, commit: &str) -> bool {
 }
 
 fn run_batch_checks(repo: &Path, wt: &Path, base_sha: &str, batch: &[Job]) -> Result<(), String> {
-    let sandbox = repo.join(".agents").join("skills").join("autopilot").join("sandbox");
+    let sandbox = crate::captain::trusted_script(&["autopilot", "sandbox"])?;
     if !wt.join("checks").join("run").is_file() {
         return Err("missing checks/run in batch worktree".to_string());
     }
@@ -223,19 +228,8 @@ fn run_batch_checks(repo: &Path, wt: &Path, base_sha: &str, batch: &[Job]) -> Re
             return Err(format!("locked done check {rel} failed"));
         }
     }
-    let secret_scan = repo
-        .join(".agents")
-        .join("skills")
-        .join("secrets")
-        .join("secret-scan");
-    if !secret_scan.is_file() {
-        return Err(format!("missing {}", secret_scan.display()));
-    }
-    let cfg = repo
-        .join(".agents")
-        .join("skills")
-        .join("reviewer")
-        .join("gitleaks.toml");
+    let secret_scan = crate::captain::trusted_script(&["secrets", "secret-scan"])?;
+    let cfg = crate::captain::trusted_script(&["reviewer", "gitleaks.toml"])?;
     let res = Command::new("python3")
         .env("REINS_MAIN", repo)
         .arg(&secret_scan)
@@ -346,8 +340,20 @@ pub fn enqueue_job(
     second_yes: bool,
 ) -> Result<Job, String> {
     validate_job_id(job_id)?;
-    let resolved_commit = git_rev(repo, &format!("{commit}^{{commit}}"))?;
     let _lock = BoardLock::acquire(repo)?;
+    enqueue_job_held(repo, job_id, commit, base, manual, second_yes)
+}
+
+/// The body of `enqueue_job`. The caller holds the board lock.
+fn enqueue_job_held(
+    repo: &Path,
+    job_id: &str,
+    commit: &str,
+    base: Option<&str>,
+    manual: bool,
+    second_yes: bool,
+) -> Result<Job, String> {
+    let resolved_commit = git_rev(repo, &format!("{commit}^{{commit}}"))?;
     let mut board = load_board(repo)?;
     let target_areas = board
         .find(job_id)
@@ -371,6 +377,19 @@ pub fn enqueue_job(
     let job = board
         .find_mut(job_id)
         .ok_or_else(|| format!("job '{job_id}' not found on board"))?;
+    if job.status == "done" {
+        return Err(format!("job '{job_id}' is already merged, so the queue will not take it"));
+    }
+    if job.status != "verified" {
+        return Err(format!("job '{job_id}' is {}, not verified, so the queue will not take it", job.status));
+    }
+    let main_branch = project_main_branch(repo);
+    let in_main = safe_git(repo, &["merge-base", "--is-ancestor", &resolved_commit, &format!("refs/heads/{main_branch}")])
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if in_main {
+        return Err(format!("cannot enqueue '{job_id}': the commit is already in {main_branch}, so there is nothing to merge"));
+    }
     job.commit_hash = resolved_commit;
     if let Some(b) = base {
         job.base_hash = b.to_string();
@@ -389,6 +408,19 @@ pub fn enqueue_job(
     let updated = job.clone();
     save_board(repo, &board)?;
     Ok(updated)
+}
+
+/// The Enqueue route: puts a verified job in the merge queue. It runs the same guard as the Merge button
+/// (verified commit, plan lock, passing review, approvers) and then `enqueue_job`, which re-checks `verified` under the board lock.
+pub fn enqueue_verified(repo: &Path, job_id: &str) -> Result<Job, (u16, String)> {
+    validate_job_id(job_id).map_err(|e| (400, e))?;
+    let _lock = BoardLock::acquire(repo).map_err(|e| (500, e))?;
+    let board = load_board(repo).map_err(|e| (500, e))?;
+    let job = board
+        .find(job_id)
+        .ok_or_else(|| (404, format!("job '{job_id}' not found on board")))?;
+    merge_guard(repo, job).map_err(|e| (409, e))?;
+    enqueue_job_held(repo, job_id, &job.commit_hash, None, job.manual, job.second_yes_checks).map_err(|e| (409, e))
 }
 
 pub fn github_on(repo: &Path) -> bool {
@@ -411,26 +443,30 @@ pub fn github_on(repo: &Path) -> bool {
         == Some(true)
 }
 
-pub fn github_pr_script(repo: &Path) -> PathBuf {
-    repo.join(".agents").join("skills").join("hands").join("github-pr")
+pub fn github_pr_script() -> Result<PathBuf, String> {
+    crate::captain::trusted_script(&["hands", "github-pr"])
 }
 
 fn approvers_allow_merge(repo: &Path, job_id: &str, risk: &str, commit: &str) -> bool {
     if !github_on(repo) {
         return true;
     }
-    let script = github_pr_script(repo);
-    if !script.is_file() {
+    let Ok(script) = github_pr_script() else {
         return false;
-    }
-    Command::new("python3")
-        .arg(&script)
+    };
+    run_approvers_script(repo, &script, job_id, risk, commit, SUBPROCESS_SECONDS)
+}
+
+/// Asks GitHub (through the script) whether the approvers said yes. A slow answer counts as "not yet".
+fn run_approvers_script(repo: &Path, script: &Path, job_id: &str, risk: &str, commit: &str, seconds: u64) -> bool {
+    let mut cmd = Command::new("python3");
+    crate::captain::clean_env(&mut cmd)
+        .arg("-I")
+        .arg(script)
         .arg("--repo")
         .arg(repo)
-        .args(["approved", "--job", job_id, "--risk", risk, "--commit", commit])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+        .args(["approved", "--job", job_id, "--risk", risk, "--commit", commit]);
+    matches!(crate::app_api::run_command_with_timeout(&mut cmd, seconds), Ok((0, _)))
 }
 
 pub fn run_merge_queue(repo: &Path, target_branch: &str) -> Result<Value, String> {
@@ -615,8 +651,224 @@ pub fn record_merge(
     target_branch: &str,
 ) -> Result<Value, String> {
     validate_job_id(job_id)?;
-    let resolved_merge = git_rev(repo, &format!("{merge_commit}^{{commit}}"))?;
     let _lock = BoardLock::acquire(repo)?;
+    record_merge_held(repo, job_id, merge_commit, target_branch)
+}
+
+#[cfg(test)]
+thread_local! {
+    static GUARD_SAW_LOCK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Why a job cannot be merged by the button right now, or Ok when every guard holds.
+/// The caller holds the board lock.
+fn merge_guard(repo: &Path, job: &Job) -> Result<(), String> {
+    #[cfg(test)]
+    GUARD_SAW_LOCK.with(|c| c.set(crate::board::lock_is_held(repo)));
+    match job.status.as_str() {
+        "verified" => {}
+        "done" => return Err("This job is already merged.".to_string()),
+        "merge_queue" => return Err("The merge queue holds this job.".to_string()),
+        other => return Err(format!("The job is {other}, not verified yet.")),
+    }
+    if job.commit_hash.is_empty() {
+        return Err("The job has no verified commit.".to_string());
+    }
+    let tip = git_rev(repo, &format!("job/{}", job.id)).map_err(|_| "The job's branch is missing.".to_string())?;
+    if tip != job.commit_hash {
+        return Err("The job changed after it was verified. Check it again.".to_string());
+    }
+    if !lock_verified_for_speed2(repo, &job.id) {
+        return Err("The plan lock is missing or no longer matches the plan.".to_string());
+    }
+    if !review_tally_passed(repo, &job.id, &job.commit_hash) {
+        return Err("The review has not passed for this version.".to_string());
+    }
+    if !approvers_allow_merge(repo, &job.id, &job.locked_risk, &job.commit_hash) {
+        return Err("The approvers have not said yes yet.".to_string());
+    }
+    Ok(())
+}
+
+/// Says whether Merge shows for this job, and why not when it does not. Only a read.
+/// For reading only: board writes are atomic, so this never waits for the board lock while a merge holds it.
+pub fn merge_readiness(repo: &Path, job_id: &str) -> Result<(), String> {
+    let board = load_board(repo)?;
+    let job = board.find(job_id).ok_or_else(|| format!("job '{job_id}' not found on board"))?;
+    let tip = git_rev(repo, &format!("job/{}", job.id)).unwrap_or_default();
+    let stamp = |rel: PathBuf| {
+        fs::metadata(repo.join(rel))
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    };
+    let main_head = git_rev(repo, &format!("refs/heads/{}", project_main_branch(repo))).unwrap_or_default();
+    let key = format!(
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        main_head,
+        stamp(PathBuf::from("reviews").join(format!("{}.md", job.id))),
+        repo.display(),
+        job.id,
+        job.status,
+        job.commit_hash,
+        tip,
+        stamp(PathBuf::from("plans").join(&job.id).join("plan.md")),
+        stamp(PathBuf::from(".reins").join("locks").join(format!("{}.json", job.id))),
+        stamp(PathBuf::from("reviews").join(format!("{}.rounds", job.id))),
+        stamp(PathBuf::from(".reins").join("settings.json")),
+    );
+    static CACHE: std::sync::Mutex<Vec<(String, std::time::Instant, Result<(), String>)>> = std::sync::Mutex::new(Vec::new());
+    if let Ok(cache) = CACHE.lock() {
+        if let Some((_, at, res)) = cache.iter().find(|(k, _, _)| *k == key) {
+            if at.elapsed().as_secs() < 5 {
+                return res.clone();
+            }
+        }
+    }
+    let res = merge_guard(repo, job);
+    if let Ok(mut cache) = CACHE.lock() {
+        cache.retain(|(k, at, _)| *k != key && at.elapsed().as_secs() < 5);
+        cache.push((key, std::time::Instant::now(), res.clone()));
+    }
+    res
+}
+
+/// The project's main branch: origin's default if set, else `main_branch` in .reins/settings.json, else "main", else "master".
+pub fn project_main_branch(repo: &Path) -> String {
+    let exists = |name: &str| {
+        safe_git(repo, &["rev-parse", "--verify", "-q", &format!("refs/heads/{name}")])
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    };
+    if let Ok(o) = safe_git(repo, &["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"]) {
+        if o.status.success() {
+            let text = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            if let Some(name) = text.strip_prefix("origin/").filter(|n| !n.is_empty()) {
+                return name.to_string();
+            }
+        }
+    }
+    let settings = repo.join(".reins").join("settings.json");
+    let small = fs::metadata(&settings).map(|m| m.len() <= 1_000_000).unwrap_or(false);
+    if small {
+        let named = fs::read_to_string(&settings)
+            .ok()
+            .and_then(|t| json::parse(&t).ok())
+            .and_then(|v| v.get("main_branch").and_then(|b| b.as_str()).map(str::to_string))
+            .filter(|b| !b.is_empty() && b.chars().all(|c| c.is_ascii_alphanumeric() || "._/-".contains(c)) && !b.starts_with('-'));
+        if let Some(name) = named {
+            return name;
+        }
+    }
+    if exists("main") {
+        "main".to_string()
+    } else if exists("master") {
+        "master".to_string()
+    } else {
+        "main".to_string()
+    }
+}
+
+/// The branch the project is on, but only when it is the project's main branch.
+pub fn current_main_branch(repo: &Path) -> Result<String, String> {
+    let out = safe_git(repo, &["symbolic-ref", "--short", "-q", "HEAD"])?;
+    let current = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if out.status.success() && current == project_main_branch(repo) {
+        Ok(current)
+    } else {
+        Err("The project is not on its main branch".to_string())
+    }
+}
+
+/// True when `git status --porcelain` output lists a change outside the notes folders.
+fn code_changed(porcelain: &[u8]) -> bool {
+    let notes_only = ["plans/", "research/", "reviews/", "memory/", "harness-map/"];
+    String::from_utf8_lossy(porcelain)
+        .lines()
+        .any(|l| !notes_only.iter().any(|dir| l.get(3..).map(|p| p.trim_matches('"').starts_with(dir)).unwrap_or(false)))
+}
+
+/// The Merge button. One human click merges one verified job, holding the board lock the whole time,
+/// so the queue and a second click can never merge the same job.
+pub fn button_merge(repo: &Path, job_id: &str) -> Result<Value, (u16, String)> {
+    validate_job_id(job_id).map_err(|e| (400, e))?;
+    let _lock = BoardLock::acquire(repo).map_err(|e| (500, e))?;
+    let board = load_board(repo).map_err(|e| (500, e))?;
+    let job = board.find(job_id).ok_or_else(|| (404, format!("job '{job_id}' not found on board")))?.clone();
+    merge_guard(repo, &job).map_err(|e| (409, e))?;
+    let target_branch = current_main_branch(repo).map_err(|_| (409, "The project is not on its main branch, so nothing was merged.".to_string()))?;
+    let dirty = safe_git(repo, &["status", "--porcelain", "--untracked-files=no"]).map_err(|e| (500, e))?;
+    if !dirty.status.success() || code_changed(&dirty.stdout) {
+        return Err((409, "The project has uncommitted changes, so nothing was merged. Save or undo them first.".to_string()));
+    }
+    let before = git_rev(repo, "HEAD").map_err(|e| (500, e))?;
+    let merge = safe_git(
+        repo,
+        &["merge", "--no-ff", "--no-edit", "-m", &format!("Merge job {job_id}"), &job.commit_hash],
+    )
+    .map_err(|e| (500, e))?;
+    if !merge.status.success() {
+        let _ = safe_git(repo, &["merge", "--abort"]);
+        return Err((409, "The job does not merge cleanly with main, so nothing was merged.".to_string()));
+    }
+    let merge_sha = git_rev(repo, "HEAD").map_err(|e| (500, e))?;
+    match record_merge_held(repo, job_id, &merge_sha, &target_branch) {
+        Ok(rec) => {
+            let mut out = BTreeMap::new();
+            out.insert("ok".to_string(), Value::Bool(true));
+            out.insert("job".to_string(), Value::Str(job_id.to_string()));
+            out.insert("merge_commit".to_string(), Value::Str(merge_sha));
+            out.insert("record".to_string(), rec);
+            Ok(Value::Object(out))
+        }
+        Err(e) => {
+            Err((500, take_back_merge(repo, &before, &e)))
+        }
+    }
+}
+
+/// Moves main back to `before` after a record failure, and says plainly if git refused.
+fn take_back_merge(repo: &Path, before: &str, cause: &str) -> String {
+    match safe_git(repo, &["reset", "-q", "--keep", before]) {
+        Ok(o) if o.status.success() => format!("The merge could not be recorded, so it was taken back: {cause}"),
+        Ok(o) => format!(
+            "The merge could not be recorded AND could not be taken back: git refused ({}). The merge is still in main, so run `git reset --keep {before}` by hand. Cause: {cause}",
+            String::from_utf8_lossy(&o.stderr).trim()
+        ),
+        Err(e) => format!(
+            "The merge could not be recorded AND could not be taken back ({e}). The merge is still in main, so run `git reset --keep {before}` by hand. Cause: {cause}"
+        ),
+    }
+}
+
+/// Writes the speeds, then the board. If the board write fails, the speeds go back to what they were, so a failed record never leaves a raised streak.
+fn write_record(
+    repo: &Path,
+    board: &crate::board::Board,
+    new_speeds: &crate::board::Speeds,
+    old_speeds: &crate::board::Speeds,
+    put_speeds: &dyn Fn(&Path, &crate::board::Speeds) -> Result<(), String>,
+    put_board: &dyn Fn(&Path, &crate::board::Board) -> Result<(), String>,
+) -> Result<(), String> {
+    put_speeds(repo, new_speeds)?;
+    if let Err(e) = put_board(repo, board) {
+        return match put_speeds(repo, old_speeds) {
+            Ok(()) => Err(e),
+            Err(e2) => Err(format!("{e}; the speeds could not be put back either: {e2}")),
+        };
+    }
+    Ok(())
+}
+
+fn record_merge_held(
+    repo: &Path,
+    job_id: &str,
+    merge_commit: &str,
+    target_branch: &str,
+) -> Result<Value, String> {
+    let resolved_merge = git_rev(repo, &format!("{merge_commit}^{{commit}}"))?;
     let mut board = load_board(repo)?;
     let mut speeds = load_speeds(repo)?;
     let job_snap = board
@@ -652,12 +904,12 @@ pub fn record_merge(
         job_snap.locked_risk.clone()
     };
 
+    let old_speeds = speeds.clone();
     if unmodified {
         speeds.record_clean(&eff_risk);
     } else {
         speeds.reset_streak(&eff_risk);
     }
-    save_speeds(repo, &speeds)?;
 
     if let Some(job) = board.find_mut(job_id) {
         job.status = "done".to_string();
@@ -667,7 +919,7 @@ pub fn record_merge(
         job.updated_at = now_epoch();
     }
     board.promote();
-    save_board(repo, &board)?;
+    write_record(repo, &board, &speeds, &old_speeds, &save_speeds, &save_board)?;
 
     let mut out = BTreeMap::new();
     out.insert("job".to_string(), Value::Str(job_id.to_string()));
@@ -687,9 +939,25 @@ pub fn undo_merge(repo: &Path, job_id: &str, target_branch: &str) -> Result<Valu
         .find(job_id)
         .ok_or_else(|| format!("job '{job_id}' not found on board"))?
         .clone();
-    if job_snap.merge_commit.is_empty() {
-        return Err(format!("job '{job_id}' has no merge_commit to undo"));
+    if job_snap.merge_commit.is_empty() || job_snap.status != "done" {
+        return Err(format!("job '{job_id}' has no merge to undo"));
     }
+
+    let inside = safe_git(repo, &["merge-base", "--is-ancestor", &job_snap.merge_commit, target_branch])?;
+    if !inside.status.success() {
+        return Err(format!(
+            "merge {} is no longer in {target_branch}, so there is nothing to undo",
+            job_snap.merge_commit
+        ));
+    }
+    let dirty = safe_git(repo, &["status", "--porcelain", "--untracked-files=no"])?;
+    if !dirty.status.success() || code_changed(&dirty.stdout) {
+        return Err("The project has uncommitted changes, so nothing was undone. Save or undo them first.".to_string());
+    }
+    let merge_parent2 = safe_git(repo, &["rev-parse", "--verify", &format!("{}^2", job_snap.merge_commit)])?;
+    let was_clean_merge = merge_parent2.status.success()
+        && !job_snap.commit_hash.is_empty()
+        && String::from_utf8_lossy(&merge_parent2.stdout).trim() == job_snap.commit_hash;
 
     let co = safe_git(repo, &["checkout", "-q", target_branch])?;
     if !co.status.success() {
@@ -717,6 +985,9 @@ pub fn undo_merge(repo: &Path, job_id: &str, target_branch: &str) -> Result<Valu
     if job_snap.auto_merged {
         speeds.demote(&eff_risk);
         save_speeds(repo, &speeds)?;
+    } else if was_clean_merge {
+        speeds.undo_clean(&eff_risk);
+        save_speeds(repo, &speeds)?;
     }
 
     for j in &mut board.jobs {
@@ -730,9 +1001,9 @@ pub fn undo_merge(repo: &Path, job_id: &str, target_branch: &str) -> Result<Valu
     }
     save_board(repo, &board)?;
 
-    let lesson_bin = repo.join(".agents").join("skills").join("memory").join("record-lesson");
-    if lesson_bin.is_file() {
-        let _ = Command::new(&lesson_bin)
+    if let Ok(lesson_bin) = crate::captain::trusted_script(&["memory", "record-lesson"]) {
+        let mut cmd = Command::new(&lesson_bin);
+        crate::captain::clean_env(&mut cmd)
             .env("REINS_MAIN", repo)
             .args([
                 "--tag",
@@ -741,8 +1012,8 @@ pub fn undo_merge(repo: &Path, job_id: &str, target_branch: &str) -> Result<Valu
                 job_id,
                 "--text",
                 &format!("Undid merge {}; demoted {eff_risk} to speed 1", job_snap.merge_commit),
-            ])
-            .output();
+            ]);
+        let _ = cmd.output();
     }
 
     let mut out = BTreeMap::new();
@@ -774,10 +1045,151 @@ mod approver_tests {
     }
 
     #[test]
+    fn a_slow_approver_check_is_stopped_at_its_time_limit() {
+        let d = repo_with_settings(r#"{"hands": {"github": {"on": true}}}"#);
+        let script = d.join("slow.py");
+        fs::write(&script, "import time\ntime.sleep(30)\n").unwrap();
+        let start = std::time::Instant::now();
+        assert!(!run_approvers_script(&d, &script, "demo", "low", "abc", 1));
+        assert!(start.elapsed().as_secs() < 10);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_slow_lock_check_is_stopped_at_its_time_limit() {
+        let d = temp_dir("lock-slow-test").unwrap();
+        let script = d.join("slow-lock");
+        fs::write(&script, "#!/bin/sh\nsleep 30\n").unwrap();
+        let _ = Command::new("chmod").arg("+x").arg(&script).status();
+        let start = std::time::Instant::now();
+        assert!(!run_lock_verify(&d, &script, "demo", &d.join("plan.md"), 1));
+        assert!(start.elapsed().as_secs() < 10);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn github_on_without_the_script_waits() {
         let d = repo_with_settings(r#"{"hands": {"github": {"on": true}}}"#);
         assert!(github_on(&d));
         assert!(!approvers_allow_merge(&d, "demo", "low", "abc"));
         let _ = fs::remove_dir_all(&d);
+    }
+}
+
+#[cfg(test)]
+mod record_tests {
+    use super::*;
+    use crate::board::{Board, Speeds};
+
+    fn git(d: &Path, args: &[&str]) {
+        let ok = Command::new("git")
+            .arg("-C")
+            .arg(d)
+            .args(["-c", "user.email=t@example.com", "-c", "user.name=T", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?} failed");
+    }
+
+    fn repo_on(branch: &str) -> PathBuf {
+        let d = temp_dir("record-test").unwrap();
+        git(&d, &["init", "-q", "-b", branch]);
+        git(&d, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        d
+    }
+
+    #[test]
+    fn enqueue_runs_the_guard_inside_the_board_lock_and_keeps_the_flags() {
+        let d = repo_on("main");
+        git(&d, &["checkout", "-q", "-b", "job/q1"]);
+        fs::write(d.join("q1.txt"), "work").unwrap();
+        git(&d, &["add", "-A"]);
+        git(&d, &["commit", "-q", "-m", "work"]);
+        let sha = git_rev(&d, "HEAD").unwrap();
+        git(&d, &["checkout", "-q", "main"]);
+        crate::board::init_board(&d).unwrap();
+        crate::board::add_job(&d, "q1", Some("low"), vec!["q1.txt".to_string()], vec![], true, true).unwrap();
+        crate::board::transition_job(&d, "q1", "verified", Some(&sha), None).unwrap();
+        GUARD_SAW_LOCK.with(|c| c.set(false));
+        let _ = enqueue_verified(&d, "q1");
+        assert!(GUARD_SAW_LOCK.with(|c| c.get()),"the guard ran without the board lock");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_failed_speeds_write_never_reaches_the_board_write() {
+        let d = repo_on("main");
+        let (old, new) = (Speeds::default(), Speeds::default());
+        let board_calls = std::cell::Cell::new(0);
+        let r = write_record(
+            &d,
+            &Board::default(),
+            &new,
+            &old,
+            &|_, _| Err("speeds disk full".to_string()),
+            &|_, _| {
+                board_calls.set(board_calls.get() + 1);
+                Ok(())
+            },
+        );
+        assert_eq!(r.unwrap_err(), "speeds disk full");
+        assert_eq!(board_calls.get(), 0);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_failed_board_write_puts_the_streak_back() {
+        let d = repo_on("main");
+        let mut old = Speeds::default();
+        old.record_clean("low");
+        save_speeds(&d, &old).unwrap();
+        let mut new = old.clone();
+        new.record_clean("low");
+        let r = write_record(&d, &Board::default(), &new, &old, &save_speeds, &|_, _| Err("board disk full".to_string()));
+        assert_eq!(r.unwrap_err(), "board disk full");
+        assert_eq!(load_speeds(&d).unwrap().get("low").streak, old.get("low").streak);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_refused_reset_is_reported_as_not_taken_back() {
+        let d = repo_on("main");
+        let before = git_rev(&d, "HEAD").unwrap();
+        fs::write(d.join(".git").join("index.lock"), "").unwrap();
+        let said = take_back_merge(&d, &before, "board write failed");
+        assert!(said.contains("could not be taken back"), "{said}");
+        assert!(said.contains("board write failed"), "{said}");
+        fs::remove_file(d.join(".git").join("index.lock")).unwrap();
+        assert!(take_back_merge(&d, &before, "x").contains("was taken back"));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_main_branch_follows_the_project() {
+        let trunk = repo_on("trunk");
+        assert!(current_main_branch(&trunk).is_err(), "trunk is unknown without a setting");
+        fs::create_dir_all(trunk.join(".reins")).unwrap();
+        fs::write(trunk.join(".reins").join("settings.json"), "{\"main_branch\": \"trunk\"}").unwrap();
+        assert_eq!(project_main_branch(&trunk), "trunk");
+        assert_eq!(current_main_branch(&trunk).unwrap(), "trunk");
+
+        let dev = repo_on("develop");
+        git(&dev, &["update-ref", "refs/remotes/origin/develop", "HEAD"]);
+        git(&dev, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop"]);
+        fs::create_dir_all(dev.join(".reins")).unwrap();
+        fs::write(dev.join(".reins").join("settings.json"), "{\"main_branch\": \"other\"}").unwrap();
+        assert_eq!(project_main_branch(&dev), "develop", "origin/HEAD wins over the setting");
+        assert_eq!(current_main_branch(&dev).unwrap(), "develop");
+
+        let old = repo_on("master");
+        assert_eq!(project_main_branch(&old), "master");
+        let both = repo_on("main");
+        git(&both, &["branch", "master"]);
+        assert_eq!(project_main_branch(&both), "main");
+        for d in [trunk, dev, old, both] {
+            let _ = fs::remove_dir_all(&d);
+        }
     }
 }

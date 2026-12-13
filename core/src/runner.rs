@@ -43,6 +43,11 @@ fn ensure_worktree(repo: &Path, job_id: &str) -> Result<PathBuf, String> {
 }
 
 pub fn dispatch(repo: &Path, max_workers: usize, tool: Option<&str>) -> Result<Value, String> {
+    dispatch_job(repo, max_workers, tool, None)
+}
+
+/// Like `dispatch`, but with `only_job` set, only that job is claimed and built.
+pub fn dispatch_job(repo: &Path, max_workers: usize, tool: Option<&str>, only_job: Option<&str>) -> Result<Value, String> {
     let workers = max_workers.max(1);
     let results = Arc::new(Mutex::new(Vec::<String>::new()));
     let parked = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -52,12 +57,13 @@ pub fn dispatch(repo: &Path, max_workers: usize, tool: Option<&str>) -> Result<V
     for idx in 0..workers {
         let repo_p = repo.to_path_buf();
         let tool_s = tool.map(str::to_string);
+        let only_s = only_job.map(str::to_string);
         let res_vec = Arc::clone(&results);
         let park_vec = Arc::clone(&parked);
         let pause_vec = Arc::clone(&paused);
         let h = thread::spawn(move || loop {
             let owner = format!("dispatcher-{}-{}", std::process::id(), idx);
-            let Ok(claimed) = claim_job(&repo_p, &owner, None) else {
+            let Ok(claimed) = claim_job(&repo_p, &owner, only_s.as_deref()) else {
                 break;
             };
             let Some(job_id) = claimed.get("job").and_then(|v| v.as_str()).map(str::to_string) else {
@@ -68,12 +74,15 @@ pub fn dispatch(repo: &Path, max_workers: usize, tool: Option<&str>) -> Result<V
                 park_vec.lock().expect("lock").push(job_id);
                 continue;
             };
-            let run_job = repo_p.join(".agents").join("skills").join("autopilot").join("run-job");
+            let run_job = crate::captain::trusted_script_or_unrunnable(&["autopilot", "run-job"]);
             let mut cmd = Command::new(&run_job);
             cmd.env("REINS_MAIN", &repo_p)
                 .arg("--repo")
                 .arg(&repo_p)
                 .arg("--allow-main-advance");
+            if let Some(v) = crate::captain::hands_on_for_token_login(&repo_p) {
+                cmd.env("REINS_HANDS_ON", v);
+            }
             if let Some(ref t) = tool_s {
                 cmd.args(["--tool", t]);
             }
@@ -101,6 +110,7 @@ pub fn dispatch(repo: &Path, max_workers: usize, tool: Option<&str>) -> Result<V
                     pause_vec.lock().expect("lock").push(job_id);
                 }
                 _ => {
+                    record_early_stop(&repo_p, &job_id);
                     let _ = transition_job(&repo_p, &job_id, "parked", None, Some("run-job failed"));
                     park_vec.lock().expect("lock").push(job_id);
                 }
@@ -195,7 +205,7 @@ pub fn race(repo: &Path, job_id: &str, tries: usize, tool: Option<&str>) -> Resu
         return Err(format!("race refused: job '{job_id}' status is not active"));
     }
 
-    let stop_check = repo.join(".agents").join("skills").join("gates").join("stop-check");
+    let stop_check = crate::captain::trusted_script_or_unrunnable(&["gates", "stop-check"]);
     let plan_path = repo.join("plans").join(job_id).join("plan.md");
     let sc = Command::new(&stop_check)
         .env("REINS_MAIN", repo)
@@ -260,7 +270,7 @@ pub fn race(repo: &Path, job_id: &str, tries: usize, tool: Option<&str>) -> Resu
         let h = thread::spawn(move || {
             let wt = repo_p.join(".reins").join("jobs").join(format!("{job_s}-try-{k}"));
             let br = format!("job/{job_s}-try-{k}");
-            let run_job = repo_p.join(".agents").join("skills").join("autopilot").join("run-job");
+            let run_job = crate::captain::trusted_script_or_unrunnable(&["autopilot", "run-job"]);
             let mut cmd = Command::new(&run_job);
             cmd.env("REINS_MAIN", &repo_p)
                 .args([
@@ -359,7 +369,7 @@ pub fn race(repo: &Path, job_id: &str, tries: usize, tool: Option<&str>) -> Resu
             let _ = fs::copy(try_rt.join("review.rounds"), reviews_dir.join(format!("{job_id}.rounds")));
         }
 
-        let job_state = repo.join(".agents").join("skills").join("gates").join("job-state");
+        let job_state = crate::captain::trusted_script_or_unrunnable(&["gates", "job-state"]);
         let _ = Command::new(&job_state)
             .env("REINS_MAIN", repo)
             .args(["round", job_id, "--tokens", &w.tokens.to_string()])
@@ -379,7 +389,7 @@ pub fn race(repo: &Path, job_id: &str, tries: usize, tool: Option<&str>) -> Resu
         }
         let _ = transition_job(repo, job_id, "verified", Some(&w.commit), None);
     } else {
-        let job_state = repo.join(".agents").join("skills").join("gates").join("job-state");
+        let job_state = crate::captain::trusted_script_or_unrunnable(&["gates", "job-state"]);
         let _ = Command::new(&job_state)
             .env("REINS_MAIN", repo)
             .args(["round", job_id, "--tokens", "0"])
@@ -401,9 +411,96 @@ pub fn race(repo: &Path, job_id: &str, tries: usize, tool: Option<&str>) -> Resu
     }
 }
 
+/// run-job stops before `job-state init` leave no state file. A parked job with none must not look retryable, so it is written down as sign 3. An existing file is never touched.
+fn record_early_stop(repo: &Path, job_id: &str) {
+    let dir = repo.join(".reins").join("state");
+    let file = dir.join(format!("{job_id}.json"));
+    if fs::symlink_metadata(&file).is_ok() || fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let mut map = BTreeMap::new();
+    map.insert("job".to_string(), Value::Str(job_id.to_string()));
+    map.insert("status".to_string(), Value::Str("stopped (sign 3)".to_string()));
+    map.insert("stop_kind".to_string(), Value::Int(3));
+    map.insert("humans_only".to_string(), Value::Bool(false));
+    map.insert("reason".to_string(), Value::Str("run-job failed before the job state was started".to_string()));
+    let _ = fs::write(&file, Value::Object(map).to_pretty_string());
+}
+
 #[cfg(test)]
 mod tests {
-    use super::pause_note;
+    use super::{dispatch_job, pause_note, record_early_stop};
+    use crate::board::{add_job, init_board, load_board};
+    use std::process::Command;
+
+    #[test]
+    fn dispatching_one_job_leaves_the_other_ready_jobs_alone() {
+        let dir = std::env::temp_dir().join(format!("reins-dispatch-one-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["-c", "user.email=t@example.com", "-c", "user.name=T", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "base"],
+        ] {
+            assert!(Command::new("git").arg("-C").arg(&dir).args(&args).status().unwrap().success());
+        }
+        init_board(&dir).unwrap();
+        add_job(&dir, "one-a", Some("low"), vec!["a.txt".into()], vec![], false, false).unwrap();
+        add_job(&dir, "one-b", Some("low"), vec!["b.txt".into()], vec![], false, false).unwrap();
+        for id in ["one-a", "one-b"] {
+            crate::board::transition_job(&dir, id, "ready", None, None).unwrap();
+        }
+        dispatch_job(&dir, 1, None, Some("one-b")).unwrap();
+        let board = load_board(&dir).unwrap();
+        assert_eq!(board.find("one-a").unwrap().status, "ready");
+        assert_ne!(board.find("one-b").unwrap().status, "ready");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dispatch_hands_the_saved_human_flag_to_run_job_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("reins-dispatch-hands-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let skills = root.join("shop").join(".agents").join("skills").join("autopilot");
+        std::fs::create_dir_all(&skills).unwrap();
+        let run_job = skills.join("run-job");
+        std::fs::write(&run_job, "#!/bin/sh\nprintf '%s' \"${REINS_HANDS_ON-unset}\" > \"$REINS_MAIN/hands.out\"\nprintenv > \"$REINS_MAIN/env.out\"\nexit 0\n").unwrap();
+        std::fs::set_permissions(&run_job, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let dir = root.join("proj");
+        std::fs::create_dir_all(dir.join(".reins")).unwrap();
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["-c", "user.email=t@example.com", "-c", "user.name=T", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "base"],
+        ] {
+            assert!(Command::new("git").arg("-C").arg(&dir).args(&args).status().unwrap().success());
+        }
+        std::fs::write(dir.join(".reins").join("settings.json"), "{\"autopilot\": {\"claude_login\": \"token\"}}").unwrap();
+        init_board(&dir).unwrap();
+        add_job(&dir, "hands-a", Some("low"), vec!["a.txt".into()], vec![], false, false).unwrap();
+        crate::board::transition_job(&dir, "hands-a", "ready", None, None).unwrap();
+        crate::captain::set_trusted(&root.join("shop"));
+        std::env::set_var("REINS_HANDS_ON", "1");
+        crate::captain::take_hands_on();
+        assert!(std::env::var_os("REINS_HANDS_ON").is_none());
+        dispatch_job(&dir, 1, Some("claude"), Some("hands-a")).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("hands.out")).unwrap(), "1");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_failed_run_with_no_state_file_is_recorded_as_sign_3() {
+        let root = std::env::temp_dir().join(format!("reins-early3-{}", std::process::id()));
+        let state = root.join(".reins").join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        record_early_stop(&root, "early");
+        let text = std::fs::read_to_string(state.join("early.json")).unwrap();
+        assert!(text.contains("\"stop_kind\": 3") && text.contains("sign 3"), "{text}");
+        std::fs::write(state.join("kept.json"), "{\"stop_kind\": 2}").unwrap();
+        record_early_stop(&root, "kept");
+        assert_eq!(std::fs::read_to_string(state.join("kept.json")).unwrap(), "{\"stop_kind\": 2}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn pause_note_uses_run_jobs_last_pause_line() {

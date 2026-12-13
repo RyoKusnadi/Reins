@@ -6,7 +6,14 @@ import tempfile
 from pathlib import Path
 
 TOOLS = ("claude", "agy")
-PLUGS = {"claude": (".claude/settings.json", "tripwires/connectors/claude_code.py"), "agy": (".agents/hooks.json", "tripwires/connectors/antigravity.py")}
+PLUGS = {
+    "claude": (".claude/settings.json", "tripwires/connectors/claude_code.py"),
+    "agy": (".agents/hooks.json", "tripwires/connectors/antigravity.py"),
+    "codex": (".codex/hooks.json", "tripwires/connectors/codex.py"),
+    "cursor": (".cursor/hooks.json", "tripwires/connectors/cursor.py"),
+    "copilot": (".github/hooks/reins.json", "tripwires/connectors/copilot.py"),
+    "opencode": (".opencode/plugins/reins.js", "tripwires/connectors/opencode.py"),
+}
 LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 JOB_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 RISKS = ("low", "medium", "high")

@@ -53,6 +53,23 @@ impl BoardLock {
     }
 }
 
+/// Test helper: true when another handle holds the board lock right now.
+#[cfg(test)]
+pub fn lock_is_held(repo: &Path) -> bool {
+    const LOCK_NB: i32 = 4;
+    let Ok(file) = OpenOptions::new().create(true).read(true).write(true).open(repo.join(".reins").join("board").join("board.lock")) else {
+        return false;
+    };
+    let fd = file.as_raw_fd();
+    let got = unsafe { flock(fd, LOCK_EX | LOCK_NB) } == 0;
+    if got {
+        unsafe {
+            let _ = flock(fd, LOCK_UN);
+        }
+    }
+    !got
+}
+
 impl Drop for BoardLock {
     fn drop(&mut self) {
         let fd = self.file.as_raw_fd();
@@ -257,6 +274,14 @@ impl Speeds {
         }
     }
 
+    pub fn undo_clean(&mut self, risk: &str) {
+        let rs = self.get_mut(risk);
+        rs.streak = rs.streak.saturating_sub(1);
+        if risk != "high" && rs.streak < 20 {
+            rs.speed = 1;
+        }
+    }
+
     pub fn reset_streak(&mut self, risk: &str) {
         let rs = self.get_mut(risk);
         rs.streak = 0;
@@ -312,7 +337,31 @@ pub struct Board {
     pub jobs: Vec<Job>,
 }
 
+/// A job the human set aside for good. The branch and the job copy stay on disk; the board no longer waits on it.
+pub const DROPPED: &str = "dropped";
+
 impl Board {
+    /// Why a job that is not running yet is waiting, in plain words. Empty when nothing holds it.
+    pub fn waiting_reasons(&self, job: &Job) -> Vec<String> {
+        if !matches!(job.status.as_str(), "inbox" | "ready") {
+            return Vec::new();
+        }
+        let mut why = Vec::new();
+        for dep in &job.depends_on {
+            match self.find(dep) {
+                Some(d) if d.status == "done" => {}
+                Some(d) if d.status == DROPPED => why.push(format!("Waiting for {dep}, which was dropped")),
+                _ => why.push(format!("Waiting for {dep}")),
+            }
+        }
+        for other in &self.jobs {
+            if other.id != job.id && other.is_active() && job_areas_overlap(&job.areas, &other.areas) {
+                why.push(format!("Shares files with {}", other.id));
+            }
+        }
+        why
+    }
+
     pub fn to_value(&self) -> Value {
         let mut root = BTreeMap::new();
         root.insert("version".to_string(), Value::Int(1));
@@ -608,6 +657,33 @@ pub fn validate_job_id(id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A new job may wait only for jobs that are on the board, never for itself, and never in a circle.
+fn check_depends_on(board: &Board, id: &str, depends_on: &[String]) -> Result<(), String> {
+    for dep in depends_on {
+        if dep == id {
+            return Err(format!("job '{id}' cannot wait for itself"));
+        }
+        if board.find(dep).is_none() {
+            return Err(format!("job '{dep}' is not on the board, so '{id}' cannot wait for it"));
+        }
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    let mut todo: Vec<&str> = depends_on.iter().map(String::as_str).collect();
+    while let Some(next) = todo.pop() {
+        if next == id {
+            return Err(format!("job '{id}' cannot wait for a job that waits for it (a circle of waiting)"));
+        }
+        if seen.contains(&next) {
+            continue;
+        }
+        seen.push(next);
+        if let Some(job) = board.find(next) {
+            todo.extend(job.depends_on.iter().map(String::as_str));
+        }
+    }
+    Ok(())
+}
+
 pub fn add_job(
     repo: &Path,
     id: &str,
@@ -623,6 +699,7 @@ pub fn add_job(
     if board.find(id).is_some() {
         return Err(format!("job '{id}' already exists on board"));
     }
+    check_depends_on(&board, id, &depends_on)?;
     let (plan_risk, plan_areas) = parse_plan_metadata(repo, id);
     let final_risk = match risk {
         Some(r) => parse_risk(r).ok_or_else(|| format!("unknown risk '{r}'"))?,
@@ -770,6 +847,35 @@ pub fn transition_job(
         board.promote();
     }
     save_board(repo, &board)?;
+    Ok(updated)
+}
+
+/// The board-changing routes (Park, Try again, Drop) move a job in one board-lock section:
+/// the status check, `before` and the write all happen under the lock, so a merge claim can't slip between them.
+/// A job that is merging, queued or done is never in `from`. If `before` fails, the job is left alone.
+pub fn guarded_move(
+    repo: &Path,
+    id: &str,
+    from: &[&str],
+    to: &str,
+    note: &str,
+    before: impl FnOnce() -> Result<(), String>,
+) -> Result<Job, (u16, String)> {
+    let _lock = BoardLock::acquire(repo).map_err(|e| (500, e))?;
+    let mut board = load_board(repo).map_err(|e| (500, e))?;
+    let job = board
+        .find_mut(id)
+        .ok_or_else(|| (404, format!("job '{id}' not found on board")))?;
+    if !from.contains(&job.status.as_str()) {
+        return Err((409, format!("The job is {}, so it can't be moved to {to}.", job.status)));
+    }
+    before().map_err(|e| (409, e))?;
+    job.status = to.to_string();
+    job.owner = None;
+    job.note = note.to_string();
+    job.updated_at = now_epoch();
+    let updated = job.clone();
+    save_board(repo, &board).map_err(|e| (500, e))?;
     Ok(updated)
 }
 
@@ -925,6 +1031,30 @@ mod tests {
     }
 
     #[test]
+    fn depends_on_must_name_known_jobs_without_loops() {
+        let repo = std::env::temp_dir().join(format!("reins-board-deps-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&repo);
+        fs::create_dir_all(&repo).unwrap();
+        init_board(&repo).unwrap();
+        add_job(&repo, "base", Some("low"), vec!["b.txt".into()], vec![], false, false).unwrap();
+        let unknown = add_job(&repo, "kid", Some("low"), vec!["k.txt".into()], vec!["ghost".into()], false, false).unwrap_err();
+        assert!(unknown.contains("ghost") && unknown.contains("not on the board"), "{unknown}");
+        let own = add_job(&repo, "me", Some("low"), vec!["m.txt".into()], vec!["me".into()], false, false).unwrap_err();
+        assert!(own.contains("itself"), "{own}");
+        assert!(load_board(&repo).unwrap().find("kid").is_none() && load_board(&repo).unwrap().find("me").is_none());
+        let mut board = load_board(&repo).unwrap();
+        let mut old = board.find("base").unwrap().clone();
+        old.id = "old".to_string();
+        old.depends_on = vec!["newer".to_string()];
+        board.jobs.push(old);
+        save_board(&repo, &board).unwrap();
+        let cycle = add_job(&repo, "newer", Some("low"), vec!["n.txt".into()], vec!["old".into()], false, false).unwrap_err();
+        assert!(cycle.contains("circle") || cycle.contains("loop"), "{cycle}");
+        assert!(add_job(&repo, "fine", Some("low"), vec!["f.txt".into()], vec!["base".into()], false, false).is_ok());
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
     fn waiting_ask_needs_its_plan_before_ready() {
         let repo = std::env::temp_dir().join(format!("reins-board-askgate-{}", std::process::id()));
         let _ = fs::remove_dir_all(&repo);
@@ -937,6 +1067,52 @@ mod tests {
         fs::write(repo.join("plans/ask-one/plan.md"), "# Plan\n").unwrap();
         let job = transition_job(&repo, "ask-one", "ready", None, Some("plan approved")).unwrap();
         assert_eq!(job.status, "ready");
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn guarded_move_refuses_done_and_merge_queue_jobs_and_runs_before_under_the_lock() {
+        let repo = std::env::temp_dir().join(format!("reins-board-guarded-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&repo);
+        fs::create_dir_all(&repo).unwrap();
+        init_board(&repo).unwrap();
+        for id in ["fin", "queued", "stuck"] {
+            add_job(&repo, id, Some("low"), vec![format!("{id}.txt")], vec![], false, false).unwrap();
+        }
+        transition_job(&repo, "fin", "done", None, None).unwrap();
+        transition_job(&repo, "queued", "merge_queue", None, None).unwrap();
+        transition_job(&repo, "stuck", "parked", None, None).unwrap();
+        for id in ["fin", "queued"] {
+            let err = guarded_move(&repo, id, &["parked"], "ready", "x", || panic!("before must not run")).unwrap_err();
+            assert_eq!(err.0, 409);
+        }
+        let err = guarded_move(&repo, "stuck", &["parked"], "ready", "x", || Err("no".to_string())).unwrap_err();
+        assert_eq!(err, (409, "no".to_string()));
+        assert_eq!(load_board(&repo).unwrap().find("stuck").unwrap().status, "parked");
+        let held = guarded_move(&repo, "stuck", &["parked"], "ready", "again", || Ok(())).unwrap();
+        assert_eq!((held.status.as_str(), held.note.as_str()), ("ready", "again"));
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn dropped_is_a_retired_status_and_dependants_say_so() {
+        let repo = std::env::temp_dir().join(format!("reins-board-dropped-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&repo);
+        fs::create_dir_all(&repo).unwrap();
+        init_board(&repo).unwrap();
+        add_job(&repo, "base", Some("low"), vec!["a.txt".into()], vec![], false, false).unwrap();
+        add_job(&repo, "child", Some("low"), vec!["b.txt".into()], vec!["base".into()], false, false).unwrap();
+        add_job(&repo, "rival", Some("low"), vec!["a.txt".into()], vec![], false, false).unwrap();
+        let board = load_board(&repo).unwrap();
+        assert_eq!(board.waiting_reasons(board.find("child").unwrap()), vec!["Waiting for base".to_string()]);
+        transition_job(&repo, "base", "claimed", None, None).unwrap();
+        let board = load_board(&repo).unwrap();
+        assert_eq!(board.waiting_reasons(board.find("rival").unwrap()), vec!["Shares files with base".to_string()]);
+        transition_job(&repo, "base", DROPPED, None, Some("Dropped by you")).unwrap();
+        let board = load_board(&repo).unwrap();
+        assert!(!board.find("base").unwrap().is_active());
+        assert_eq!(board.waiting_reasons(board.find("child").unwrap()), vec!["Waiting for base, which was dropped".to_string()]);
+        assert!(board.waiting_reasons(board.find("rival").unwrap()).is_empty());
         let _ = fs::remove_dir_all(&repo);
     }
 

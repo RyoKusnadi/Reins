@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use crate::ask::{
     ask_id_base, check_ask_text, read_ask, recipe, resolve, Options, Reading, RecipeStep,
-    WAITING_FOR_PLAN,
+    OPTION_CHOICES, WAITING_FOR_PLAN,
 };
 use crate::board::{
     add_ask_job, add_job, atomic_write, init_board, load_board, load_speeds, now_epoch, promote_jobs,
@@ -19,7 +19,7 @@ use crate::board::{
 };
 use crate::health::{parse_iso_utc_epoch, run_health};
 use crate::json::{self, Value};
-use crate::runner::dispatch;
+use crate::runner::dispatch_job;
 
 const MAX_HEADER_BYTES: usize = 32 * 1024;
 const MAX_BODY_BYTES: usize = 262_144;
@@ -622,8 +622,34 @@ fn read_state_files(repo: &Path) -> BTreeMap<String, Value> {
 }
 
 fn handle_get_jobs(repo: &Path) -> (u16, String, String, Vec<u8>) {
+    let canon_repo = fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
     let jobs = match load_board(repo) {
-        Ok(b) => b.jobs.into_iter().map(|j| j.to_value()).collect(),
+        Ok(b) => {
+            let waits: Vec<Vec<String>> = b.jobs.iter().map(|j| b.waiting_reasons(j)).collect();
+            b.jobs.into_iter().zip(waits)
+            .map(|(j, waiting)| {
+                let stop = crate::job_page::stop_info(&canon_repo, &j);
+                let readiness = if j.status == "verified" { Some(crate::merge_queue::merge_readiness(repo, &j.id)) } else { None };
+                let can_merge = matches!(readiness, Some(Ok(())));
+                let merge_why = match readiness {
+                    Some(Err(why)) => why,
+                    _ => String::new(),
+                };
+                match j.to_value() {
+                    Value::Object(mut m) => {
+                        m.insert("can_merge".to_string(), Value::Bool(can_merge));
+                        m.insert("merge_why".to_string(), Value::Str(merge_why));
+                        m.insert("stop".to_string(), stop);
+                        let shown = if j.areas.iter().any(|a| crate::merge_queue::is_safety_path(a)) { "high".to_string() } else { j.risk.clone() };
+                        m.insert("shown_risk".to_string(), Value::Str(shown));
+                        m.insert("waiting".to_string(), Value::Array(waiting.into_iter().map(Value::Str).collect()));
+                        Value::Object(m)
+                    }
+                    other => other,
+                }
+            })
+            .collect()
+        }
         Err(_) => Vec::new(),
     };
     let speeds = load_speeds(repo).unwrap_or_default().to_value();
@@ -681,12 +707,25 @@ fn handle_post_jobs(repo: &Path, body: &[u8]) -> (u16, String, String, Vec<u8>) 
     }
 }
 
+/// The generic transition route and voice: a parked job never goes to ready here. It restarts only through Try again, which checks the stop sign.
 fn app_transition_job(
     repo: &Path,
     id: &str,
     new_status: &str,
     commit: Option<&str>,
     note: Option<&str>,
+) -> Result<Value, (u16, String)> {
+    app_transition_job_from(repo, id, new_status, commit, note, false)
+}
+
+/// `after_approval` is true only for Approve: a parked job may go ready then, unless the autopilot stopped it and the stop is not one the app may restart.
+fn app_transition_job_from(
+    repo: &Path,
+    id: &str,
+    new_status: &str,
+    commit: Option<&str>,
+    note: Option<&str>,
+    after_approval: bool,
 ) -> Result<Value, (u16, String)> {
     if !matches!(new_status, "ready" | "parked") {
         return Err((
@@ -705,6 +744,14 @@ fn app_transition_job(
         && !repo.join("plans").join(id).join("plan.md").is_file()
     {
         return Err((409, format!("job '{id}' is waiting for its plan")));
+    }
+    if cur.status == "parked" && new_status == "ready" {
+        if !after_approval {
+            return Err((409, format!("job '{id}' is parked. Use Try again on its page to restart it.")));
+        }
+        if !crate::job_page::retry_allowed_for(repo, id) {
+            return Err((409, ONLY_YOU_MESSAGE.to_string()));
+        }
     }
     let legal = match cur.status.as_str() {
         "inbox" => matches!(new_status, "ready" | "parked"),
@@ -781,6 +828,7 @@ fn handle_dispatch_jobs(repo: &Path, body: &[u8]) -> (u16, String, String, Vec<u
     }
     let mut workers = 1usize;
     let mut tool: Option<String> = None;
+    let mut only_job: Option<String> = None;
     if !body.is_empty() {
         if let Ok(text) = std::str::from_utf8(body) {
             if let Ok(val) = json::parse(text) {
@@ -788,13 +836,20 @@ fn handle_dispatch_jobs(repo: &Path, body: &[u8]) -> (u16, String, String, Vec<u
                     workers = (w.clamp(1, 8)) as usize;
                 }
                 tool = val.get("tool").and_then(|v| v.as_str()).map(str::to_string);
+                only_job = val.get("job").and_then(|v| v.as_str()).map(str::to_string);
             }
+        }
+    }
+    if let Some(id) = &only_job {
+        if let Err(e) = crate::board::validate_job_id(id) {
+            DISPATCH_ACTIVE.store(false, Ordering::SeqCst);
+            return json_error(400, "Bad Request", &e);
         }
     }
     let repo_clone = repo.to_path_buf();
     thread::spawn(move || {
         let _guard = DispatchGuard;
-        let _ = dispatch(&repo_clone, workers, tool.as_deref());
+        let _ = dispatch_job(&repo_clone, workers, tool.as_deref(), only_job.as_deref());
     });
     let mut root = BTreeMap::new();
     root.insert("ok".to_string(), Value::Bool(true));
@@ -881,6 +936,14 @@ fn collect_read_only_health(repo: &Path) -> Value {
     root.insert("stale_jobs".to_string(), Value::Array(stale_jobs));
     root.insert("states".to_string(), Value::Array(states));
     Value::Object(root)
+}
+
+fn handle_get_settings(repo: &Path) -> (u16, String, String, Vec<u8>) {
+    let home = std::env::var("HOME").map(PathBuf::from).unwrap_or_default();
+    let local_clock = std::process::Command::new("date").arg("+%H:%M").output().ok().and_then(|o| String::from_utf8(o.stdout).ok()).unwrap_or_default();
+    let mut parts = local_clock.trim().split(':').filter_map(|p| p.parse::<u32>().ok());
+    let now = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+    json_ok(200, "OK", crate::settings::settings_view(repo, &home, now))
 }
 
 fn handle_get_health(repo: &Path) -> (u16, String, String, Vec<u8>) {
@@ -1002,24 +1065,60 @@ pub fn record_plan_decision(
         return Err("decision.json escapes plan dir".to_string());
     }
     let mut locked = false;
+    let lock_file = repo.join(".reins").join("locks").join(format!("{id}.json"));
+    let lock_existed = lock_file.exists();
+    let previous_decision = fs::read(&dec_path).ok();
     if decision == "approved" {
-        let lock_job = repo.join(".agents").join("skills").join("gates").join("lock-job");
-        if lock_job.is_file() {
+        if crate::captain::is_running(id) {
+            return Err("The plan is still being written, so it can't be approved yet.".to_string());
+        }
+        crate::captain::plan_check(repo, &plan_file).map_err(|reason| format!("plan check failed: {reason}"))?;
+        let lock_job = crate::captain::trusted_skills()?.join("gates").join("lock-job");
+        if !lock_job.is_file() {
+            return Err("lock-job is missing, so the plan can't be locked. Nothing was approved.".to_string());
+        }
+        if load_board(repo).is_err() {
+            return Err("the board can't be read, so nothing was approved".to_string());
+        }
+        let parked = load_board(repo).ok().and_then(|b| b.find(id).map(|j| j.status == "parked")).unwrap_or(false);
+        if parked && !crate::job_page::retry_allowed_for(repo, id) {
+            return Err(ONLY_YOU_PREFIX.to_string());
+        }
+        {
             let mut cmd = Command::new("python3");
+            if !human_yes_env(&mut cmd, HumanYes::ApprovePlan { plan_is_plain: plan_is_plain(repo, id) }) {
+                return Err(ONLY_YOU_PREFIX.to_string());
+            }
             cmd.arg(&lock_job)
-                .env("REINS_HANDS_ON", "1")
                 .env("REINS_MAIN", repo)
                 .args(["--job", id, "--repo"])
                 .arg(repo)
                 .arg(&plan_file);
-            let (rc, out) = run_command_with_timeout(&mut cmd, 15)?;
-            let lock_file = repo.join(".reins").join("locks").join(format!("{id}.json"));
+            let res = cmd.output().map_err(|e| format!("spawn lock-job: {e}"))?;
+            let rc = res.status.code().unwrap_or(1);
+            let out = format!("{}{}", String::from_utf8_lossy(&res.stdout), String::from_utf8_lossy(&res.stderr));
             if rc != 0 || !lock_file.is_file() {
+                if !lock_existed {
+                    let _ = fs::remove_file(&lock_file);
+                }
                 return Err(format!("lock-job failed (exit {rc}): {}", out.trim()));
             }
             locked = true;
         }
     }
+    let undo = |dec_path: &Path| {
+        match &previous_decision {
+            Some(bytes) => {
+                let _ = atomic_write(dec_path, bytes);
+            }
+            None => {
+                let _ = fs::remove_file(dec_path);
+            }
+        }
+        if locked && !lock_existed {
+            let _ = fs::remove_file(&lock_file);
+        }
+    };
     let mut map = BTreeMap::new();
     map.insert("plan".to_string(), Value::Str(id.to_string()));
     map.insert("decision".to_string(), Value::Str(decision.to_string()));
@@ -1027,7 +1126,19 @@ pub fn record_plan_decision(
     map.insert("locked".to_string(), Value::Bool(locked));
     map.insert("updated_at".to_string(), Value::Int(now_epoch() as i64));
     let obj = Value::Object(map);
-    atomic_write(&dec_path, obj.to_pretty_string().as_bytes())?;
+    if let Err(e) = atomic_write(&dec_path, obj.to_pretty_string().as_bytes()) {
+        undo(&dec_path);
+        return Err(e);
+    }
+    if decision == "approved" {
+        let waiting = load_board(repo).ok().and_then(|b| b.find(id).map(|j| matches!(j.status.as_str(), "inbox" | "parked" | "paused")));
+        if waiting == Some(true) {
+            if let Err((_, e)) = app_transition_job_from(repo, id, "ready", None, Some("plan approved"), true) {
+                undo(&dec_path);
+                return Err(e);
+            }
+        }
+    }
     Ok(obj)
 }
 
@@ -1078,9 +1189,22 @@ fn handle_get_plans(repo: &Path) -> (u16, String, String, Vec<u8>) {
                 m.insert("risk".to_string(), Value::Str(risk));
                 m.insert("areas".to_string(), Value::Str(areas));
                 m.insert("has_svg".to_string(), Value::Bool(has_svg));
+                let approved = decision == "approved";
                 m.insert("decision".to_string(), Value::Str(decision));
                 m.insert("note".to_string(), Value::Str(note));
                 m.insert("updated_at".to_string(), Value::Int(updated_at as i64));
+                m.insert("captain".to_string(), crate::captain::status(repo, id));
+                if !approved {
+                    let mut chk = BTreeMap::new();
+                    match crate::captain::plan_check(repo, &plan_file) {
+                        Ok(()) => chk.insert("ok".to_string(), Value::Bool(true)),
+                        Err(reason) => {
+                            chk.insert("reason".to_string(), Value::Str(reason));
+                            chk.insert("ok".to_string(), Value::Bool(false))
+                        }
+                    };
+                    m.insert("check".to_string(), Value::Object(chk));
+                }
                 if let Some(t) = plans_lang.as_deref().and_then(|code| {
                     crate::lang::translation_value(&md, &canon_dir, code, &["Ask", "Risk", "Areas it touches"])
                 }) {
@@ -1136,6 +1260,51 @@ fn handle_read_ask(repo: &Path, body: &[u8]) -> (u16, String, String, Vec<u8>) {
         Ok((_, opts, reading)) => json_ok(200, "OK", Value::Object(ask_payload(&reading, &opts))),
         Err(e) => e,
     }
+}
+
+fn percent_decode(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => out.push(b' '),
+            b'%' => {
+                let hex = raw.get(i + 1..i + 3)?;
+                out.push(u8::from_str_radix(hex, 16).ok()?);
+                i += 2;
+            }
+            b => out.push(b),
+        }
+        i += 1;
+    }
+    String::from_utf8(out).ok()
+}
+
+fn handle_get_recipe(repo: &Path, query: Option<&str>) -> (u16, String, String, Vec<u8>) {
+    let bad = |msg: &str| json_error(400, "Bad Request", msg);
+    let Some(ask) = query_param(query, "ask").and_then(percent_decode) else {
+        return bad("the ask is empty");
+    };
+    let text = match check_ask_text(&ask) {
+        Ok(t) => t,
+        Err(e) => return bad(&e),
+    };
+    let mut chosen = BTreeMap::new();
+    for (key, _) in OPTION_CHOICES {
+        if let Some(raw) = query_param(query, key) {
+            let Some(val) = percent_decode(raw) else { return bad(&format!("option '{key}' is not valid text")) };
+            chosen.insert(key.to_string(), Value::Str(val));
+        }
+    }
+    let opts = match Options::from_value(Some(&Value::Object(chosen))) {
+        Ok(o) => o,
+        Err(e) => return bad(&e),
+    };
+    let reading = read_ask(text, load_board(repo).ok().as_ref());
+    let mut root = ask_payload(&reading, &opts);
+    root.insert("options".to_string(), opts.to_value());
+    json_ok(200, "OK", Value::Object(root))
 }
 
 const MAX_ASK_ID_TRIES: usize = 100;
@@ -1263,9 +1432,10 @@ fn handle_get_asks(repo: &Path) -> (u16, String, String, Vec<u8>) {
             };
             let mut m = BTreeMap::new();
             m.insert("id".to_string(), Value::Str(id.to_string()));
-            for key in ["text", "reading", "options", "asked_at"] {
+            for key in ["text", "reading", "options", "asked_at", "source"] {
                 m.insert(key.to_string(), val.get(key).cloned().unwrap_or(Value::Null));
             }
+            m.insert("captain".to_string(), crate::captain::status(repo, id));
             items.push(Value::Object(m));
         }
     }
@@ -1273,6 +1443,21 @@ fn handle_get_asks(repo: &Path) -> (u16, String, String, Vec<u8>) {
     root.insert("ok".to_string(), Value::Bool(true));
     root.insert("asks".to_string(), Value::Array(items));
     json_ok(200, "OK", Value::Object(root))
+}
+
+fn handle_write_plan(repo: &Path, raw_id: &str, body: &[u8]) -> (u16, String, String, Vec<u8>) {
+    let id = match decode_percent_segment(raw_id) {
+        Ok(id) => id,
+        Err(e) => return json_error(400, "Bad Request", &e),
+    };
+    let val = if body.is_empty() { Value::Null } else { match parse_ask_body(body) { Ok(v) => v, Err(e) => return e } };
+    let before = crate::captain::status(repo, &id);
+    let tool = val.get("tool").and_then(|v| v.as_str()).or_else(|| before.get("tool").and_then(|v| v.as_str())).unwrap_or("claude").to_string();
+    let note = val.get("note").and_then(|v| v.as_str()).unwrap_or("").chars().take(2000).collect::<String>();
+    match crate::captain::start(repo, crate::captain::StartRequest { id: &id, tool: &tool, note: &note }) {
+        Ok(v) => json_ok(200, "OK", v),
+        Err((code, msg)) => json_error(code, status_reason(code), &msg),
+    }
 }
 
 fn handle_get_plan_svg(repo: &Path, raw_id: &str) -> (u16, String, String, Vec<u8>) {
@@ -1297,6 +1482,163 @@ pub fn github_approve_ready(repo: &Path, job: &crate::board::Job) -> bool {
         && !job.commit_hash.is_empty()
 }
 
+fn board_route_reply(result: Result<crate::board::Job, (u16, String)>) -> (u16, String, String, Vec<u8>) {
+    match result {
+        Ok(job) => {
+            let mut root = BTreeMap::new();
+            root.insert("ok".to_string(), Value::Bool(true));
+            root.insert("job".to_string(), job.to_value());
+            json_ok(200, "OK", Value::Object(root))
+        }
+        Err((400, e)) => json_error(400, "Bad Request", &e),
+        Err((404, e)) => json_error(404, "Not Found", &e),
+        Err((409, e)) => json_error(409, "Conflict", &e),
+        Err((_, e)) => json_error(500, "Internal Server Error", &e),
+    }
+}
+
+fn route_job_id(raw_id: &str) -> Result<String, (u16, String, String, Vec<u8>)> {
+    let id = decode_percent_segment(raw_id).map_err(|e| json_error(400, "Bad Request", &e))?;
+    validate_job_id(&id).map_err(|e| json_error(400, "Bad Request", &e))?;
+    Ok(id)
+}
+
+/// The only two things a human click in the app may do with the hands-on switch. Never sign 3, never a job that touches the safety files, never anything else.
+enum HumanYes {
+    ApprovePlan { plan_is_plain: bool },
+    ResetSignOneOrTwo { retry_allowed: bool },
+}
+
+/// The single place the app hands REINS_HANDS_ON to a child. Neither child runs an AI. It sets the switch only when the case's own proof is true, and says whether it did.
+fn human_yes_env(cmd: &mut Command, why: HumanYes) -> bool {
+    let allowed = match why {
+        HumanYes::ApprovePlan { plan_is_plain } => plan_is_plain,
+        HumanYes::ResetSignOneOrTwo { retry_allowed } => retry_allowed,
+    };
+    if allowed {
+        cmd.env("REINS_HANDS_ON", "1");
+    }
+    allowed
+}
+
+const ONLY_YOU_PREFIX: &str = "only you can approve this plan";
+const ONLY_YOU_MESSAGE: &str = "Only you can do this one. The app will not restart a job that needs your own yes or touches the safety scripts.";
+
+/// Asks the real job-state whether the plan's areas name the safety files. Anything but a clean "plain" answer counts as touching them.
+fn plan_is_plain(repo: &Path, id: &str) -> bool {
+    let Ok(job_state) = crate::captain::trusted_script(&["gates", "job-state"]) else { return false };
+    let mut cmd = Command::new("python3");
+    cmd.arg(&job_state).args(["touches-safety", id]).env("REINS_MAIN", repo);
+    matches!(run_command_capture(&mut cmd, 20), Ok((0, out, _)) if out.trim() == "plain")
+}
+
+/// The command a human runs to approve a plan that touches the safety files.
+fn only_you_reply(repo: &Path, id: &str) -> (u16, String, String, Vec<u8>) {
+    let canon = fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
+    let builder = fs::read_to_string(repo.join("plans").join(id).join("ask.json"))
+        .ok()
+        .and_then(|t| json::parse(&t).ok())
+        .and_then(|a| a.get("options").and_then(|o| o.get("builder")).and_then(|b| b.as_str()).map(String::from))
+        .unwrap_or_default();
+    let tool = if builder == "antigravity" { "agy" } else { "claude" };
+    let mut map = BTreeMap::new();
+    map.insert("ok".to_string(), Value::Bool(false));
+    map.insert("error".to_string(), Value::Str("This plan touches the safety scripts, so only you can approve it. The app will not do it.".to_string()));
+    map.insert("humans_only".to_string(), Value::Bool(true));
+    map.insert("command".to_string(), Value::Str(format!("cd {} && REINS_HANDS_ON=1 {}", canon.display(), tool)));
+    (409, "Conflict".to_string(), "application/json; charset=utf-8".to_string(), Value::Object(map).to_pretty_string().into_bytes())
+}
+
+/// Try again: the job-state reset (fresh round caps), then the job goes back to ready. One board-lock section.
+fn handle_job_reset(repo: &Path, raw_id: &str) -> (u16, String, String, Vec<u8>) {
+    let id = match route_job_id(raw_id) {
+        Ok(id) => id,
+        Err(reply) => return reply,
+    };
+    let retry_allowed = crate::job_page::retry_allowed_for(repo, &id);
+    if !retry_allowed {
+        return json_error(409, "Conflict", ONLY_YOU_MESSAGE);
+    }
+    let reset_state = || -> Result<(), String> {
+        let job_state = crate::captain::trusted_script(&["gates", "job-state"])?;
+        let mut cmd = Command::new("python3");
+        let still_allowed = crate::job_page::retry_allowed_for(repo, &id);
+        if !human_yes_env(&mut cmd, HumanYes::ResetSignOneOrTwo { retry_allowed: still_allowed }) {
+            return Err("The app will not restart this job.".to_string());
+        }
+        cmd.arg(&job_state)
+            .args(["reset", &id])
+            .env("REINS_MAIN", repo);
+        match run_command_capture(&mut cmd, 20) {
+            Ok((0, _, _)) => Ok(()),
+            Ok((_, _, why)) => Err(format!("The job's round count could not be reset, so it was not moved. {}", why.trim())),
+            Err(e) => Err(format!("The job's round count could not be reset ({e}), so it was not moved.")),
+        }
+    };
+    board_route_reply(crate::board::guarded_move(repo, &id, &["parked"], "ready", "Trying again", reset_state))
+}
+
+/// Drop job: the job is set aside for good (status "dropped"). It never touches a job that is merging, queued or merged.
+fn handle_job_drop(repo: &Path, raw_id: &str) -> (u16, String, String, Vec<u8>) {
+    let id = match route_job_id(raw_id) {
+        Ok(id) => id,
+        Err(reply) => return reply,
+    };
+    board_route_reply(crate::board::guarded_move(
+        repo,
+        &id,
+        &["parked", "paused", "ready", "inbox"],
+        crate::board::DROPPED,
+        "Dropped by you",
+        || Ok(()),
+    ))
+}
+
+fn handle_job_enqueue(repo: &Path, raw_id: &str) -> (u16, String, String, Vec<u8>) {
+    let id = match route_job_id(raw_id) {
+        Ok(id) => id,
+        Err(reply) => return reply,
+    };
+    board_route_reply(crate::merge_queue::enqueue_verified(repo, &id))
+}
+
+/// Merge and Undo: a human click only. Nothing on a timer or in a night run calls these.
+fn handle_button_merge(repo: &Path, raw_id: &str, undo: bool) -> (u16, String, String, Vec<u8>) {
+    let id = match decode_percent_segment(raw_id) {
+        Ok(id) => id,
+        Err(e) => return json_error(400, "Bad Request", &e),
+    };
+    if let Err(e) = validate_job_id(&id) {
+        return json_error(400, "Bad Request", &e);
+    }
+    let result = if undo {
+        let branch = match crate::merge_queue::current_main_branch(repo) {
+            Ok(b) => b,
+            _ => return json_error(409, "Conflict", "The project is not on its main branch, so nothing was undone."),
+        };
+        crate::merge_queue::undo_merge(repo, &id, &branch).map_err(|e| {
+            if e.contains("not found") {
+                (404, e)
+            } else {
+                (409, e)
+            }
+        })
+    } else {
+        crate::merge_queue::button_merge(repo, &id)
+    };
+    match result {
+        Ok(Value::Object(mut map)) => {
+            map.insert("ok".to_string(), Value::Bool(true));
+            json_ok(200, "OK", Value::Object(map))
+        }
+        Ok(other) => json_ok(200, "OK", other),
+        Err((400, e)) => json_error(400, "Bad Request", &e),
+        Err((404, e)) => json_error(404, "Not Found", &e),
+        Err((409, e)) => json_error(409, "Conflict", &e),
+        Err((_, e)) => json_error(500, "Internal Server Error", &e),
+    }
+}
+
 fn handle_github_approve(repo: &Path, raw_id: &str) -> (u16, String, String, Vec<u8>) {
     let id = match decode_percent_segment(raw_id) {
         Ok(id) => id,
@@ -1315,8 +1657,14 @@ fn handle_github_approve(repo: &Path, raw_id: &str) -> (u16, String, String, Vec
     if !github_approve_ready(repo, job) {
         return json_error(409, "Conflict", "GitHub is off, or the job isn't checked yet");
     }
+    let script = match crate::merge_queue::github_pr_script() {
+        Ok(s) => s,
+        Err(e) => return json_error(409, "Conflict", &e),
+    };
     let mut cmd = Command::new("python3");
-    cmd.arg(crate::merge_queue::github_pr_script(repo))
+    crate::captain::clean_env(&mut cmd)
+        .arg("-I")
+        .arg(script)
         .arg("--repo")
         .arg(repo)
         .args(["approve", "--job", &id, "--commit", &job.commit_hash]);
@@ -1423,6 +1771,11 @@ fn handle_plan_decision(
         }
         Err(e) if e.contains("not found") || e.contains("unknown plan") => {
             json_error(404, "Not Found", &e)
+        }
+        Err(e) if e == ONLY_YOU_PREFIX => only_you_reply(repo, &id),
+        Err(e) if e.contains("being written") => json_error(409, "Conflict", &e),
+        Err(e) if e.starts_with("plan check failed: ") => {
+            json_error(409, "Conflict", e.trim_start_matches("plan check failed: "))
         }
         Err(e) => json_error(400, "Bad Request", &e),
     }
@@ -1622,27 +1975,57 @@ fn handle_brief_video(
     }
 }
 
-fn run_command_with_timeout(cmd: &mut Command, timeout_secs: u64) -> Result<(i32, String), String> {
-    cmd.stdout(Stdio::piped()).stderr(Stdio::null());
+pub(crate) fn run_command_with_timeout(cmd: &mut Command, timeout_secs: u64) -> Result<(i32, String), String> {
+    run_command_capture(cmd, timeout_secs).map(|(code, out, _)| (code, out))
+}
+
+/// Runs a command in its own process group with a time limit. Returns (exit code, stdout, first 4 KB of stderr).
+/// The whole group is killed when the command ends too, so a helper it left running cannot keep the pipes open.
+/// A helper that starts its own session escapes the kill; its reader thread then ends only when that helper exits.
+pub(crate) fn run_command_capture(cmd: &mut Command, timeout_secs: u64) -> Result<(i32, String, String), String> {
+    use std::os::unix::process::CommandExt;
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
     let mut child = cmd.spawn().map_err(|e| format!("spawn command: {e}"))?;
+    let group = child.id() as i32;
     let mut out_pipe = child.stdout.take().ok_or("missing stdout pipe")?;
+    let mut err_pipe = child.stderr.take().ok_or("missing stderr pipe")?;
     let reader = thread::spawn(move || {
         let mut s = String::new();
         let _ = out_pipe.read_to_string(&mut s);
         s
     });
+    let err_reader = thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 1024];
+        while let Ok(n) = err_pipe.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            if buf.len() < 4096 {
+                let room = 4096 - buf.len();
+                buf.extend_from_slice(&chunk[..n.min(room)]);
+            }
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    });
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
+                unsafe {
+                    kill(-group, 9);
+                }
                 let text = reader.join().map_err(|_| "stdout reader panicked".to_string())?;
-                return Ok((status.code().unwrap_or(1), text));
+                let err = err_reader.join().unwrap_or_default();
+                return Ok((status.code().unwrap_or(1), text, err));
             }
             Ok(None) => {
                 if Instant::now() >= deadline {
+                    unsafe {
+                        kill(-group, 9);
+                    }
                     let _ = child.kill();
                     let _ = child.wait();
-                    let _ = reader.join();
                     return Err("command timed out".to_string());
                 }
                 thread::sleep(Duration::from_millis(25));
@@ -1802,6 +2185,7 @@ fn handle_post_voice(repo: &Path, body: &[u8]) -> (u16, String, String, Vec<u8>)
                 Err(e) if e.contains("not found") || e.contains("unknown plan") => {
                     json_error(404, "Not Found", &e)
                 }
+                Err(e) if e == ONLY_YOU_PREFIX => only_you_reply(repo, &id),
                 Err(e) => json_error(400, "Bad Request", &e),
             }
         }
@@ -1819,6 +2203,134 @@ fn handle_post_voice(repo: &Path, body: &[u8]) -> (u16, String, String, Vec<u8>)
         }
         VoiceAction::PromoteJobs => handle_promote_jobs(repo),
         VoiceAction::CheckHealth => handle_get_health(repo),
+    }
+}
+
+/// The workshop's main copy, even when the app was launched from a job copy.
+fn main_copy_of(launch: &Path) -> PathBuf {
+    let common = crate::board::safe_git(launch, &["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()));
+    let main = common.and_then(|c| c.parent().map(Path::to_path_buf)).unwrap_or_else(|| launch.to_path_buf());
+    fs::canonicalize(&main).unwrap_or(main)
+}
+
+fn project_path_from_body(config: &AppConfig, val: &Value) -> Result<PathBuf, (u16, String)> {
+    let raw = val.get("path").and_then(|v| v.as_str()).unwrap_or("");
+    if !crate::projects::safe_absolute(raw) {
+        return Err((400, "path must be a full folder path with no .. in it".to_string()));
+    }
+    let canon = fs::canonicalize(raw).map_err(|_| (404, "that folder does not exist".to_string()))?;
+    if !canon.is_dir() {
+        return Err((400, "that path is not a folder".to_string()));
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from).and_then(|h| fs::canonicalize(h).ok());
+    match home {
+        Some(h) if canon != h && canon.starts_with(&h) => {}
+        _ => return Err((400, "a project must be a folder inside your home folder, not the home folder itself".to_string())),
+    }
+    let main = main_copy_of(&config.repo);
+    if canon.starts_with(&main) || main.starts_with(&canon) {
+        return Err((409, "that folder is the workshop itself, or holds it, or sits inside it".to_string()));
+    }
+    if fs::symlink_metadata(canon.join(".git")).is_err() {
+        return Err((409, "that folder is not a git project".to_string()));
+    }
+    Ok(canon)
+}
+
+fn parse_json_body(body: &[u8]) -> Result<Value, (u16, String)> {
+    let text = std::str::from_utf8(body).map_err(|_| (400, "body is not utf-8".to_string()))?;
+    json::parse(text).map_err(|e| (400, format!("bad json: {e}")))
+}
+
+fn run_init(config: &AppConfig, project: &Path, with_workshop: bool, apply_hash: Option<&str>) -> Result<Value, (u16, String)> {
+    let script = config.repo.join(".agents").join("skills").join("places").join("reins-init");
+    if !script.is_file() {
+        return Err((500, "missing places/reins-init".to_string()));
+    }
+    let mut cmd = Command::new("python3");
+    cmd.arg(&script).arg("--project").arg(project).arg("--json");
+    if with_workshop {
+        cmd.arg("--with-workshop");
+    }
+    if let Some(hash) = apply_hash {
+        cmd.arg("--apply").arg("--expect-hash").arg(hash);
+    }
+    cmd.env("PYTHONDONTWRITEBYTECODE", "1");
+    let out = cmd.output().map_err(|e| (500, format!("run reins-init: {e}")))?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let message = stderr.lines().last().unwrap_or("reins-init failed").trim_start_matches("reins-init: ").to_string();
+    match out.status.code() {
+        Some(0) => json::parse(&String::from_utf8_lossy(&out.stdout)).map_err(|e| (500, format!("bad reins-init json: {e}"))),
+        Some(3) => Err((409, "The project changed since the preview. Look at the preview again.".to_string())),
+        _ => Err((409, message)),
+    }
+}
+
+fn handle_projects_preview(config: &AppConfig, body: &[u8]) -> (u16, String, String, Vec<u8>) {
+    let result = (|| {
+        let val = parse_json_body(body)?;
+        let project = project_path_from_body(config, &val)?;
+        let with_workshop = val.get("with_workshop").and_then(|v| v.as_bool()).unwrap_or(false);
+        run_init(config, &project, with_workshop, None)
+    })();
+    match result {
+        Ok(Value::Object(mut report)) => {
+            report.insert("ok".to_string(), Value::Bool(true));
+            json_ok(200, "OK", Value::Object(report))
+        }
+        Ok(_) => json_error(500, "Internal Server Error", "bad reins-init json"),
+        Err((code, msg)) => json_error(code, status_reason(code), &msg),
+    }
+}
+
+fn handle_projects_add(config: &AppConfig, body: &[u8]) -> (u16, String, String, Vec<u8>) {
+    let result = (|| {
+        let home = config.projects_home.as_deref().ok_or((409, "there is no Reins home folder to keep the list in".to_string()))?;
+        let val = parse_json_body(body)?;
+        let name = val.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        if !crate::projects::valid_name(name) {
+            return Err((400, "a name is lowercase letters, digits and dashes".to_string()));
+        }
+        let hash = val.get("hash").and_then(|v| v.as_str()).unwrap_or("");
+        if hash.is_empty() {
+            return Err((400, "add needs the hash from the preview".to_string()));
+        }
+        let project = project_path_from_body(config, &val)?;
+        if crate::projects::rows(&config.repo, Some(home)).iter().any(|r| r.name == name || fs::canonicalize(&r.path).ok().as_deref() == Some(project.as_path())) {
+            return Err((409, "that name or folder is already listed".to_string()));
+        }
+        let with_workshop = val.get("with_workshop").and_then(|v| v.as_bool()).unwrap_or(false);
+        let report = run_init(config, &project, with_workshop, Some(hash))?;
+        let tool = config.repo.join(".agents").join("skills").join("places").join("projects");
+        let out = Command::new("python3")
+            .arg(&tool)
+            .arg("add")
+            .arg(name)
+            .arg(&project)
+            .env("REINS_HOME", home)
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .output()
+            .map_err(|e| (500, format!("run projects: {e}")))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Err((409, err.lines().last().unwrap_or("projects add failed").trim_start_matches("projects: ").to_string()));
+        }
+        Ok((report, name.to_string(), project))
+    })();
+    match result {
+        Ok((report, name, project)) => {
+            let mut root = BTreeMap::new();
+            root.insert("ok".to_string(), Value::Bool(true));
+            root.insert("name".to_string(), Value::Str(name));
+            root.insert("path".to_string(), Value::Str(project.to_string_lossy().to_string()));
+            root.insert("write".to_string(), report.get("write").cloned().unwrap_or(Value::Array(Vec::new())));
+            root.insert("needs_your_yes".to_string(), report.get("needs_your_yes").cloned().unwrap_or(Value::Array(Vec::new())));
+            json_ok(200, "OK", Value::Object(root))
+        }
+        Err((code, msg)) => json_error(code, status_reason(code), &msg),
     }
 }
 
@@ -1880,10 +2392,27 @@ fn handle_client(mut stream: TcpStream, config: Arc<AppConfig>, bound_port: u16)
     let (path, query) = split_target(&req.target);
     let segments: Vec<&str> = path.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
 
+    let asked_project: Option<String> = query_param(query, "project")
+        .map(String::from)
+        .or_else(|| req.headers.get("x-reins-project").cloned());
+    let repo: PathBuf = match (&asked_project, path.starts_with("/api/projects")) {
+        (Some(name), false) => {
+            match crate::projects::resolve(&config.repo, config.projects_home.as_deref(), name) {
+                Ok(found) => found,
+                Err((code, msg)) => {
+                    let (st, rs, ct, body) = json_error(code, status_reason(code), &msg);
+                    write_http_response(&mut stream, st, &rs, &ct, &[], &body, None);
+                    return;
+                }
+            }
+        }
+        _ => config.repo.clone(),
+    };
+
     if (req.method == "GET" || req.method == "HEAD") && path == "/api/brief/video" {
         handle_brief_video(
             &mut stream,
-            &config.repo,
+            &repo,
             &req.method,
             query,
             req.headers.get("range").map(String::as_str),
@@ -1905,65 +2434,83 @@ fn handle_client(mut stream: TcpStream, config: Arc<AppConfig>, bound_port: u16)
                 include_str!("ui.html").as_bytes().to_vec(),
             )
         }
-        ("GET", ["api", "jobs"]) => handle_get_jobs(&config.repo),
-        ("POST", ["api", "jobs"]) => handle_post_jobs(&config.repo, &req.body),
-        ("POST", ["api", "jobs", "promote"]) => handle_promote_jobs(&config.repo),
-        ("POST", ["api", "jobs", "dispatch"]) => handle_dispatch_jobs(&config.repo, &req.body),
+        ("GET", ["api", "jobs"]) => handle_get_jobs(&repo),
+        ("POST", ["api", "jobs"]) => handle_post_jobs(&repo, &req.body),
+        ("POST", ["api", "jobs", "promote"]) => handle_promote_jobs(&repo),
+        ("POST", ["api", "jobs", "dispatch"]) => handle_dispatch_jobs(&repo, &req.body),
         ("POST", ["api", "jobs", raw_id, "transition"]) => {
-            handle_transition_job(&config.repo, raw_id, &req.body)
+            handle_transition_job(&repo, raw_id, &req.body)
         }
-        ("GET", ["api", "jobs", raw_id, "page"]) => match crate::job_page::job_page(&config.repo, raw_id) {
+        ("GET", ["api", "jobs", raw_id, "page"]) => match crate::job_page::job_page(&repo, raw_id) {
             Ok(page) => json_ok(200, "OK", page),
             Err((400, e)) => json_error(400, "Bad Request", &e),
             Err((404, e)) => json_error(404, "Not Found", &e),
             Err((_, e)) => json_error(500, "Internal Server Error", &e),
         },
-        ("GET", ["api", "workshop"]) => match crate::workshop::workshop(&config.repo) {
+        ("POST", ["api", "jobs", raw_id, "reset"]) => handle_job_reset(&repo, raw_id),
+        ("POST", ["api", "jobs", raw_id, "drop"]) => handle_job_drop(&repo, raw_id),
+        ("POST", ["api", "jobs", raw_id, "enqueue"]) => handle_job_enqueue(&repo, raw_id),
+        ("POST", ["api", "jobs", raw_id, "merge"]) => handle_button_merge(&repo, raw_id, false),
+        ("POST", ["api", "jobs", raw_id, "undo"]) => handle_button_merge(&repo, raw_id, true),
+        ("GET", ["api", "workshop"]) => match crate::workshop::workshop(&repo) {
             Ok(shop) => json_ok(200, "OK", shop),
             Err(e) => json_error(500, "Internal Server Error", &e),
         },
-        ("GET", ["api", "health"]) => handle_get_health(&config.repo),
-        ("POST", ["api", "health"]) => handle_post_health(&config.repo, &req.body),
-        ("GET", ["api", "plans"]) => handle_get_plans(&config.repo),
+        ("GET", ["api", "settings"]) => handle_get_settings(&repo),
+        ("GET", ["api", "health"]) => handle_get_health(&repo),
+        ("POST", ["api", "health"]) => handle_post_health(&repo, &req.body),
+        ("GET", ["api", "plans"]) => handle_get_plans(&repo),
         ("GET", ["api", "plans", raw_id, "svg"]) => {
-            let res = handle_get_plan_svg(&config.repo, raw_id);
+            let res = handle_get_plan_svg(&repo, raw_id);
             if res.0 == 200 {
                 extra_headers.push(("Content-Security-Policy", "sandbox".to_string()));
             }
             res
         }
-        ("POST", ["api", "jobs", raw_id, "github-approve"]) => handle_github_approve(&config.repo, raw_id),
-        ("GET", ["api", "posts"]) => handle_get_posts(&config.repo),
-        ("POST", ["api", "posts", raw_hash, "approve"]) => handle_post_approve(&config.repo, raw_hash),
+        ("POST", ["api", "jobs", raw_id, "github-approve"]) => handle_github_approve(&repo, raw_id),
+        ("GET", ["api", "posts"]) => handle_get_posts(&repo),
+        ("POST", ["api", "posts", raw_hash, "approve"]) => handle_post_approve(&repo, raw_hash),
         ("POST", ["api", "plans", raw_id, "approve"]) => {
-            handle_plan_decision(&config.repo, raw_id, "approved", &req.body)
+            handle_plan_decision(&repo, raw_id, "approved", &req.body)
         }
         ("POST", ["api", "plans", raw_id, "request-change"]) => {
-            handle_plan_decision(&config.repo, raw_id, "changes_requested", &req.body)
+            handle_plan_decision(&repo, raw_id, "changes_requested", &req.body)
         }
-        ("GET", ["api", "asks"]) => handle_get_asks(&config.repo),
-        ("GET", ["api", "projects"]) => match &config.projects_home {
-            Some(home) => json_ok(200, "OK", crate::projects::projects_view(home, now_epoch())),
-            None => {
-                let mut root = BTreeMap::new();
-                root.insert("ok".to_string(), Value::Bool(true));
-                root.insert("enabled".to_string(), Value::Bool(false));
-                json_ok(200, "OK", Value::Object(root))
-            }
+        ("GET", ["api", "asks"]) => handle_get_asks(&repo),
+        ("POST", ["api", "asks", raw_id, "plan"]) => handle_write_plan(&repo, raw_id, &req.body),
+        ("GET", ["api", "projects"]) => {
+            let selected = asked_project.clone().unwrap_or_else(|| crate::projects::launch_name(&config.repo));
+            json_ok(200, "OK", crate::projects::projects_view(config.projects_home.as_deref(), &config.repo, &selected, now_epoch()))
+        }
+        ("POST", ["api", "projects", "preview"]) => handle_projects_preview(&config, &req.body),
+        ("POST", ["api", "projects", "add"]) => handle_projects_add(&config, &req.body),
+        ("GET", ["api", "setup"]) => json_ok(
+            200,
+            "OK",
+            crate::setup::setup_view(&repo, crate::captain::hands_on_at_start().map(|v| v == "1").unwrap_or(false)),
+        ),
+        ("POST", ["api", "setup", "checks"]) => match crate::setup::run_checks(&repo, &config.repo) {
+            Ok(res) => json_ok(200, "OK", res),
+            Err((code, msg)) => json_error(code, status_reason(code), &msg),
         },
         ("GET", ["api", "lang"]) => {
-            let (code, words) = crate::lang::app_words(&config.repo);
+            let (code, words) = crate::lang::app_words(&repo);
             let mut root = BTreeMap::new();
             root.insert("ok".to_string(), Value::Bool(true));
             root.insert("lang".to_string(), code.map(Value::Str).unwrap_or(Value::Null));
             root.insert("words".to_string(), Value::Object(words));
             json_ok(200, "OK", Value::Object(root))
         }
-        ("POST", ["api", "ask"]) => handle_post_ask(&config.repo, &req.body),
-        ("POST", ["api", "ask", "read"]) => handle_read_ask(&config.repo, &req.body),
-        ("GET", ["api", "brief"]) => handle_get_brief(&config.repo),
-        ("GET", ["api", "usage"]) => handle_get_usage(&config),
-        ("POST", ["api", "voice"]) => handle_post_voice(&config.repo, &req.body),
+        ("POST", ["api", "ask"]) => handle_post_ask(&repo, &req.body),
+        ("POST", ["api", "ask", "read"]) => handle_read_ask(&repo, &req.body),
+        ("GET", ["api", "recipe"]) => handle_get_recipe(&repo, query),
+        ("GET", ["api", "brief"]) => handle_get_brief(&repo),
+        ("GET", ["api", "usage"]) => {
+            let mut scoped = (*config).clone();
+            scoped.repo = repo.clone();
+            handle_get_usage(&scoped)
+        },
+        ("POST", ["api", "voice"]) => handle_post_voice(&repo, &req.body),
         _ => json_error(404, "Not Found", &format!("no route for {} {path}", req.method)),
     };
 
@@ -1980,6 +2527,11 @@ fn handle_client(mut stream: TcpStream, config: Arc<AppConfig>, bound_port: u16)
 
 pub fn run_server(config: AppConfig) -> Result<(), String> {
     validate_bind_host(&config.host)?;
+    crate::captain::set_trusted(&config.repo);
+    crate::captain::take_hands_on();
+    for row in crate::projects::rows(&config.repo, config.projects_home.as_deref()) {
+        crate::captain::clean_leftover_copies(&row.path);
+    }
     let listener = TcpListener::bind(format!("{}:{}", config.host, config.port))
         .map_err(|e| format!("bind {}:{}: {e}", config.host, config.port))?;
     let bound_port = listener
@@ -2127,6 +2679,22 @@ mod tests {
     }
 
     #[test]
+    fn the_asks_list_shows_where_each_ask_came_from() {
+        let base = std::env::temp_dir().join(format!("reins_api_asks_source_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let repo = base.join("repo");
+        fs::create_dir_all(&repo).expect("mkdir repo");
+        let opts = Options::default();
+        let got = record_ask(&repo, "fix the typo in the footer", &opts, "phone").expect("phone ask");
+        let (_, _, _, body) = handle_get_asks(&repo);
+        let parsed = json::parse(&String::from_utf8_lossy(&body)).expect("json");
+        let asks = parsed.get("asks").and_then(|v| v.as_array()).expect("asks");
+        let mine = asks.iter().find(|a| a.get("id").and_then(|v| v.as_str()) == Some(got.id.as_str())).expect("ask listed");
+        assert_eq!(mine.get("source").and_then(|v| v.as_str()), Some("phone"));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn record_ask_keeps_its_source_and_refuses_tripwires() {
         let base = std::env::temp_dir().join(format!("reins_api_record_{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
@@ -2256,5 +2824,24 @@ mod tests {
         assert!(body.contains("BAD-TAIL-END"), "the tail past 2000 chars was cut");
         assert!(body.contains("long.txt"));
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_grandchild_holding_stdout_cannot_hang_a_finished_command() {
+        let started = Instant::now();
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 20 & echo done"]);
+        let (code, out) = run_command_with_timeout(&mut cmd, 10).unwrap();
+        assert_eq!((code, out.trim()), (0, "done"));
+        assert!(started.elapsed().as_secs() < 8, "the command hung for {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_failed_command_keeps_the_first_4k_of_stderr() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "head -c 9000 /dev/zero | tr '\\0' e >&2; exit 3"]);
+        let (code, out, err) = run_command_capture(&mut cmd, 10).unwrap();
+        assert_eq!((code, out.as_str()), (3, ""));
+        assert_eq!(err.len(), 4096);
     }
 }

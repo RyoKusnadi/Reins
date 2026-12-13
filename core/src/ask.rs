@@ -8,7 +8,6 @@ pub const WAITING_FOR_PLAN: &str = "waiting for its plan";
 const TRIPWIRES: &str = "tripwires/";
 
 const AREA_RULES: &[(&[&str], &str)] = &[
-    (&["ui", "page", "screen", "button", "card", "layout", "design", "picture"], "core/src/ui.html"),
     (&["merge", "merges", "queue"], "core/src/merge_queue.rs"),
     (&["board", "filter", "filters", "status", "job", "jobs"], "core/src/board.rs"),
     (&["health", "heartbeat", "heartbeats", "worker", "workers"], "core/src/health.rs"),
@@ -28,7 +27,7 @@ const ALWAYS_ASK: &[(&[&str], &str)] = &[
     ),
     (
         &["log in", "login", "logins", "password", "passwords", "permission", "permissions", "auth"],
-        "Logins Or Permissions",
+        "Logins or permissions",
     ),
     (
         &["library", "libraries", "package", "packages", "add-on", "add-ons", "addon", "addons", "dependency", "dependencies", "crate", "crates"],
@@ -43,6 +42,7 @@ const FORMAL_WORDS: &[&str] = &[
     "race", "twice", "double", "at once", "lock", "queue", "money", "payment", "heartbeat",
     "heartbeats",
 ];
+const USER_SEES_WORDS: &[&str] = &["ui", "page", "screen", "button", "card", "layout", "design", "picture"];
 const TINY_WORDS: &[&str] = &["typo", "rename", "spelling", "wording", "title", "label", "color", "colour"];
 const UNWATCHED_WORDS: &[&str] = &["night", "overnight", "unattended", "unwatched"];
 const TINY_MAX_WORDS: usize = 9;
@@ -66,6 +66,7 @@ pub struct Options {
     pub builder: String,
     pub effort: String,
     pub when: String,
+    pub kind: String,
 }
 
 pub const OPTION_CHOICES: &[(&str, &[&str])] = &[
@@ -74,6 +75,7 @@ pub const OPTION_CHOICES: &[(&str, &[&str])] = &[
     ("builder", &["claude-code", "antigravity"]),
     ("effort", &["auto", "small", "medium", "large"]),
     ("when", &["now", "tonight"]),
+    ("kind", &["code", "design", "writing", "research", "posting", "video"]),
 ];
 
 impl Default for Options {
@@ -84,6 +86,7 @@ impl Default for Options {
             builder: "claude-code".into(),
             effort: "auto".into(),
             when: "now".into(),
+            kind: "code".into(),
         }
     }
 }
@@ -102,6 +105,7 @@ impl Options {
                 "formal" => &mut opts.formal,
                 "builder" => &mut opts.builder,
                 "effort" => &mut opts.effort,
+                "kind" => &mut opts.kind,
                 _ => &mut opts.when,
             };
             *slot = chosen.to_string();
@@ -117,6 +121,7 @@ impl Options {
             ("builder", &self.builder),
             ("effort", &self.effort),
             ("when", &self.when),
+            ("kind", &self.kind),
         ] {
             map.insert(key.to_string(), Value::Str(val.clone()));
         }
@@ -137,6 +142,42 @@ pub struct RecipeStep {
     pub stage: String,
     pub name: String,
     pub why: String,
+    pub ai: Option<AiSeat>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AiSeat {
+    pub role: &'static str,
+    pub tool: &'static str,
+    pub model: String,
+    pub model_top: String,
+    pub effort: &'static str,
+}
+
+const EFFORT_MATRIX: &[(&str, [&str; 4])] = &[
+    ("large", ["high", "high", "high", "medium"]),
+    ("medium", ["medium", "medium", "medium", "low"]),
+    ("small", ["low", "low", "low", "low"]),
+];
+const SEAT_ROLES: [&str; 4] = ["captain", "researcher", "builder", "reviewer"];
+
+fn model_name(env_key: &str, fallback: &str) -> String {
+    std::env::var(env_key).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| fallback.to_string())
+}
+
+fn seat(role: &'static str, tool: &'static str, dial: &str) -> AiSeat {
+    let slot = SEAT_ROLES.iter().position(|r| *r == role).unwrap_or(2);
+    let effort = EFFORT_MATRIX
+        .iter()
+        .find(|(d, _)| *d == dial)
+        .map(|(_, row)| row[slot])
+        .unwrap_or("medium");
+    let (model, model_top) = if tool == "claude" {
+        (model_name("REINS_MODEL_STANDARD_CLAUDE", "sonnet"), model_name("REINS_MODEL_TOP_CLAUDE", "opus"))
+    } else {
+        (model_name("REINS_MODEL_STANDARD_AGY", "Gemini 4 Neon"), model_name("REINS_MODEL_TOP_AGY", "Gemini 4 Hydrogen"))
+    };
+    AiSeat { role, tool, model, model_top, effort }
 }
 
 fn spaced_words(text: &str) -> String {
@@ -198,7 +239,7 @@ pub fn read_ask(text: &str, board: Option<&Board>) -> Reading {
         ("high", "Runs Unwatched".to_string())
     } else if areas.len() > 1 {
         ("medium", "More Than One Area".to_string())
-    } else if areas.iter().any(|a| a == "core/src/ui.html") && !tiny {
+    } else if first_match(&spaced, USER_SEES_WORDS).is_some() && !tiny {
         ("medium", "Users See It".to_string())
     } else if areas.iter().any(|a| a.starts_with("core/src/")) && !tiny {
         ("medium", "New Behaviour".to_string())
@@ -267,12 +308,19 @@ fn step(kind: &'static str, stage: &str, name: &str, why: &str) -> RecipeStep {
         stage: stage.to_string(),
         name: name.to_string(),
         why: why.to_string(),
+        ai: None,
     }
+}
+
+fn ai_step(mut base: RecipeStep, seat: AiSeat) -> RecipeStep {
+    base.ai = Some(seat);
+    base
 }
 
 pub fn recipe(reading: &Reading, opts: &Options) -> Vec<RecipeStep> {
     let v = resolve(reading, opts);
     let reviewer = if opts.builder == "antigravity" { "claude-code" } else { "antigravity" };
+    let (builder_tool, reviewer_tool) = if opts.builder == "antigravity" { ("agy", "claude") } else { ("claude", "agy") };
     let mut steps = Vec::new();
     if opts.when == "tonight" {
         steps.push(step("step", "Tonight", "Night Run", "Waits for tonight's run"));
@@ -280,17 +328,19 @@ pub fn recipe(reading: &Reading, opts: &Options) -> Vec<RecipeStep> {
     if v.tiny {
         steps.push(step("off", "Tiny · Skipped", "Research + Plan", "Tiny jobs skip research and the plan"));
     } else {
-        steps.push(step("step", "Research", "Researcher", "Notes go in research/"));
-        steps.push(step("step", "Plan", "Captain", &format!("Risk floor: {}", reading.risk)));
+        let research = step("step", "Research", "Researcher", "Notes go in research/");
+        steps.push(ai_step(research, seat("researcher", builder_tool, &v.effort)));
+        let plan = step("step", "Plan", "Captain", &format!("Risk floor: {}", reading.risk));
+        steps.push(ai_step(plan, seat("captain", builder_tool, &v.effort)));
         if v.formal {
             let why = match (&reading.formal_word, opts.formal.as_str()) {
                 (_, "always") => "You asked for it".to_string(),
                 (Some(w), _) => format!("Mentions \u{201c}{w}\u{201d}"),
                 (None, _) => "You asked for it".to_string(),
             };
-            steps.push(step("step", "Plan", "Formal Check", &why));
+            steps.push(step("step", "Plan", "Math check", &why));
         } else {
-            steps.push(step("maybe", "Not Needed", "Formal Check", "No timing, money or two things at once"));
+            steps.push(step("maybe", "Not needed", "Math check", "No timing, money or two things at once"));
         }
         steps.push(step("yes", "", "Your Yes", "You approve the plan"));
     }
@@ -299,19 +349,21 @@ pub fn recipe(reading: &Reading, opts: &Options) -> Vec<RecipeStep> {
         .first()
         .map(|b| format!("Starts after {b}"))
         .unwrap_or_else(|| "Own job copy".to_string());
-    steps.push(step(
+    let build = step(
         "step",
         &format!("Build · {}", title_case(&v.effort)),
         &format!("{} · Autopilot", tool_name(&opts.builder)),
         &build_why,
-    ));
+    );
+    steps.push(ai_step(build, seat("builder", builder_tool, &v.effort)));
     steps.push(step("step", "Check", "Gates", "checks/run after every edit"));
-    steps.push(step(
+    let review = step(
         "step",
         "Review",
         &format!("{} · Reviewer", tool_name(reviewer)),
         "A different AI than the builder",
-    ));
+    );
+    steps.push(ai_step(review, seat("reviewer", reviewer_tool, &v.effort)));
     steps.push(step("yes", "", "Your Yes", "You merge"));
     steps.push(step("step", "Learn", "Memory", "memory/lessons.md"));
     steps
@@ -396,6 +448,13 @@ impl RecipeStep {
         map.insert("stage".into(), Value::Str(self.stage.clone()));
         map.insert("name".into(), Value::Str(self.name.clone()));
         map.insert("why".into(), Value::Str(self.why.clone()));
+        if let Some(ai) = &self.ai {
+            map.insert("role".into(), Value::Str(ai.role.to_string()));
+            map.insert("tool".into(), Value::Str(ai.tool.to_string()));
+            map.insert("model".into(), Value::Str(ai.model.clone()));
+            map.insert("model_top".into(), Value::Str(ai.model_top.clone()));
+            map.insert("effort".into(), Value::Str(ai.effort.to_string()));
+        }
         Value::Object(map)
     }
 }
@@ -430,7 +489,7 @@ mod tests {
     fn always_ask_item_is_high() {
         let r = read_ask("Let me log in with a password", None);
         assert_eq!(r.risk, "high");
-        assert_eq!(r.why, "Logins Or Permissions");
+        assert_eq!(r.why, "Logins or permissions");
         assert_eq!(r.areas, vec!["core/src/app_api.rs"]);
         assert!(!r.humans_only);
     }
@@ -504,12 +563,12 @@ mod tests {
     fn busy_lists_open_jobs_on_the_same_files() {
         let board = Board {
             jobs: vec![
-                job("open-ui", "building", &["core/src/ui.html"]),
-                job("old-ui", "done", &["core/src/ui.html"]),
-                job("other", "ready", &["core/src/health.rs"]),
+                job("open-ui", "building", &["core/src/health.rs"]),
+                job("old-ui", "done", &["core/src/health.rs"]),
+                job("other", "ready", &["core/src/board.rs"]),
             ],
         };
-        let r = read_ask("Make the button bigger", Some(&board));
+        let r = read_ask("Make the heartbeat faster", Some(&board));
         assert_eq!(r.busy, vec!["open-ui"]);
         let steps = recipe(&r, &Options::default());
         assert!(steps.iter().any(|s| s.why == "Starts after open-ui"));
@@ -525,7 +584,7 @@ mod tests {
         let full = Options { size: "full".into(), formal: "always".into(), when: "tonight".into(), ..Options::default() };
         let steps = recipe(&r, &full);
         assert_eq!(steps[0].name, "Night Run");
-        assert!(steps.iter().any(|s| s.name == "Formal Check" && s.kind == "step"));
+        assert!(steps.iter().any(|s| s.name == "Math check" && s.kind == "step"));
         assert!(steps.iter().any(|s| s.name == "Antigravity · Reviewer"));
         assert_eq!(steps.iter().filter(|s| s.kind == "yes").count(), 2);
     }

@@ -90,7 +90,7 @@ grep -q "only plan.md is locked" "$tmp/out" || fail "lock-job didn't say only pl
 cargo build --offline --manifest-path core/Cargo.toml --bin reins-app >/dev/null 2>&1 || fail "cargo build reins-app failed"
 printf '{"language": {"plans": "id", "app": "id"}}\n' > "$repo/.reins/settings.json"
 printf '{"Yes": "Ya", "Plans": "Rencana"}\n' > "$repo/.reins/lang/app-id.json"
-"$root/core/target/debug/reins-app" --repo "$repo" --host 127.0.0.1 --port 0 --port-file "$tmp/port" --nonce testnonce123 \
+"$root/core/target/debug/reins-app" --repo "$repo" --host 127.0.0.1 --port 0 --port-file "$tmp/port" --nonce-file <(printf %s testnonce123) \
   --quota-file "$tmp/quota.json" >"$tmp/server.out" 2>&1 &
 server_pid=$!
 for _ in $(seq 50); do [ -s "$tmp/port" ] && break; sleep 0.1; done

@@ -5,10 +5,12 @@ from contextlib import contextmanager
 import fcntl
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -78,6 +80,75 @@ def save_state(path: Path, data: dict) -> None:
         raise
 
 
+SAFETY_MARKERS = ("tripwires/", ".claude/", ".claude", "hooks.json", ".cursor/", ".github/copilot", ".opencode", ".codex", "settings.json", "settings.local.json", ".sb")
+
+
+def plan_touches_safety_files(main_dir: Path, job: str) -> bool:
+    """Same answer as touches-safety, so a stop and a reset agree."""
+    return touches_safety_answer(main_dir, job) == "safety"
+
+
+SAFETY_WORDS = ("tripwire", "trip wire", "hook", ".claude", "settings.json", "hooks.json", "reins_hands_on", ".git/", ".git/config", ".gitconfig", "git config", "claude.md", ".agents/skills/gates", "agents.md", ".reins/locks", ".reins/state", "guard.py", "locks.py", ".mcp.json")
+
+
+def has_suspicious_character(text: str) -> bool:
+    """A non-ASCII letter or digit, a format character or a combining mark. Typographic punctuation and symbols are fine."""
+    for ch in text:
+        if ch.isascii():
+            continue
+        cat = unicodedata.category(ch)
+        if cat[0] in "LN" or cat in ("Cf", "Mn"):
+            return True
+    return False
+
+
+def areas_sections(text: str, headings) -> list[str] | None:
+    """The text under each areas heading, up to the next real heading (fenced code lines do not count). None when one is empty."""
+    sections = []
+    for h in headings:
+        lines = text[h.end():].split("\n")
+        kept, fenced = [], False
+        for line in lines:
+            if re.match(r"\s*(```|~~~)", line):
+                fenced = not fenced
+            elif not fenced and re.match(r"#{1,6}[ \t]", line):
+                break
+            kept.append(line)
+        section = "\n".join(kept)
+        if not section.strip():
+            return None
+        sections.append(section)
+    return sections
+
+
+def touches_safety_answer(main_dir: Path, job: str) -> str:
+    """'plain' only for a readable, non-symlink, non-empty plan whose whole text names no safety word. Anything else is 'safety'."""
+    plan = main_dir / "plans" / job / "plan.md"
+    try:
+        if plan.is_symlink() or not plan.is_file():
+            return "safety"
+        text = plan.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return "safety"
+    text = unicodedata.normalize("NFKC", text)
+    if not text.strip() or has_suspicious_character(text) or re.search(r"&#?\w*;", text):
+        return "safety"
+    headings = list(re.finditer(r"(?im)^#{2,6}[ \t]+areas it touches\b.*$", text))
+    if not headings:
+        return "safety"
+    sections = areas_sections(text, headings)
+    if sections is None:
+        return "safety"
+    lowered = text.lower()
+    if re.search(r"secrets/|secrets\.\w|\.secrets\b", lowered):
+        return "safety"
+    squeezed = re.sub(r"[\s_-]+", "", lowered)
+    terms = SAFETY_MARKERS + SAFETY_WORDS
+    if any(t in lowered or re.sub(r"[\s_-]+", "", t) in squeezed for t in terms):
+        return "safety"
+    return "plain"
+
+
 def record_park_or_stop(main_dir: Path, job: str, status: str, reason: str, tag: str | None) -> None:
     here = Path(__file__).resolve().parent
     mem = here.parent / "memory"
@@ -142,6 +213,9 @@ def main():
         p = sub.add_parser(cmd_name)
         p.add_argument("job")
 
+    p_safety = sub.add_parser("touches-safety", help="print 'safety' when the plan's areas name the safety files, else 'plain'")
+    p_safety.add_argument("job")
+
     p_park = sub.add_parser("park")
     p_park.add_argument("job")
     p_park.add_argument("--reason", required=True)
@@ -152,9 +226,13 @@ def main():
     p_stop.add_argument("--sign", choices=("1", "2", "3"), required=True)
     p_stop.add_argument("--reason", required=True)
     p_stop.add_argument("--tag")
+    p_stop.add_argument("--humans-only", action="store_true", help="the job touches safety files, so only a human may continue it")
 
     args = parser.parse_args()
     main_dir = resolve_main()
+    if args.action == "touches-safety":
+        print(touches_safety_answer(main_dir, args.job))
+        return
     sp = state_path(main_dir, args.job)
     hands_on = os.environ.get("REINS_HANDS_ON") == "1"
 
@@ -249,6 +327,8 @@ def _run_action(args, main_dir: Path, sp: Path, hands_on: bool) -> None:
         data = load_state(sp)
         data["status"] = f"stopped (sign {args.sign})"
         data["reason"] = args.reason
+        data["stop_kind"] = int(args.sign)
+        data["humans_only"] = bool(args.humans_only) or plan_touches_safety_files(main_dir, args.job)
         data["updated_at"] = datetime.now(timezone.utc).isoformat()
         save_state(sp, data)
         record_park_or_stop(main_dir, args.job, f"stopped-sign-{args.sign}", args.reason, args.tag)
