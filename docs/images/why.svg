@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 240" width="960" height="240" role="img" aria-label="Without a harness the AI guesses and forgets; with Reins it looks first, proves it and saves the lesson">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#7b8794"/></marker>
+  </defs>
+  <style>
+    text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;fill:#1f2933}
+    .l{font-size:14px;font-weight:700;fill:#52606d}
+    .c{font-size:15px;font-weight:600}
+    .ar{stroke:#7b8794;stroke-width:1.75;fill:none;marker-end:url(#a)}
+    .n{fill:#f5f7fa;stroke:#cbd2d9;stroke-width:1.5}
+    .bad{fill:#fef2f2;stroke:#ef4444;stroke-width:1.5}
+    .ok{fill:#f0fdf4;stroke:#22c55e;stroke-width:1.5}
+  </style>
+  <rect x="1" y="1" width="958" height="238" rx="16" fill="#fff" stroke="#e4e7eb"/>
+
+  <text class="l" x="20" y="44">Without a harness</text>
+  <rect class="n" x="20" y="58" width="160" height="48" rx="10"/><text class="c" x="100" y="87" text-anchor="middle">You ask</text>
+  <rect class="n" x="210" y="58" width="160" height="48" rx="10"/><text class="c" x="290" y="87" text-anchor="middle">AI guesses</text>
+  <rect class="n" x="400" y="58" width="160" height="48" rx="10"/><text class="c" x="480" y="87" text-anchor="middle">“Done!”</text>
+  <rect class="bad" x="590" y="58" width="160" height="48" rx="10"/><text class="c" x="670" y="87" text-anchor="middle">Actually broken</text>
+  <rect class="bad" x="780" y="58" width="160" height="48" rx="10"/><text class="c" x="860" y="87" text-anchor="middle">Tomorrow it forgets</text>
+  <path class="ar" d="M182,82 H207"/><path class="ar" d="M372,82 H397"/><path class="ar" d="M562,82 H587"/><path class="ar" d="M752,82 H777"/>
+
+  <text class="l" x="20" y="152">With Reins</text>
+  <rect class="ok" x="20" y="166" width="160" height="48" rx="10"/><text class="c" x="100" y="195" text-anchor="middle">Looks first</text>
+  <rect class="ok" x="210" y="166" width="160" height="48" rx="10"/><text class="c" x="290" y="195" text-anchor="middle">Agrees on “done”</text>
+  <rect class="ok" x="400" y="166" width="160" height="48" rx="10"/><text class="c" x="480" y="195" text-anchor="middle">Proves it</text>
+  <rect class="ok" x="590" y="166" width="160" height="48" rx="10"/><text class="c" x="670" y="195" text-anchor="middle">Fresh AI checks</text>
+  <rect class="ok" x="780" y="166" width="160" height="48" rx="10"/><text class="c" x="860" y="195" text-anchor="middle">Saves the lesson</text>
+  <path class="ar" d="M182,190 H207"/><path class="ar" d="M372,190 H397"/><path class="ar" d="M562,190 H587"/><path class="ar" d="M752,190 H777"/>
+</svg>

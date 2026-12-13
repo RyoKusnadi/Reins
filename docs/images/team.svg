@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" width="960" height="400" role="img" aria-label="Any AI tool reads AGENTS.md and can fill any role: Captain, Researcher, Builder, Reviewer, Gardener">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#7b8794"/></marker>
+  </defs>
+  <style>
+    text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;fill:#1f2933}
+    .t{font-size:15px;font-weight:700}
+    .s{font-size:12px;fill:#52606d}
+    .v{font-size:13px}
+    .m{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:15px;font-weight:700}
+    .ar{stroke:#7b8794;stroke-width:1.75;fill:none;marker-end:url(#a)}
+    .tool{fill:#f5f7fa;stroke:#cbd2d9;stroke-width:1.2}
+    .rule{fill:#fff7ed;stroke:#f59e0b;stroke-width:2}
+    .role{fill:#eff6ff;stroke:#60a5fa;stroke-width:1.5}
+    .chip{fill:#f5f7fa;stroke:#cbd2d9}
+  </style>
+  <rect x="1" y="1" width="958" height="398" rx="16" fill="#fff" stroke="#e4e7eb"/>
+
+  <g>
+    <rect class="tool" x="20" y="24" width="170" height="32" rx="8"/><text class="v" x="105" y="45" text-anchor="middle">Antigravity</text>
+    <rect class="tool" x="20" y="64" width="170" height="32" rx="8"/><text class="v" x="105" y="85" text-anchor="middle">Claude Code</text>
+    <rect class="tool" x="20" y="104" width="170" height="32" rx="8"/><text class="v" x="105" y="125" text-anchor="middle">Codex</text>
+    <rect class="tool" x="20" y="144" width="170" height="32" rx="8"/><text class="v" x="105" y="165" text-anchor="middle">Cursor</text>
+    <rect class="tool" x="20" y="184" width="170" height="32" rx="8"/><text class="v" x="105" y="205" text-anchor="middle">GitHub Copilot</text>
+    <rect class="tool" x="20" y="224" width="170" height="32" rx="8"/><text class="v" x="105" y="245" text-anchor="middle">OpenCode</text>
+    <rect class="tool" x="20" y="264" width="170" height="32" rx="8" style="stroke-dasharray:4 3"/><text class="v" x="105" y="285" text-anchor="middle">+ any new AI</text>
+  </g>
+  <path d="M196,40 H206 V280 H196" fill="none" stroke="#9aa5b1" stroke-width="1.5"/>
+  <path class="ar" d="M206,160 H243"/>
+  <text class="s" x="228" y="152" text-anchor="middle">reads</text>
+
+  <rect class="rule" x="246" y="116" width="180" height="88" rx="12"/>
+  <text class="m" x="336" y="152" text-anchor="middle">AGENTS.md</text>
+  <text class="s" x="336" y="174" text-anchor="middle">one rulebook</text>
+  <text class="s" x="336" y="190" text-anchor="middle">100 lines or fewer</text>
+  <text class="s" x="336" y="232" text-anchor="middle">signposts point here:</text>
+  <text class="s" x="336" y="250" text-anchor="middle">CLAUDE.md · .cursor/rules/</text>
+  <text class="s" x="336" y="276" text-anchor="middle">one tripwire plug per tool</text>
+  <path class="ar" d="M428,160 H467"/>
+
+  <g transform="translate(470,24)"><rect class="role" width="470" height="54" rx="12"/><text class="t" x="16" y="33">Captain</text><text class="v" x="130" y="33">Leads the job: plan, hand out steps, call the stops</text></g>
+  <g transform="translate(470,86)"><rect class="role" width="470" height="54" rx="12"/><text class="t" x="16" y="33">Researcher</text><text class="v" x="130" y="33">Reads the project and web, writes notes; read-only</text></g>
+  <g transform="translate(470,148)"><rect class="role" width="470" height="54" rx="12"/><text class="t" x="16" y="33">Builder</text><text class="v" x="130" y="33">Builds in its own job copy, one small step at a time</text></g>
+  <g transform="translate(470,210)"><rect class="role" width="470" height="54" rx="12"/><text class="t" x="16" y="33">Reviewer</text><text class="v" x="130" y="33">Never wrote the code; flags problems, doesn’t fix</text></g>
+  <g transform="translate(470,272)"><rect class="role" width="470" height="54" rx="12"/><text class="t" x="16" y="33">Gardener</text><text class="v" x="130" y="33">On a timer: refreshes lessons, keeps rules short</text></g>
+
+  <rect class="chip" x="20" y="346" width="290" height="34" rx="17"/><text class="v" x="165" y="368" text-anchor="middle">One AI builds, another reviews</text>
+  <rect class="chip" x="325" y="346" width="310" height="34" rx="17"/><text class="v" x="480" y="368" text-anchor="middle">Only one AI? A fresh read-only chat reviews</text>
+  <rect class="chip" x="650" y="346" width="290" height="34" rx="17"/><text class="v" x="795" y="368" text-anchor="middle">Hand-offs are files, not pasted chat</text>
+</svg>

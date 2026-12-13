@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 420" width="960" height="420" role="img" aria-label="The desktop app: screens on top of a Rust core that reads and writes the workshop folder, which the AI tools also write to">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#7b8794"/></marker>
+  </defs>
+  <style>
+    text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;fill:#1f2933}
+    .t{font-size:15px;font-weight:700}
+    .g{font-size:11px;font-weight:700;fill:#7b8794;letter-spacing:.06em}
+    .s{font-size:12px;fill:#52606d}
+    .v{font-size:13px}
+    .m{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+    .ar{stroke:#7b8794;stroke-width:1.75;fill:none;marker-end:url(#a)}
+    .two{stroke:#7b8794;stroke-width:1.75;fill:none;marker-end:url(#a);marker-start:url(#a)}
+    .you{fill:#fff7ed;stroke:#f59e0b;stroke-width:2}
+    .scr{fill:#fff;stroke:#cbd2d9;stroke-width:1.5}
+    .pg{fill:#f5f7fa;stroke:#e4e7eb}
+    .core{fill:#f5f3ff;stroke:#8b5cf6;stroke-width:1.5}
+    .fold{fill:#f0fdf4;stroke:#22c55e;stroke-width:1.5}
+    .ai{fill:#eff6ff;stroke:#60a5fa;stroke-width:1.5}
+  </style>
+  <rect x="1" y="1" width="958" height="418" rx="16" fill="#fff" stroke="#e4e7eb"/>
+
+  <rect class="you" x="20" y="40" width="120" height="92" rx="12"/>
+  <text class="t" x="80" y="80" text-anchor="middle">You</text><text class="s" x="80" y="100" text-anchor="middle">click, approve,</text><text class="s" x="80" y="116" text-anchor="middle">merge</text>
+  <path class="ar" d="M142,86 H175"/>
+
+  <rect class="scr" x="178" y="20" width="762" height="134" rx="12"/>
+  <text class="t" x="196" y="46">Desktop app</text><text class="s" x="300" y="46">native window, no terminal needed</text>
+  <text class="g" x="196" y="74">WORK</text>
+  <rect class="pg" x="196" y="82" width="64" height="26" rx="6"/><text class="s" x="228" y="99" text-anchor="middle">Home</text>
+  <rect class="pg" x="266" y="82" width="56" height="26" rx="6"/><text class="s" x="294" y="99" text-anchor="middle">Jobs</text>
+  <rect class="pg" x="328" y="82" width="56" height="26" rx="6"/><text class="s" x="356" y="99" text-anchor="middle">Brief</text>
+  <text class="g" x="406" y="74">WORKSHOP</text>
+  <rect class="pg" x="406" y="82" width="70" height="26" rx="6"/><text class="s" x="441" y="99" text-anchor="middle">Recipes</text>
+  <rect class="pg" x="482" y="82" width="70" height="26" rx="6"/><text class="s" x="517" y="99" text-anchor="middle">Lessons</text>
+  <rect class="pg" x="558" y="82" width="64" height="26" rx="6"/><text class="s" x="590" y="99" text-anchor="middle">Checks</text>
+  <rect class="pg" x="628" y="82" width="56" height="26" rx="6"/><text class="s" x="656" y="99" text-anchor="middle">Rules</text>
+  <text class="g" x="706" y="74">SYSTEM</text>
+  <rect class="pg" x="706" y="82" width="60" height="26" rx="6"/><text class="s" x="736" y="99" text-anchor="middle">Health</text>
+  <rect class="pg" x="772" y="82" width="56" height="26" rx="6"/><text class="s" x="800" y="99" text-anchor="middle">Usage</text>
+  <rect class="pg" x="834" y="82" width="90" height="26" rx="6"/><text class="s" x="879" y="99" text-anchor="middle">Settings · …</text>
+  <text class="s" x="196" y="138">Ask box · job page with its loop · stop-sign cards · plan approval · merge and undo</text>
+
+  <path class="two" d="M559,158 V190"/>
+  <text class="s" x="570" y="180">local web calls</text>
+
+  <rect class="core" x="178" y="194" width="762" height="92" rx="12"/>
+  <text class="t" x="196" y="220">Rust core</text><text class="s" x="276" y="220">plain code, no AI</text>
+  <rect class="pg" x="196" y="236" width="130" height="34" rx="8"/><text class="v" x="261" y="258" text-anchor="middle">Job board</text>
+  <rect class="pg" x="336" y="236" width="130" height="34" rx="8"/><text class="v" x="401" y="258" text-anchor="middle">Health watch</text>
+  <rect class="pg" x="476" y="236" width="130" height="34" rx="8"/><text class="v" x="541" y="258" text-anchor="middle">Runner</text>
+  <rect class="pg" x="616" y="236" width="130" height="34" rx="8"/><text class="v" x="681" y="258" text-anchor="middle">Merge queue</text>
+  <rect class="pg" x="756" y="236" width="168" height="34" rx="8"/><text class="v" x="840" y="258" text-anchor="middle">Projects · settings</text>
+
+  <path class="two" d="M400,290 V322"/>
+  <path class="ar" d="M541,290 V306 H760 V322"/>
+  <text class="s" x="772" y="314">starts in command-line mode</text>
+
+  <rect class="fold" x="178" y="326" width="440" height="74" rx="12"/>
+  <text class="t" x="196" y="352">Workshop folder</text><text class="s" x="330" y="352">the single source of truth</text>
+  <text class="m" x="196" y="380">plans/ · reviews/ · memory/ · checks/ · board</text>
+  <rect class="ai" x="640" y="326" width="300" height="74" rx="12"/>
+  <text class="t" x="656" y="352">AI tools</text>
+  <text class="s" x="656" y="374">Builder, Reviewer, Researcher</text><text class="s" x="656" y="390">write their work into the folder</text>
+  <path class="ar" d="M638,370 H621"/>
+</svg>

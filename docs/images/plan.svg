@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 560" width="960" height="560" role="img" aria-label="From your ask to an approved plan: research, plan, model check, plan review, your yes">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#7b8794"/></marker>
+    <marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#ef4444"/></marker>
+    <marker id="y" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#f59e0b"/></marker>
+  </defs>
+  <style>
+    text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;fill:#1f2933}
+    .t{font-size:15px;font-weight:600}
+    .s{font-size:12px;fill:#52606d}
+    .k{font-size:12.5px;font-weight:700;fill:#52606d}
+    .v{font-size:13px}
+    .h{font-size:14px;font-weight:700}
+    .m{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;fill:#1f2933}
+    .ar{stroke:#7b8794;stroke-width:1.75;fill:none;marker-end:url(#a)}
+    .ai{fill:#eff6ff;stroke:#60a5fa;stroke-width:1.5}
+    .you{fill:#fff7ed;stroke:#f59e0b;stroke-width:2}
+    .card{fill:#fff;stroke:#cbd2d9;stroke-width:1.5}
+    .row{stroke:#e4e7eb}
+  </style>
+  <rect x="1" y="1" width="958" height="558" rx="16" fill="#fff" stroke="#e4e7eb"/>
+
+  <path d="M837,68 C837,24 397,24 397,68" fill="none" stroke="#f59e0b" stroke-width="1.75" stroke-dasharray="5 4" marker-end="url(#y)"/>
+  <text class="s" x="617" y="30" text-anchor="middle">“Change something”: after 3 rounds the job is cut smaller</text>
+
+  <rect class="you" x="20" y="70" width="140" height="70" rx="12"/><text class="t" x="34" y="100">Your ask</text><text class="s" x="34" y="120">one sentence</text>
+  <rect class="ai" x="178" y="70" width="140" height="70" rx="12"/><text class="t" x="192" y="100">Research</text><text class="s" x="192" y="120">notes with sources</text>
+  <rect class="ai" x="336" y="70" width="140" height="70" rx="12"/><text class="t" x="350" y="100">Write the plan</text><text class="m" x="350" y="120">plan.md</text>
+  <rect class="ai" x="494" y="70" width="140" height="70" rx="12"/><text class="t" x="508" y="100">Model check</text><text class="s" x="508" y="120">TLA+, tricky jobs</text>
+  <rect class="ai" x="652" y="70" width="140" height="70" rx="12"/><text class="t" x="666" y="100">Plan review</text><text class="s" x="666" y="120">a different AI</text>
+  <rect class="you" x="810" y="70" width="130" height="70" rx="12"/><text class="t" x="824" y="100">Your yes</text><text class="s" x="824" y="120">“done” checks lock</text>
+  <path class="ar" d="M161,105 H175"/><path class="ar" d="M319,105 H333"/><path class="ar" d="M477,105 H491"/><path class="ar" d="M635,105 H649"/><path class="ar" d="M793,105 H807"/>
+
+  <path d="M564,142 C564,184 406,184 406,146" fill="none" stroke="#ef4444" stroke-width="1.75" stroke-dasharray="5 4" marker-end="url(#r)"/>
+  <text class="s" x="485" y="196" text-anchor="middle" style="fill:#b91c1c">a rule broke: fix the plan, check again</text>
+
+  <rect class="card" x="20" y="226" width="460" height="314" rx="12"/>
+  <path d="M20,238 a12,12 0 0 1 12,-12 h436 a12,12 0 0 1 12,12 v20 h-460 z" fill="#f5f7fa"/>
+  <text class="m" x="36" y="248">plans/&lt;job&gt;/plan.md</text>
+  <line class="row" x1="20" y1="258" x2="480" y2="258"/>
+  <text class="k" x="36" y="284">Ask</text><text class="v" x="160" y="284">Let customers pay for their order</text>
+  <line class="row" x1="20" y1="298" x2="480" y2="298"/>
+  <text class="k" x="36" y="322">Done</text><text class="v" x="160" y="322">You see a receipt with the right total</text>
+  <text class="m" x="160" y="340" style="fill:#52606d">→ checks/receipt.sh</text>
+  <line class="row" x1="20" y1="354" x2="480" y2="354"/>
+  <text class="k" x="36" y="378">Rules</text><text class="v" x="160" y="378">You are never charged twice</text>
+  <line class="row" x1="20" y1="392" x2="480" y2="392"/>
+  <text class="k" x="36" y="416">TLA+ check</text><text class="v" x="160" y="416">Needed: two taps can race</text>
+  <line class="row" x1="20" y1="430" x2="480" y2="430"/>
+  <text class="k" x="36" y="454">Steps</text><text class="v" x="160" y="454">Small, each one checked</text>
+  <line class="row" x1="20" y1="468" x2="480" y2="468"/>
+  <text class="k" x="36" y="492">Risk</text><text class="v" x="160" y="492">High: it touches payments</text>
+  <line class="row" x1="20" y1="506" x2="480" y2="506"/>
+  <text class="k" x="36" y="528">Needs your yes</text><text class="v" x="160" y="528">A new add-on: the bank’s library</text>
+
+  <rect class="card" x="500" y="226" width="440" height="160" rx="12"/>
+  <text class="h" x="516" y="252">Model check: tries every order of steps</text>
+  <rect x="516" y="268" width="96" height="34" rx="8" fill="#f5f7fa" stroke="#cbd2d9"/><text class="v" x="564" y="290" text-anchor="middle">In cart</text>
+  <rect x="644" y="268" width="96" height="34" rx="8" fill="#f5f7fa" stroke="#cbd2d9"/><text class="v" x="692" y="290" text-anchor="middle">Paying…</text>
+  <rect x="772" y="268" width="96" height="34" rx="8" fill="#f0fdf4" stroke="#22c55e"/><text class="v" x="820" y="290" text-anchor="middle">Paid</text>
+  <path class="ar" d="M613,285 H641"/><path class="ar" d="M741,285 H769"/>
+  <path d="M692,303 V322 H760" fill="none" stroke="#ef4444" stroke-width="1.75" marker-end="url(#r)"/>
+  <rect x="764" y="308" width="160" height="30" rx="8" fill="#fef2f2" stroke="#ef4444"/><text class="v" x="844" y="328" text-anchor="middle" style="fill:#b91c1c">✗ charged twice</text>
+  <text class="s" x="516" y="330">tap Pay again,</text><text class="s" x="516" y="345">bank is slow</text>
+  <text class="v" x="516" y="372" style="fill:#15803d">✓ Fixed: Pay locks after the first tap</text>
+
+  <rect class="card" x="500" y="400" width="440" height="140" rx="12"/>
+  <text class="h" x="516" y="426">Risk</text>
+  <rect x="516" y="438" width="70" height="26" rx="13" fill="#f0fdf4" stroke="#22c55e"/><text class="s" x="551" y="455" text-anchor="middle" style="fill:#15803d;font-weight:600">Low</text>
+  <rect x="594" y="438" width="80" height="26" rx="13" fill="#fffbeb" stroke="#f59e0b"/><text class="s" x="634" y="455" text-anchor="middle" style="fill:#b45309;font-weight:600">Medium</text>
+  <rect x="682" y="438" width="70" height="26" rx="13" fill="#fef2f2" stroke="#ef4444"/><text class="s" x="717" y="455" text-anchor="middle" style="fill:#b91c1c;font-weight:600">High</text>
+  <text class="v" x="516" y="488">Payments, logins, database, add-ons: always High</text>
+  <text class="v" x="516" y="508">The AI can raise a risk, never lower it</text>
+  <text class="v" x="516" y="528">Tiny jobs, like a typo, skip research and the plan</text>
+</svg>

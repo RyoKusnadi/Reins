@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 330" width="960" height="330" role="img" aria-label="Merge speeds: every risk level starts at speed 1; 20 clean merges in a row move low or medium risk to speed 2; one undo moves it back">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#16a34a"/></marker>
+    <marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#ef4444"/></marker>
+  </defs>
+  <style>
+    text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;fill:#1f2933}
+    .big{font-size:20px;font-weight:700}
+    .s{font-size:12px;fill:#52606d}
+    .v{font-size:13px}
+    .h{font-size:14px;font-weight:700}
+    .you{fill:#fff7ed;stroke:#f59e0b;stroke-width:2}
+    .ok{fill:#f0fdf4;stroke:#22c55e;stroke-width:2}
+    .card{fill:#fff;stroke:#cbd2d9;stroke-width:1.5}
+  </style>
+  <rect x="1" y="1" width="958" height="328" rx="16" fill="#fff" stroke="#e4e7eb"/>
+
+  <rect class="you" x="20" y="26" width="300" height="104" rx="14"/>
+  <text class="big" x="40" y="62">Speed 1</text>
+  <text class="v" x="40" y="88">Every job stops at Verified</text>
+  <text class="v" x="40" y="108">and waits for your merge</text>
+
+  <rect class="ok" x="640" y="26" width="300" height="104" rx="14"/>
+  <text class="big" x="660" y="62">Speed 2</text>
+  <text class="v" x="660" y="88">That risk level merges by itself</text>
+  <text class="v" x="660" y="108">Low and Medium only</text>
+
+  <path d="M324,62 H636" stroke="#16a34a" stroke-width="2" fill="none" marker-end="url(#a)"/>
+  <text class="v" x="480" y="52" text-anchor="middle" style="fill:#15803d">20 jobs in a row merged with no changes</text>
+  <path d="M636,100 H324" stroke="#ef4444" stroke-width="2" fill="none" stroke-dasharray="6 4" marker-end="url(#r)"/>
+  <text class="v" x="480" y="124" text-anchor="middle" style="fill:#b91c1c">one undone auto-merge</text>
+
+  <g transform="translate(20,160)"><rect class="card" width="215" height="150" rx="12"/>
+    <rect x="16" y="16" width="56" height="24" rx="12" fill="#f0fdf4" stroke="#22c55e"/><text class="s" x="44" y="32" text-anchor="middle" style="fill:#15803d;font-weight:600">Low</text>
+    <text class="v" x="16" y="68">Can reach Speed 2</text></g>
+  <g transform="translate(255,160)"><rect class="card" width="215" height="150" rx="12"/>
+    <rect x="16" y="16" width="72" height="24" rx="12" fill="#fffbeb" stroke="#f59e0b"/><text class="s" x="52" y="32" text-anchor="middle" style="fill:#b45309;font-weight:600">Medium</text>
+    <text class="v" x="16" y="68">Can reach Speed 2</text></g>
+  <g transform="translate(490,160)"><rect class="card" width="215" height="150" rx="12"/>
+    <rect x="16" y="16" width="56" height="24" rx="12" fill="#fef2f2" stroke="#ef4444"/><text class="s" x="44" y="32" text-anchor="middle" style="fill:#b91c1c;font-weight:600">High</text>
+    <text class="v" x="16" y="68">Always waits for you</text>
+    <text class="s" x="16" y="92">money, logins, data,</text><text class="s" x="16" y="110">going live</text></g>
+  <g transform="translate(725,160)"><rect class="card" width="215" height="150" rx="12"/>
+    <text class="h" x="16" y="34">Merge queue</text>
+    <text class="s" x="16" y="62">Changes are tested together</text>
+    <text class="s" x="16" y="82">A failing group splits to find</text><text class="s" x="16" y="98">the change that broke it</text>
+    <text class="s" x="16" y="118">Risk is rated again at the end</text>
+    <text class="s" x="16" y="138">Any merge undoes in one step</text></g>
+</svg>

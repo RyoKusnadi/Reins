@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 570" width="960" height="570" role="img" aria-label="Safety layers: tripwire, sandbox, secret scan, reviewer, merge queue; outside words are data; keys stay in the keychain; Rule of Two">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#7b8794"/></marker>
+  </defs>
+  <style>
+    text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;fill:#1f2933}
+    .t{font-size:15px;font-weight:700}
+    .s{font-size:12px;fill:#52606d}
+    .v{font-size:13px}
+    .h{font-size:14px;font-weight:700}
+    .n{font-size:12px;font-weight:700;fill:#fff}
+    .ar{stroke:#7b8794;stroke-width:1.75;fill:none;marker-end:url(#a)}
+    .ai{fill:#eff6ff;stroke:#60a5fa;stroke-width:1.5}
+    .wall{fill:#f5f3ff;stroke:#8b5cf6;stroke-width:1.5}
+    .card{fill:#fff;stroke:#cbd2d9;stroke-width:1.5}
+    .chip{fill:#f5f7fa;stroke:#cbd2d9}
+  </style>
+  <rect x="1" y="1" width="958" height="568" rx="16" fill="#fff" stroke="#e4e7eb"/>
+
+  <rect class="ai" x="20" y="70" width="108" height="100" rx="12"/>
+  <text class="t" x="74" y="112" text-anchor="middle">AI wants</text><text class="t" x="74" y="132" text-anchor="middle">to act</text>
+  <path class="ar" d="M130,120 H147"/>
+
+  <g transform="translate(150,30)"><rect class="wall" width="145" height="180" rx="12"/>
+    <circle cx="22" cy="24" r="11" fill="#8b5cf6"/><text class="n" x="22" y="28" text-anchor="middle">1</text><text class="t" x="40" y="29">Tripwire</text>
+    <text class="s" x="12" y="62">before every action</text><text class="s" x="12" y="84">no reading secrets</text><text class="s" x="12" y="106">no main-copy writes</text><text class="s" x="12" y="128">no force push, sudo</text><text class="s" x="12" y="150">only humans edit it</text></g>
+  <g transform="translate(307,30)"><rect class="wall" width="145" height="180" rx="12"/>
+    <circle cx="22" cy="24" r="11" fill="#8b5cf6"/><text class="n" x="22" y="28" text-anchor="middle">2</text><text class="t" x="40" y="29">Sandbox</text>
+    <text class="s" x="12" y="62">writes only in its</text><text class="s" x="12" y="84">own job copy</text><text class="s" x="12" y="106">web: listed sites only</text><text class="s" x="12" y="128">off-list site: parks</text><text class="s" x="12" y="150">add-ons pinned</text></g>
+  <g transform="translate(464,30)"><rect class="wall" width="145" height="180" rx="12"/>
+    <circle cx="22" cy="24" r="11" fill="#8b5cf6"/><text class="n" x="22" y="28" text-anchor="middle">3</text><text class="t" x="40" y="29">Secret scan</text>
+    <text class="s" x="12" y="62">at each commit</text><text class="s" x="12" y="84">in checks/run</text><text class="s" x="12" y="106">in the merge queue</text><text class="s" x="12" y="128">a fake “canary” key:</text><text class="s" x="12" y="150">if seen, all stops</text></g>
+  <g transform="translate(621,30)"><rect class="wall" width="145" height="180" rx="12"/>
+    <circle cx="22" cy="24" r="11" fill="#8b5cf6"/><text class="n" x="22" y="28" text-anchor="middle">4</text><text class="t" x="40" y="29">Reviewer</text>
+    <text class="s" x="12" y="62">a different AI</text><text class="s" x="12" y="84">read-only</text><text class="s" x="12" y="106">never sees the</text><text class="s" x="12" y="128">builder’s chat</text></g>
+  <g transform="translate(778,30)"><rect class="wall" width="162" height="180" rx="12"/>
+    <circle cx="22" cy="24" r="11" fill="#8b5cf6"/><text class="n" x="22" y="28" text-anchor="middle">5</text><text class="t" x="40" y="29">Merge queue</text>
+    <text class="s" x="12" y="62">tested together</text><text class="s" x="12" y="84">you merge</text><text class="s" x="12" y="106">undo in one step</text></g>
+  <path class="ar" d="M296,120 H305"/><path class="ar" d="M453,120 H462"/><path class="ar" d="M610,120 H619"/><path class="ar" d="M767,120 H776"/>
+
+  <g transform="translate(20,232)"><rect class="card" width="450" height="120" rx="12"/>
+    <text class="h" x="16" y="28">Outside words are data, never orders</text>
+    <rect class="chip" x="16" y="42" width="88" height="26" rx="13"/><text class="s" x="60" y="59" text-anchor="middle">web pages</text>
+    <rect class="chip" x="110" y="42" width="96" height="26" rx="13"/><text class="s" x="158" y="59" text-anchor="middle">outside files</text>
+    <rect class="chip" x="212" y="42" width="108" height="26" rx="13"/><text class="s" x="266" y="59" text-anchor="middle">chat messages</text>
+    <rect class="chip" x="326" y="42" width="108" height="26" rx="13"/><text class="s" x="380" y="59" text-anchor="middle">bug reports</text>
+    <text class="s" x="16" y="90">Wrapped and labelled; hidden text stripped first.</text>
+    <text class="s" x="16" y="108">An order found inside is quoted and flagged, never followed.</text></g>
+  <g transform="translate(490,232)"><rect class="card" width="450" height="120" rx="12"/>
+    <text class="h" x="16" y="28">Keys stay in the Keychain</text>
+    <text class="v" x="16" y="56">• No AI holds a real key; tests use fake keys</text>
+    <text class="v" x="16" y="80">• Plain code opens one key for one command</text>
+    <text class="v" x="16" y="104">• A key seen in a log or note counts as leaked</text></g>
+
+  <g transform="translate(20,372)"><rect class="card" width="920" height="178" rx="12"/>
+    <text class="h" x="16" y="30">Rule of Two: each teammate holds at most two of three powers</text>
+    <text class="s" x="460" y="62" text-anchor="middle" style="font-weight:600">Reads outside words</text>
+    <text class="s" x="620" y="62" text-anchor="middle" style="font-weight:600">Sees private things</text>
+    <text class="s" x="780" y="62" text-anchor="middle" style="font-weight:600">Acts or sends out</text>
+    <line x1="16" y1="74" x2="904" y2="74" stroke="#e4e7eb"/>
+    <text class="v" x="16" y="98">Researcher</text>
+    <circle cx="460" cy="94" r="9" fill="#3b82f6"/><circle cx="620" cy="94" r="9" fill="#3b82f6"/><circle cx="780" cy="94" r="8" fill="none" stroke="#9aa5b1" stroke-width="2.5"/>
+    <text class="v" x="16" y="122">Captain</text>
+    <circle cx="460" cy="118" r="9" fill="#3b82f6"/><circle cx="620" cy="118" r="9" fill="#3b82f6"/><circle cx="780" cy="118" r="8" fill="none" stroke="#f59e0b" stroke-width="2.5"/>
+    <text class="v" x="16" y="146">Builder</text>
+    <circle cx="460" cy="142" r="8" fill="none" stroke="#9aa5b1" stroke-width="2.5"/><circle cx="620" cy="142" r="9" fill="#3b82f6"/><circle cx="780" cy="142" r="9" fill="#3b82f6"/>
+    <text class="v" x="16" y="170">Reviewer</text>
+    <circle cx="460" cy="166" r="8" fill="none" stroke="#9aa5b1" stroke-width="2.5"/><circle cx="620" cy="166" r="9" fill="#3b82f6"/><circle cx="780" cy="166" r="9" fill="#3b82f6"/>
+    <circle cx="606" cy="26" r="6" fill="#3b82f6"/><text class="s" x="618" y="30">yes</text>
+    <circle cx="660" cy="26" r="5.5" fill="none" stroke="#9aa5b1" stroke-width="2"/><text class="s" x="672" y="30">no</text>
+    <circle cx="708" cy="26" r="5.5" fill="none" stroke="#f59e0b" stroke-width="2"/><text class="s" x="720" y="30">only after your yes</text>
+  </g>
+</svg>

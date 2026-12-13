@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 430" width="960" height="430" role="img" aria-label="The job board: inbox, ready, claimed, building, checking, review, verified, merge queue, done, with parked and paused on the side">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#7b8794"/></marker>
+  </defs>
+  <style>
+    text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;fill:#1f2933}
+    .t{font-size:13.5px;font-weight:700}
+    .s{font-size:11px;fill:#52606d}
+    .v{font-size:13px}
+    .h{font-size:14px;font-weight:700}
+    .ar{stroke:#7b8794;stroke-width:1.5;fill:none;marker-end:url(#a)}
+    .q{fill:#f5f7fa;stroke:#cbd2d9;stroke-width:1.5}
+    .ai{fill:#eff6ff;stroke:#60a5fa;stroke-width:1.5}
+    .you{fill:#fff7ed;stroke:#f59e0b;stroke-width:2}
+    .ok{fill:#f0fdf4;stroke:#22c55e;stroke-width:1.5}
+    .side{fill:#fff;stroke:#9aa5b1;stroke-width:1.5;stroke-dasharray:5 4}
+    .card{fill:#fff;stroke:#cbd2d9;stroke-width:1.5}
+  </style>
+  <rect x="1" y="1" width="958" height="428" rx="16" fill="#fff" stroke="#e4e7eb"/>
+
+  <line x1="228" y1="34" x2="836" y2="34" stroke="#3b82f6" stroke-width="2"/>
+  <line x1="228" y1="30" x2="228" y2="38" stroke="#3b82f6" stroke-width="2"/><line x1="836" y1="30" x2="836" y2="38" stroke="#3b82f6" stroke-width="2"/>
+  <rect x="452" y="24" width="160" height="20" fill="#fff"/><text class="s" x="532" y="38" text-anchor="middle" style="fill:#1d4ed8;font-weight:600">one owner at a time</text>
+
+  <g transform="translate(20,56)"><rect class="q" width="88" height="62" rx="10"/><text class="t" x="44" y="28" text-anchor="middle">Inbox</text><text class="s" x="44" y="46" text-anchor="middle">new ask</text></g>
+  <g transform="translate(124,56)"><rect class="q" width="88" height="62" rx="10"/><text class="t" x="44" y="28" text-anchor="middle">Ready</text><text class="s" x="44" y="46" text-anchor="middle">plan approved</text></g>
+  <g transform="translate(228,56)"><rect class="ai" width="88" height="62" rx="10"/><text class="t" x="44" y="28" text-anchor="middle">Claimed</text><text class="s" x="44" y="46" text-anchor="middle">has an owner</text></g>
+  <g transform="translate(332,56)"><rect class="ai" width="88" height="62" rx="10"/><text class="t" x="44" y="28" text-anchor="middle">Building</text><text class="s" x="44" y="46" text-anchor="middle">in its copy</text></g>
+  <g transform="translate(436,56)"><rect class="ai" width="88" height="62" rx="10"/><text class="t" x="44" y="28" text-anchor="middle">Checking</text><text class="s" x="44" y="46" text-anchor="middle">checks/run</text></g>
+  <g transform="translate(540,56)"><rect class="ai" width="88" height="62" rx="10"/><text class="t" x="44" y="28" text-anchor="middle">Review</text><text class="s" x="44" y="46" text-anchor="middle">another AI</text></g>
+  <g transform="translate(644,56)"><rect class="you" width="88" height="62" rx="10"/><text class="t" x="44" y="28" text-anchor="middle">Verified</text><text class="s" x="44" y="46" text-anchor="middle">waits for you</text></g>
+  <g transform="translate(748,56)"><rect class="ai" width="88" height="62" rx="10"/><text class="t" x="44" y="28" text-anchor="middle">Merge queue</text><text class="s" x="44" y="46" text-anchor="middle">batch tested</text></g>
+  <g transform="translate(852,56)"><rect class="ok" width="88" height="62" rx="10"/><text class="t" x="44" y="28" text-anchor="middle">Done</text><text class="s" x="44" y="46" text-anchor="middle">merged</text></g>
+  <path class="ar" d="M109,87 H121"/><path class="ar" d="M213,87 H225"/><path class="ar" d="M317,87 H329"/><path class="ar" d="M421,87 H433"/><path class="ar" d="M525,87 H537"/><path class="ar" d="M629,87 H641"/><path class="ar" d="M733,87 H745"/><path class="ar" d="M837,87 H849"/>
+
+  <path d="M272,120 V146 H792 V120" fill="none" stroke="#9aa5b1" stroke-width="1.5" stroke-dasharray="4 3"/>
+  <path class="ar" d="M400,146 V176"/><path class="ar" d="M664,146 V176"/>
+  <g transform="translate(260,180)"><rect class="side" width="280" height="76" rx="12"/><text class="t" x="16" y="26">Parked</text><text class="s" x="16" y="46">needs something the plan didn’t list,</text><text class="s" x="16" y="62">or a stop sign: waits for you</text></g>
+  <g transform="translate(560,180)"><rect class="side" width="280" height="76" rx="12"/><text class="t" x="16" y="26">Paused</text><text class="s" x="16" y="46">hit the AI’s usage limit; saves notes,</text><text class="s" x="16" y="62">then goes back to Ready after the reset</text></g>
+  <path d="M260,218 H168 V122" fill="none" stroke="#9aa5b1" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#a)"/>
+  <text class="s" x="176" y="210">Try again</text>
+
+  <g transform="translate(20,282)"><rect class="card" width="450" height="128" rx="12"/>
+    <text class="h" x="16" y="28">Health watch</text><text class="s" x="112" y="28">plain code, no AI</text>
+    <circle cx="26" cy="56" r="6" fill="#22c55e"/><text class="v" x="40" y="61">working</text>
+    <circle cx="126" cy="56" r="6" fill="#9aa5b1"/><text class="v" x="140" y="61">idle</text>
+    <circle cx="200" cy="56" r="6" fill="#ef4444"/><text class="v" x="214" y="61">stuck</text>
+    <text class="s" x="16" y="88">A stuck job restarts or passes to another teammate.</text>
+    <text class="s" x="16" y="106">Each restart counts as a failed round.</text></g>
+  <g transform="translate(490,282)"><rect class="card" width="450" height="128" rx="12"/>
+    <text class="h" x="16" y="28">Board rules</text>
+    <text class="v" x="16" y="56">• A job never has two owners (checked with TLA+)</text>
+    <text class="v" x="16" y="80">• Jobs that share files never run at once</text>
+    <text class="v" x="16" y="104">• Ready only when what it waits for is done</text></g>
+</svg>
