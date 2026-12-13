@@ -504,7 +504,12 @@ video{width:100%;border-radius:10px;background:var(--surface-2)}
 .on-s{display:inline-flex;align-items:center;gap:6px;color:var(--text-2)}.on-s i{width:6px;height:6px;border-radius:50%;background:var(--green)}
 .files{margin-top:8px;border-left:1px solid var(--border-2);padding-left:14px}
 .files div{font:12px/24px var(--mono);color:var(--text-2);display:flex;justify-content:space-between;gap:12px}
-.files div em{font:12px var(--font);font-style:normal;color:var(--text-3)}
+.files div em{font:12px/24px var(--font);font-style:normal;color:var(--text-3)}
+.files div.off span{color:var(--text-3)}
+.pvnote{margin-top:10px;font-size:13.5px}
+.pvnote ul{margin:6px 0 0;padding-left:18px}
+.pvnote li{margin:3px 0}
+.pvnote code{font:12px var(--mono);color:var(--text)}
 .addform{display:flex;flex-direction:column;gap:10px;margin-top:12px}
 .addform .row{align-items:flex-end}
 .pickrow{display:flex;align-items:center;gap:12px;height:36px;min-width:0}
@@ -1651,9 +1656,23 @@ function extraRow(id) {
   const st = s === 'checking' ? '<span class="st"><span class="spin"></span></span>' : s === 'ok' ? '<span class="st ok"><span class="on-s"><i></i>On</span></span>' : '<span class="st">Set up</span>';
   return `<button class="xrow" data-guide="${id}" type="button"><span class="ic">${svg(g.icon, 15)}</span><span class="nm">${esc(g.name)}<small>${esc(g.what)}</small><small class="xneed">${esc(g.need)} · <span class="mins">${esc(g.mins)}</span></small></span>${st}<span class="muted">${svg('chev', 12, 2)}</span></button>`;
 }
+const SAFETY_NEED = /^tripwire or hook `([^`]+)`/;
+const codeText = s => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>');
+function previewList(pv) {
+  const needs = pv.needs_your_yes || [];
+  const safety = needs.map(n => (SAFETY_NEED.exec(n) || [])[1]).filter(Boolean);
+  const other = needs.filter(n => !SAFETY_NEED.test(n));
+  const leftOut = Array.isArray(pv.left_out) ? pv.left_out : Object.entries(pv.left_out || {}).map(([k, v]) => `${k}: ${v}`);
+  const row = (f, tag, cls) => `<div${cls ? ` class="${cls}"` : ''}><span>${esc(f)}</span><em>${tag}</em></div>`;
+  return `<div class="gs-p">What would be added (nothing is written yet):</div>
+    <div class="files">${(pv.write || []).map(f => row(f, 'new')).join('')}${(pv.kept || []).map(f => row(f, 'kept as it is')).join('')}${safety.map(f => row(f, 'not added', 'off')).join('')}</div>
+    ${safety.length ? `<p class="gs-p pvnote">The ${safety.length} safety files are not added. Tick “Also copy Reins core and the tripwire files” to add them.</p>` : ''}
+    ${other.length ? `<div class="gs-p pvnote">Do these by hand:<ul>${other.map(n => `<li>${codeText(n)}</li>`).join('')}</ul></div>` : ''}
+    ${leftOut.length ? `<div class="gs-p pvnote muted">Left out:<ul>${leftOut.map(n => `<li>${esc(n)}</li>`).join('')}</ul></div>` : ''}`;
+}
 function addProjectBody() {
   const a = addState, pv = a.preview;
-  const list = pv ? `<div class="gs-p">What would be added (nothing is written yet):</div><div class="files">${(pv.write || []).map(f => `<div>${esc(f)}<em>new</em></div>`).join('')}${(pv.kept || []).map(f => `<div>${esc(f)}<em>kept as it is</em></div>`).join('')}</div>${(pv.needs_your_yes || []).length ? `<p class="gs-p">Needs your yes: ${esc(pv.needs_your_yes.join('; '))}</p>` : ''}${(pv.left_out || []).length ? `<p class="gs-p muted">Left out: ${esc(pv.left_out.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join('; '))}</p>` : ''}` : '';
+  const list = pv ? previewList(pv) : '';
   const folder = canPickFolder()
     ? `<div class="field" style="flex:1;min-width:200px">Folder<div class="pickrow"><button class="sec sm" data-act="addPick" type="button" ${a.picking || a.busy ? 'disabled' : ''}>${svg('folder', 14)}Choose folder</button><span class="pickpath${a.path ? '' : ' muted'}" title="${esc(a.path)}">${a.path ? esc(a.path) : 'No folder chosen'}</span></div></div>`
     : `<label class="field" style="flex:1;min-width:200px">Folder path<input id="addPath" value="${esc(a.path)}" placeholder="/Users/you/Code/shop-site" autocomplete="off"></label>`;
@@ -1744,7 +1763,11 @@ $('startBody').addEventListener('input', e => {
   if (e.target.id === 'addPath') { addState.path = e.target.value; addState.preview = null; if (!addState.nameTouched) { addState.name = baseName(addState.path); $('addName').value = addState.name; } }
   if (e.target.id === 'addName') { addState.name = e.target.value; addState.nameTouched = true; addState.preview = null; }
 });
-$('startBody').addEventListener('change', e => { if (e.target.id === 'addWorkshop') { addState.workshop = e.target.checked; addState.preview = null; } });
+$('startBody').addEventListener('change', e => {
+  if (e.target.id !== 'addWorkshop') return;
+  addState.workshop = e.target.checked; addState.preview = null;
+  if (addState.path.trim() && !addState.busy) addPreview(); else renderStart();
+});
 const canPickFolder = () => !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.reinsPickFolder);
 async function addPick() {
   if (addState.picking) return;
